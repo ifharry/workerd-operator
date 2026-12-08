@@ -1,0 +1,20 @@
+name = "hello-custom-binding"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+[vars]
+GREETING = "Hello from workerd-operator on Kubernetes!"
+
+# Custom bindings backed by Erlang/OTP RPC (passed verbatim in metadata.bindings[])
+[[unsafe.bindings]]
+name = "ECHO"
+type = "custom_echo"
+label = "k8s-demo"
+
+[[unsafe.bindings]]
+name = "STATE"
+type = "custom_kv"
+prefix = "hello-demo:"
+
+[unsafe.metadata]
+x_workerd_operator = { replicas = 1 }

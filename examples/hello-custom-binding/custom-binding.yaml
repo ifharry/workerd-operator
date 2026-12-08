@@ -1,0 +1,34 @@
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-echo
+  namespace: workerd-system
+spec:
+  bindingType: custom_echo
+  description: "Built-in Erlang/OTP echo & diagnostic custom binding"
+  provider:
+    kind: echo
+    timeoutMs: 5000
+  methods:
+    - ping
+    - echo
+    - add
+    - info
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-kv
+  namespace: workerd-system
+spec:
+  bindingType: custom_kv
+  description: "Built-in Erlang/OTP ETS-backed key-value custom binding"
+  provider:
+    kind: kv
+    timeoutMs: 5000
+  methods:
+    - get
+    - put
+    - delete
+    - incr
+    - list

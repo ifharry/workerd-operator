@@ -1,0 +1,39 @@
+apiVersion: workerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: hello-custom-binding
+  namespace: default
+spec:
+  accountId: default
+  scriptName: hello-custom-binding
+  format: esm
+  mainModule: index.js
+  compatibilityDate: "2026-10-01"
+  replicas: 1
+  subdomainEnabled: true
+  tailEnabled: true
+  inlineModules:
+    - name: index.js
+      type: esm
+      content: |
+        export default {
+          async fetch(request, env) {
+            const url = new URL(request.url);
+            console.log(`[hello-custom-binding] ${request.method} ${url.pathname}`);
+            const hits = await env.STATE.incr("hits", 1);
+            const echo = await env.ECHO.echo("hello", { path: url.pathname, hits });
+            return Response.json({ greeting: env.GREETING, hits, echo });
+          },
+        };
+  bindings:
+    - name: GREETING
+      type: plain_text
+      text: "Hello from workerd-operator on Kubernetes!"
+    - name: ECHO
+      type: custom_echo
+      config:
+        label: "k8s-demo"
+    - name: STATE
+      type: custom_kv
+      config:
+        prefix: "hello-demo:"
