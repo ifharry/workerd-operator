@@ -1,10 +1,14 @@
 # `rpc/` — Erlang/OTP RPC Layer (`workerd_rpc`)
 
-Implements the supervised OTP 27+ RPC application (`workerd_rpc`) using pure OTP stdlib (zero external Hex dependencies; compiles via `erlc` and `rpc/Makefile`):
-- Length-prefixed TCP JSON-RPC server (`:9090`)
-- HTTP/1.1 bridge (`:8081`) for `workerd` `ExternalServer` wrapped bindings, KV, Queue, Tail ingestion, and SSE live streaming
-- Built-in custom binding providers (`echo`, `kv`, `pubsub`, `redis`, `http_service`)
-- ETS routing table & `pg` live tail fan-out
+Implements the supervised OTP 27–29 RPC application (`workerd_rpc`) using pure OTP stdlib (zero external Hex dependencies; compiles via `erlc` and `rpc/Makefile`):
+- Length-prefixed `{packet, 4}` TCP JSON-RPC server (`:9090`)
+- Pure-Erlang HTTP/1.1 + SSE bridge (`:8081`) for `workerd` `ExternalServer` wrapped bindings, KV, Queue, Tail ingestion, and live SSE streaming
+- Fault-isolated custom binding dispatcher (`workerd_rpc_binding` behaviour) with built-in `echo`, `kv`, `pubsub`, `redis` (RESP2 TCP + `memory://`), and `http_service` providers
+- ETS routing/binding/KV registry with distributed Erlang cluster replication (`pg` + DNS headless service discovery) and live `pg` tail fan-out + ring buffer
 
-Build/test targets expected by root `Makefile`: `make -C rpc build` and `make -C rpc test`.
-Contracts: see `../docs/PROTOCOL.md`.
+## Quick Commands
+- Build: `make -C rpc build`
+- Test (unit + integration + 2-node cluster): `make -C rpc test`
+- Run locally: `./rpc/scripts/start.sh`
+
+See [../docs/ERLANG_RPC.md](../docs/ERLANG_RPC.md) for architecture, configuration, and OTP 29 learnings, and [../docs/PROTOCOL.md](../docs/PROTOCOL.md) for shared wire contracts.
