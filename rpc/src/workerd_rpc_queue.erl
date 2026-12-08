@@ -107,7 +107,8 @@ handle_call({enqueue_pending, Queue, Messages}, _From, State) ->
                 <<"attempts">> => 0,
                 <<"next_attempt_ms">> => Now
             },
-            ets:insert(?PENDING_TAB, {{Queue, Seq}, Entry})
+            ets:insert(?PENDING_TAB, {{Queue, Seq}, Entry}),
+            maybe_mirror_queue_redis(Queue, Entry)
         end,
         Messages
     ),
@@ -272,3 +273,17 @@ bump_stat(Queue, Field, Delta) ->
         [] -> #{enqueued => 0, delivered => 0, failed => 0, dlq => 0}
     end,
     ets:insert(?STATS_TAB, {Queue, Cur#{Field => maps:get(Field, Cur, 0) + Delta}}).
+
+maybe_mirror_queue_redis(Queue, Entry) ->
+    case workerd_rpc_config:queue_backend() of
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> -> ok;
+                Url ->
+                    RKey = <<"workerd:queue:", Queue/binary>>,
+                    _ = workerd_rpc_provider_redis:exec_command(Url, [<<"RPUSH">>, RKey, workerd_rpc_config:json_encode(Entry)]),
+                    ok
+            end;
+        _ ->
+            ok
+    end.

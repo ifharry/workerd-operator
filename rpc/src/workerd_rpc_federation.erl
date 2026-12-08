@@ -88,7 +88,8 @@ status() ->
         <<"lease_expires_at_ms">> => maps:get(<<"lease_expires_at_ms">>, LeaderStatus),
         <<"peers">> => PeersList,
         <<"kv_stats">> => KvStats0#{<<"sync_count">> => SyncCount},
-        <<"version_count">> => version_count()
+        <<"version_count">> => version_count(),
+        <<"storage_backends">> => workerd_rpc_config:storage_backends()
     }.
 
 configure(Params) when is_map(Params) ->

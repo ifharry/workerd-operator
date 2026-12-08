@@ -197,6 +197,7 @@ handle_call({storage_put, Ns, ObjId, Entries}, _From, State) ->
         end,
         Entries
     ),
+    maybe_persist_do_state(Ns, ObjId),
     {reply, ok, State};
 
 handle_call({storage_delete, Ns, ObjId, Keys}, _From, State) ->
@@ -213,6 +214,7 @@ handle_call({storage_delete, Ns, ObjId, Keys}, _From, State) ->
         0,
         Keys
     ),
+    maybe_persist_do_state(Ns, ObjId),
     {reply, {ok, Deleted}, State};
 
 handle_call({storage_delete_all, Ns, ObjId}, _From, State) ->
@@ -356,4 +358,27 @@ notify_pg(Group, Msg) ->
         Members -> lists:foreach(fun(Pid) -> Pid ! Msg end, Members)
     catch
         _:_ -> ok
+    end.
+
+maybe_persist_do_state(Ns, ObjId) ->
+    case workerd_rpc_config:do_backend() of
+        <<"filesystem">> ->
+            Items = ets:match_object(?STORAGE_TAB, {{Ns, ObjId, '_'}, '_'}),
+            Map = maps:from_list([{K, V} || {{_, _, K}, V} <- Items]),
+            Path = filename:join([binary_to_list(workerd_rpc_config:do_data_dir()), binary_to_list(Ns), binary_to_list(ObjId) ++ ".json"]),
+            _ = filelib:ensure_dir(Path),
+            _ = file:write_file(Path, workerd_rpc_config:json_encode(Map)),
+            ok;
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> -> ok;
+                Url ->
+                    Items = ets:match_object(?STORAGE_TAB, {{Ns, ObjId, '_'}, '_'}),
+                    Map = maps:from_list([{K, V} || {{_, _, K}, V} <- Items]),
+                    RKey = <<"workerd:do:", Ns/binary, ":", ObjId/binary>>,
+                    _ = workerd_rpc_provider_redis:exec_command(Url, [<<"SET">>, RKey, workerd_rpc_config:json_encode(Map)]),
+                    ok
+            end;
+        _ ->
+            ok
     end.

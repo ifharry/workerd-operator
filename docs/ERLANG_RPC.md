@@ -37,9 +37,9 @@ flowchart TD
 | --- | --- | --- | --- |
 | **KV Namespace** | `workerd_rpc_registry` + `workerd_rpc_hlc` | HLC + LWW CRDT, 24h delete tombstones, TTL expiry, prefix/limit/cursor pagination | `GET/PUT/DELETE /rpc/v1/kv/:ns/values/:key`, `/keys`, direct `X-KV-Namespace` root paths, `kv.*` |
 | **Durable Objects** | `workerd_rpc_do` | Storage (`get`/`put`/`delete`/`list`), atomic `transaction`, leader-only periodic `alarm` dispatch, single-owner distributed lock (`409` on conflict), `fetch` proxy | `/rpc/v1/do/:ns/:id/storage/{get,put,delete,list,transaction,alarm}`, `/lock`, `/fetch`, `do.*` |
-| **R2 Object Storage** | `workerd_rpc_r2` | Buckets CRUD, objects `GET`/`HEAD`/`PUT`/`DELETE`, MD5 ETag, HTTP & custom `X-R2-Meta-*` metadata, `prefix`/`delimiter`/`delimited_prefixes`/`cursor` listing, multipart uploads (`create`/`uploadPart`/`complete`/`abort`) | `/rpc/v1/r2/buckets`, `/rpc/v1/r2/:bucket/objects/:key`, `/multipart/*`, `r2.*` |
-| **D1 SQL Database** | `workerd_rpc_d1` | Pure-Erlang ETS SQL engine (`CREATE/DROP TABLE`, `INSERT [OR REPLACE]`, `SELECT` with `WHERE`/`AND`/`OR`/`LIKE`/`ORDER BY`/`LIMIT`/`OFFSET`/`COUNT(*)`, `UPDATE`, `DELETE`, `?`/`?N` parameterized bindings, `batch`, multi-statement `exec`) — zero external binaries required | `/rpc/v1/d1/databases`, `/rpc/v1/d1/:db/{query,batch,exec}`, `d1.*` |
-| **Queues (Producer + Consumer)** | `workerd_rpc_queue` | Producer single/batch enqueue + leader-only consumer batch dispatcher (`POST /__workerd_queue` with `X-Workerd-Queue-Batch: true`), automatic retries, and Dead-Letter Queue (DLQ) | `/rpc/v1/queue/{message,batch}`, `/rpc/v1/queue/:q/{messages,stats,consumers}`, `queue.*` |
+| **R2 Object Storage** | `workerd_rpc_r2` + `workerd_rpc_s3` | Pluggable `s3` (pure-Erlang AWS SigV4 for S3/MinIO/GCS/R2), `filesystem` (PVC), or `memory` (dev); per-bucket backing mapping (`r2.configure_bucket` / `POST /rpc/v1/r2/:bucket/backing`) & `R2_REQUIRE_BACKING_BUCKET=true` enforcement; buckets CRUD, `GET`/`HEAD`/`PUT`/`DELETE`, MD5 ETag, `X-R2-Meta-*`, `delimiter` listing, multipart uploads | `/rpc/v1/r2/buckets`, `/rpc/v1/r2/:bucket/{backing,objects/*,multipart/*}`, `r2.*` |
+| **D1 SQL Database** | `workerd_rpc_d1` | Pluggable `sqlite` (`.sqlite` files under `D1_DATA_DIR` when `sqlite3` is installed) with zero-dep pure-Erlang ETS SQL engine (`CREATE/DROP TABLE`, `INSERT [OR REPLACE]`, `SELECT` `WHERE`/`AND`/`OR`/`LIKE`/`ORDER BY`/`LIMIT`/`OFFSET`/`COUNT(*)`, `UPDATE`, `DELETE`, `?`/`?N` params, `batch`, `exec`) | `/rpc/v1/d1/databases`, `/rpc/v1/d1/:db/{query,batch,exec}`, `d1.*` |
+| **Queues (Producer + Consumer)** | `workerd_rpc_queue` | Pluggable `ets`/`redis` backend; returns native `cloudflare/workerd` `SendMetadata` (`metadata.metrics.backlogCount`/`backlogBytes`/`oldestMessageTimestamp`) + leader-only consumer batch dispatcher (`POST /__workerd_queue`) with retries & DLQ | `/rpc/v1/queue/{message,batch}`, `/rpc/v1/queue/:q/{messages,stats,consumers}`, `queue.*` |
 | **Analytics Engine** | `workerd_rpc_analytics` | Time-series `writeDataPoint({ blobs, doubles, indexes })` + indexed query | `/rpc/v1/analytics/:dataset/{write,query}`, `analytics.*` |
 | **Rate Limiting** | `workerd_rpc_ratelimit` | Exact sliding-window `check(ns, key, limit, period)` returning `{ success, remaining, reset_at_ms }` | `POST /rpc/v1/ratelimit/:ns/check`, `ratelimit.check` |
 | **Hyperdrive** | `workerd_rpc_hyperdrive` | Connection config store with URI parsing (`scheme`, `user`, `password`, `host`, `port`, `database`) | `GET/PUT/DELETE /rpc/v1/hyperdrive/:id`, `hyperdrive.*` |
@@ -91,6 +91,12 @@ flowchart TD
 | `FEDERATION_PEERS` | `federation_peers` | `[]` | JSON array or comma-separated `id@region=http://host:8081` peer list |
 | `FEDERATION_SYNC_INTERVAL_MS` / `_SEC` | `federation_sync_interval_ms` | `5000` | Heartbeat & anti-entropy sync interval |
 | `FEDERATION_LEASE_TTL_MS` / `_SEC` | `federation_lease_ttl_ms` | `15000` | Global Leader lease TTL |
+| `KV_BACKEND` / `KV_REDIS_URL` | `kv_backend` / `kv_redis_url` | `"ets"` / `""` | KV storage backend (`ets` \| `redis` via pure-Erlang RESP2 with HLC CRDT preserved) |
+| `R2_BACKEND` / `R2_REQUIRE_BACKING_BUCKET` | `r2_backend` / `r2_require_backing_bucket` | `"memory"` / `false` | R2 default backend (`s3` \| `filesystem` \| `memory`) & unconfigured bucket guard |
+| `R2_DATA_DIR` / `R2_S3_*` | `r2_data_dir` / `r2_s3_*` | `"/data/r2"` | R2 PVC path or default S3 endpoint/region/bucket/credentials |
+| `D1_BACKEND` / `D1_DATA_DIR` | `d1_backend` / `d1_data_dir` | `"memory"` / `"/data/d1"` | D1 backend (`sqlite` \| `memory`) |
+| `DO_BACKEND` / `DO_DATA_DIR` | `do_backend` / `do_data_dir` | `"ets"` / `"/data/do"` | Durable Objects storage backend (`ets` \| `redis` \| `filesystem`) |
+| `QUEUE_BACKEND` | `queue_backend` | `"ets"` | Queue persistence backend (`ets` \| `redis`) |
 
 ---
 

@@ -204,7 +204,7 @@ kv_get(Namespace, Key) ->
                     {ok, Val}
             end;
         [] ->
-            {error, not_found}
+            maybe_load_kv_from_redis(Ns, K)
     end.
 
 kv_put(Namespace, Key, Value) ->
@@ -474,6 +474,7 @@ handle_call({kv_put, Ns, Key, Value, Opts}, _From, #state{hlc = PrevHlc} = State
     ExpiresAt = compute_expiry(Opts, Now),
     Entry = {{Ns, Key}, Value, ExpiresAt, Hlc, false},
     ets:insert(?KV_TAB, Entry),
+    maybe_persist_kv_to_redis(Entry),
     broadcast_sync({kv_crdt, Entry}),
     notify_federation_kv(Entry),
     {reply, ok, State#state{hlc = Hlc}};
@@ -484,6 +485,7 @@ handle_call({kv_delete, Ns, Key}, _From, #state{hlc = PrevHlc} = State) ->
     Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
     Entry = {{Ns, Key}, tombstone, Now + ?TOMBSTONE_TTL_MS, Hlc, true},
     ets:insert(?KV_TAB, Entry),
+    maybe_persist_kv_to_redis(Entry),
     broadcast_sync({kv_crdt, Entry}),
     notify_federation_kv(Entry),
     {reply, ok, State#state{hlc = Hlc}};
@@ -505,6 +507,7 @@ handle_call({kv_incr, Ns, Key, Delta}, _From, #state{hlc = PrevHlc} = State) ->
     NewVal = Current + Delta,
     Entry = {{Ns, Key}, NewVal, ExpiresAt, Hlc, false},
     ets:insert(?KV_TAB, Entry),
+    maybe_persist_kv_to_redis(Entry),
     broadcast_sync({kv_crdt, Entry}),
     notify_federation_kv(Entry),
     {reply, {ok, NewVal}, State#state{hlc = Hlc}};
@@ -518,6 +521,7 @@ handle_call({kv_merge_crdt, WireEntries}, _From, #state{hlc = PrevHlc} = State) 
                     Hlc1 = workerd_rpc_hlc:receive_hlc(HlcAcc, RemoteHlc, PopId),
                     case merge_kv_crdt(Entry) of
                         applied ->
+                            maybe_persist_kv_to_redis(Entry),
                             broadcast_sync({kv_crdt, Entry}),
                             {AppAcc + 1, SkipAcc, Hlc1};
                         skipped ->
@@ -1061,6 +1065,65 @@ notify_federation_kv(Entry) ->
     case whereis(workerd_rpc_federation) of
         undefined -> ok;
         Pid -> gen_server:cast(Pid, {replicate_kv, [encode_kv_wire_entry(Entry)]})
+    end.
+
+maybe_persist_kv_to_redis(Entry = {{Ns, Key}, _Val, Exp, _Hlc, _Del}) ->
+    case workerd_rpc_config:kv_backend() of
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> ->
+                    ok;
+                Url ->
+                    RedisKey = <<"workerd:kv:", Ns/binary, ":", Key/binary>>,
+                    Payload = workerd_rpc_config:json_encode(encode_kv_wire_entry(Entry)),
+                    Cmd = case Exp of
+                        infinity ->
+                            [<<"SET">>, RedisKey, Payload];
+                        ExpMs ->
+                            TtlSec = max(1, (ExpMs - erlang:system_time(millisecond)) div 1000),
+                            [<<"SET">>, RedisKey, Payload, <<"EX">>, integer_to_binary(TtlSec)]
+                    end,
+                    _ = workerd_rpc_provider_redis:exec_command(Url, Cmd),
+                    ok
+            end;
+        _ ->
+            ok
+    end.
+
+maybe_load_kv_from_redis(Ns, Key) ->
+    case workerd_rpc_config:kv_backend() of
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> ->
+                    {error, not_found};
+                Url ->
+                    RedisKey = <<"workerd:kv:", Ns/binary, ":", Key/binary>>,
+                    case workerd_rpc_provider_redis:exec_command(Url, [<<"GET">>, RedisKey]) of
+                        {ok, Bin} when is_binary(Bin) ->
+                            case workerd_rpc_config:json_decode(Bin) of
+                                {ok, Wire} when is_map(Wire) ->
+                                    case decode_kv_wire_entry(Wire) of
+                                        {ok, {_K, _V, _Exp, _Hlc, true}} ->
+                                            {error, not_found};
+                                        {ok, {_K, Val, Exp, _Hlc, false}} ->
+                                            case is_expired(Exp) of
+                                                true -> {error, not_found};
+                                                false ->
+                                                    _ = kv_merge_crdt([Wire]),
+                                                    {ok, Val}
+                                            end;
+                                        error ->
+                                            {error, not_found}
+                                    end;
+                                _ ->
+                                    {ok, Bin}
+                            end;
+                        _ ->
+                            {error, not_found}
+                    end
+            end;
+        _ ->
+            {error, not_found}
     end.
 
 norm_asset_path(Path) ->

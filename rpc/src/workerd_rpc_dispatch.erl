@@ -46,7 +46,8 @@ cluster_status() ->
         <<"tail_subscribers">> => workerd_rpc_tail:subscriber_count(),
         <<"pop_id">> => maps:get(<<"pop_id">>, workerd_rpc_federation:pop_info(), workerd_rpc_config:pop_id()),
         <<"local_leader">> => maps:get(<<"local_leader">>, Leader, workerd_rpc_config:node_bin()),
-        <<"global_leader_pop">> => maps:get(<<"global_leader_pop">>, Leader, workerd_rpc_config:pop_id())
+        <<"global_leader_pop">> => maps:get(<<"global_leader_pop">>, Leader, workerd_rpc_config:pop_id()),
+        <<"storage_backends">> => workerd_rpc_config:storage_backends()
     }.
 
 %%%===================================================================
@@ -380,7 +381,24 @@ dispatch(<<"do.lock_release">>, Params) ->
     {ok, Released} = workerd_rpc_do:lock_release(Ns, ObjId, Token),
     {ok, #{<<"released">> => Released}};
 
-%% --- Phase 4: R2 Object Storage ---
+%% --- Phase 4: R2 Object Storage & Storage Backends ---
+
+dispatch(<<"storage.backends">>, _Params) ->
+    {ok, workerd_rpc_config:storage_backends()};
+
+dispatch(<<"r2.configure_bucket">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<>>),
+    case Bucket of
+        <<>> -> {error, <<"invalid_params">>, <<"bucket is required">>};
+        _ -> workerd_rpc_r2:configure_bucket(Bucket, Params)
+    end;
+
+dispatch(<<"r2.get_backing">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<>>),
+    case Bucket of
+        <<>> -> {error, <<"invalid_params">>, <<"bucket is required">>};
+        _ -> workerd_rpc_r2:get_backing(Bucket)
+    end;
 
 dispatch(<<"r2.bucket_create">>, Params) ->
     {ok, Meta} = workerd_rpc_r2:bucket_create(maps:get(<<"bucket">>, Params, <<"default">>)),
@@ -400,8 +418,7 @@ dispatch(<<"r2.put">>, Params) ->
         undefined -> workerd_rpc_config:to_binary(maps:get(<<"body">>, Params, <<>>));
         B64 -> base64:decode(workerd_rpc_config:to_binary(B64))
     end,
-    {ok, Meta} = workerd_rpc_r2:put_object(Bucket, Key, Body, Params),
-    {ok, Meta};
+    workerd_rpc_r2:put_object(Bucket, Key, Body, Params);
 
 dispatch(<<"r2.get">>, Params) ->
     Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
@@ -418,7 +435,9 @@ dispatch(<<"r2.get">>, Params) ->
                 <<"body_b64">> => base64:encode(Body)
             }};
         {error, not_found} ->
-            {ok, #{<<"found">> => false}}
+            {ok, #{<<"found">> => false}};
+        {error, Code, Msg} ->
+            {error, Code, Msg}
     end;
 
 dispatch(<<"r2.head">>, Params) ->
@@ -435,7 +454,9 @@ dispatch(<<"r2.head">>, Params) ->
                 <<"custom_metadata">> => maps:get(custom_metadata, Obj)
             }};
         {error, not_found} ->
-            {ok, #{<<"found">> => false}}
+            {ok, #{<<"found">> => false}};
+        {error, Code, Msg} ->
+            {error, Code, Msg}
     end;
 
 dispatch(<<"r2.delete">>, Params) ->
@@ -444,12 +465,14 @@ dispatch(<<"r2.delete">>, Params) ->
         L when is_list(L) -> L;
         _ -> [maps:get(<<"key">>, Params, <<>>)]
     end,
-    ok = workerd_rpc_r2:delete_objects(Bucket, Keys),
-    {ok, #{<<"deleted">> => true}};
+    case workerd_rpc_r2:delete_objects(Bucket, Keys) of
+        ok -> {ok, #{<<"deleted">> => true}};
+        {error, Code, Msg} -> {error, Code, Msg}
+    end;
 
 dispatch(<<"r2.list">>, Params) ->
     Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
-    {ok, workerd_rpc_r2:list_objects(Bucket, Params)};
+    workerd_rpc_r2:list_objects(Bucket, Params);
 
 %% --- Phase 4: D1 SQL Database ---
 

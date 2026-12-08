@@ -226,6 +226,9 @@ route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"pop">>, <<"status
     Status = workerd_rpc_federation:status(),
     json_reply(200, Status#{<<"ok">> => true});
 
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"storage">>, <<"backends">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"storage_backends">> => workerd_rpc_config:storage_backends()});
+
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"call">>], _Query, _Headers, Body, Auth) ->
     with_json_object(Body, fun(ReqMap) ->
         json_reply(200, workerd_rpc_dispatch:handle_request(ReqMap, Auth))
@@ -427,8 +430,23 @@ route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"r2">>, <<"buck
     ok = workerd_rpc_r2:bucket_delete(Bucket),
     json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
 
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"backing">>], _Query, _Headers, _Body, _Auth) ->
+    case workerd_rpc_r2:get_backing(Bucket) of
+        {ok, Backing} -> json_reply(200, #{<<"ok">> => true, <<"backing">> => Backing});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"backing">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Res} = workerd_rpc_r2:configure_bucket(Bucket, Map),
+        json_reply(200, Res#{<<"ok">> => true})
+    end);
+
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"objects">>], Query, _Headers, _Body, _Auth) ->
-    json_reply(200, (workerd_rpc_r2:list_objects(Bucket, Query))#{<<"ok">> => true});
+    case workerd_rpc_r2:list_objects(Bucket, Query) of
+        {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
 
 route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"objects">> | KeyParts], _Query, Headers, Body, _Auth)
     when KeyParts =/= []
@@ -440,8 +458,10 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <
     when KeyParts =/= []
 ->
     Opts = extract_r2_opts_from_headers(Headers),
-    {ok, Res} = workerd_rpc_r2:create_multipart_upload(Bucket, join_segments(KeyParts), Opts),
-    json_reply(200, Res#{<<"ok">> => true});
+    case workerd_rpc_r2:create_multipart_upload(Bucket, join_segments(KeyParts), Opts) of
+        {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
 
 route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"r2">>, _Bucket, <<"multipart-upload">>, UploadId, PartNum], _Query, _Headers, Body, _Auth) ->
     case workerd_rpc_r2:upload_part(UploadId, PartNum, Body) of
@@ -634,22 +654,30 @@ handle_r2_object(<<"GET">>, Bucket, Key, _Headers, _Body) ->
         {ok, #{body := ObjBody} = Obj} ->
             {reply, 200, r2_response_headers(Obj), ObjBody};
         {error, not_found} ->
-            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}})
+            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}});
+        {error, Code, Msg} ->
+            json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
     end;
 handle_r2_object(<<"HEAD">>, Bucket, Key, _Headers, _Body) ->
     case workerd_rpc_r2:head_object(Bucket, Key) of
         {ok, Obj} ->
             {reply, 200, r2_response_headers(Obj), <<>>};
         {error, not_found} ->
-            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}})
+            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}});
+        {error, Code, Msg} ->
+            json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
     end;
 handle_r2_object(<<"PUT">>, Bucket, Key, Headers, Body) ->
     Opts = extract_r2_opts_from_headers(Headers),
-    {ok, Meta} = workerd_rpc_r2:put_object(Bucket, Key, Body, Opts),
-    json_reply(200, Meta#{<<"ok">> => true});
+    case workerd_rpc_r2:put_object(Bucket, Key, Body, Opts) of
+        {ok, Meta} -> json_reply(200, Meta#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
 handle_r2_object(<<"DELETE">>, Bucket, Key, _Headers, _Body) ->
-    ok = workerd_rpc_r2:delete_object(Bucket, Key),
-    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+    case workerd_rpc_r2:delete_object(Bucket, Key) of
+        ok -> json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
 handle_r2_object(_, _Bucket, _Key, _Headers, _Body) ->
     json_reply(405, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"method_not_allowed">>, <<"message">> => <<"Unsupported R2 HTTP method">>}}).
 
@@ -751,7 +779,7 @@ handle_queue_single(QueueName, Headers, Body) ->
         <<"payload">> => maybe_decode_json_or_raw(Body)
     },
     {ok, Accepted} = workerd_rpc_queue:enqueue(QueueName, Msg),
-    json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted}).
+    queue_send_reply(QueueName, Accepted, byte_size(Body)).
 
 handle_queue_batch(QueueName, Headers, Body) ->
     Messages = case workerd_rpc_config:json_decode(Body) of
@@ -763,19 +791,35 @@ handle_queue_batch(QueueName, Headers, Body) ->
             [#{<<"format">> => maps:get(<<"x-msg-fmt">>, Headers, <<"raw">>), <<"payload">> => Body}]
     end,
     {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Messages),
-    json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted}).
+    queue_send_reply(QueueName, Accepted, byte_size(Body)).
 
 handle_queue_single_or_batch(QueueName, Headers, Body) ->
     case workerd_rpc_config:json_decode(Body) of
         {ok, #{<<"messages">> := Msgs}} when is_list(Msgs) ->
             {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Msgs),
-            json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted});
+            queue_send_reply(QueueName, Accepted, byte_size(Body));
         {ok, Msgs} when is_list(Msgs) ->
             {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Msgs),
-            json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted});
+            queue_send_reply(QueueName, Accepted, byte_size(Body));
         _ ->
             handle_queue_single(QueueName, Headers, Body)
     end.
+
+%% Matches cloudflare/workerd native Queue SendMetadata expectation (#53)
+queue_send_reply(QueueName, Accepted, Bytes) ->
+    Stats = workerd_rpc_queue:stats(QueueName),
+    Pending = maps:get(<<"pending">>, Stats, Accepted),
+    json_reply(200, #{
+        <<"ok">> => true,
+        <<"accepted">> => Accepted,
+        <<"metadata">> => #{
+            <<"metrics">> => #{
+                <<"backlogCount">> => Pending,
+                <<"backlogBytes">> => Bytes,
+                <<"oldestMessageTimestamp">> => 0
+            }
+        }
+    }).
 
 handle_sse_stream(Sock, Worker) ->
     ok = workerd_rpc_tail:subscribe(Worker, self()),
@@ -1060,6 +1104,7 @@ reason_phrase(401) -> <<"Unauthorized">>;
 reason_phrase(404) -> <<"Not Found">>;
 reason_phrase(405) -> <<"Method Not Allowed">>;
 reason_phrase(409) -> <<"Conflict">>;
+reason_phrase(412) -> <<"Precondition Failed">>;
 reason_phrase(413) -> <<"Payload Too Large">>;
 reason_phrase(500) -> <<"Internal Server Error">>;
 reason_phrase(502) -> <<"Bad Gateway">>;

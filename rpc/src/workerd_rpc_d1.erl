@@ -160,14 +160,85 @@ exec_single(Db, RawSql, Params) ->
         <<>> ->
             {ok, ok_result([], 0, 0, 0, 0, 0)};
         _ ->
-            Tokens = tokenize(Sql),
-            case parse_and_run(Db, Tokens, Params) of
-                {ok, {Rows, Changes, LastId, Read, Written}} ->
-                    Dur = max(0, erlang:monotonic_time(millisecond) - T0),
-                    {ok, ok_result(Rows, Changes, LastId, Read, Written, Dur)};
-                {error, Msg} ->
-                    {error, <<"d1_sql_error">>, Msg}
+            case maybe_exec_sqlite3(Db, Sql, Params, T0) of
+                fallback ->
+                    Tokens = tokenize(Sql),
+                    case parse_and_run(Db, Tokens, Params) of
+                        {ok, {Rows, Changes, LastId, Read, Written}} ->
+                            Dur = max(0, erlang:monotonic_time(millisecond) - T0),
+                            {ok, ok_result(Rows, Changes, LastId, Read, Written, Dur)};
+                        {error, Msg} ->
+                            {error, <<"d1_sql_error">>, Msg}
+                    end;
+                SqliteResult ->
+                    SqliteResult
             end
+    end.
+
+maybe_exec_sqlite3(Db, Sql, Params, T0) ->
+    case workerd_rpc_config:d1_backend() of
+        <<"sqlite">> ->
+            case os:find_executable("sqlite3") of
+                false ->
+                    fallback;
+                SqliteExe ->
+                    DbFile = filename:join(binary_to_list(workerd_rpc_config:d1_data_dir()), binary_to_list(Db) ++ ".sqlite"),
+                    _ = filelib:ensure_dir(DbFile),
+                    BoundSql = bind_sqlite_params(Sql, Params),
+                    Port = open_port(
+                        {spawn_executable, SqliteExe},
+                        [{args, ["-json", DbFile, binary_to_list(BoundSql)]}, binary, exit_status, stderr_to_stdout]
+                    ),
+                    case collect_port(Port, <<>>) of
+                        {0, OutBin} ->
+                            Dur = max(0, erlang:monotonic_time(millisecond) - T0),
+                            Trimmed = string:trim(OutBin),
+                            Rows = case Trimmed of
+                                <<>> -> [];
+                                _ ->
+                                    case workerd_rpc_config:json_decode(Trimmed) of
+                                        {ok, L} when is_list(L) -> L;
+                                        _ -> []
+                                    end
+                            end,
+                            {ok, ok_result(Rows, 0, 0, length(Rows), 0, Dur)};
+                        {_, ErrBin} ->
+                            {error, <<"d1_sql_error">>, string:trim(ErrBin)}
+                    end
+            end;
+        _ ->
+            fallback
+    end.
+
+bind_sqlite_params(Sql, []) ->
+    Sql;
+bind_sqlite_params(Sql, [P | Rest]) ->
+    Lit = sqlite_literal(P),
+    case binary:split(Sql, <<"?">>) of
+        [Before, After] ->
+            bind_sqlite_params(<<Before/binary, Lit/binary, After/binary>>, Rest);
+        _ ->
+            Sql
+    end.
+
+sqlite_literal(null) -> <<"NULL">>;
+sqlite_literal(true) -> <<"1">>;
+sqlite_literal(false) -> <<"0">>;
+sqlite_literal(N) when is_integer(N) -> integer_to_binary(N);
+sqlite_literal(F) when is_float(F) -> float_to_binary(F, [short]);
+sqlite_literal(B) when is_binary(B) ->
+    Esc = binary:replace(B, <<"'">>, <<"''">>, [global]),
+    <<"'", Esc/binary, "'">>;
+sqlite_literal(Other) ->
+    sqlite_literal(workerd_rpc_config:to_binary(Other)).
+
+collect_port(Port, Acc) ->
+    receive
+        {Port, {data, Chunk}} -> collect_port(Port, <<Acc/binary, Chunk/binary>>);
+        {Port, {exit_status, Status}} -> {Status, Acc}
+    after 10000 ->
+        try port_close(Port) catch _:_ -> ok end,
+        {1, <<"sqlite3 command timed out">>}
     end.
 
 ok_result(Rows, Changes, LastId, Read, Written, Dur) ->

@@ -22,6 +22,19 @@
     federation_peers/0,
     federation_sync_interval_ms/0,
     federation_lease_ttl_ms/0,
+    %% Pluggable Storage Backends (#51 / PROTOCOL.md §7.3)
+    kv_backend/0,
+    kv_redis_url/0,
+    r2_backend/0,
+    r2_require_backing_bucket/0,
+    r2_data_dir/0,
+    r2_default_s3/0,
+    d1_backend/0,
+    d1_data_dir/0,
+    do_backend/0,
+    do_data_dir/0,
+    queue_backend/0,
+    storage_backends/0,
     %% Runtime & JSON helpers
     otp_release/0,
     node_bin/0,
@@ -179,6 +192,97 @@ federation_lease_ttl_ms() ->
             end;
         Ms ->
             max(300, to_integer(Ms, 15000))
+    end.
+
+%%%===================================================================
+%%% Pluggable Storage Backends Configuration (PROTOCOL.md §7.3)
+%%%===================================================================
+
+kv_backend() ->
+    get_bin_env(["KV_BACKEND"], kv_backend, <<"ets">>).
+
+kv_redis_url() ->
+    get_bin_env(["KV_REDIS_URL", "REDIS_URL"], kv_redis_url, <<>>).
+
+r2_backend() ->
+    get_bin_env(["R2_BACKEND"], r2_backend, <<"memory">>).
+
+r2_require_backing_bucket() ->
+    case first_non_empty_env(["R2_REQUIRE_BACKING_BUCKET"]) of
+        "true" -> true;
+        "1" -> true;
+        "false" -> false;
+        "0" -> false;
+        _ -> application:get_env(workerd_rpc, r2_require_backing_bucket, false) =:= true
+    end.
+
+r2_data_dir() ->
+    get_bin_env(["R2_DATA_DIR"], r2_data_dir, <<"/data/r2">>).
+
+r2_default_s3() ->
+    Endpoint = get_bin_env(["R2_S3_ENDPOINT"], r2_s3_endpoint, <<>>),
+    Bucket = get_bin_env(["R2_S3_BUCKET"], r2_s3_bucket, <<>>),
+    case Endpoint =/= <<>> andalso Bucket =/= <<>> of
+        true ->
+            #{
+                <<"provider">> => <<"s3">>,
+                <<"endpoint">> => Endpoint,
+                <<"region">> => get_bin_env(["R2_S3_REGION"], r2_s3_region, <<"us-east-1">>),
+                <<"backing_bucket">> => Bucket,
+                <<"prefix">> => get_bin_env(["R2_S3_PREFIX"], r2_s3_prefix, <<>>),
+                <<"access_key_id">> => get_bin_env(["R2_S3_ACCESS_KEY_ID"], r2_s3_access_key_id, <<>>),
+                <<"secret_access_key">> => get_bin_env(["R2_S3_SECRET_ACCESS_KEY"], r2_s3_secret_access_key, <<>>)
+            };
+        false ->
+            undefined
+    end.
+
+d1_backend() ->
+    get_bin_env(["D1_BACKEND"], d1_backend, <<"memory">>).
+
+d1_data_dir() ->
+    get_bin_env(["D1_DATA_DIR"], d1_data_dir, <<"/data/d1">>).
+
+do_backend() ->
+    get_bin_env(["DO_BACKEND"], do_backend, <<"ets">>).
+
+do_data_dir() ->
+    get_bin_env(["DO_DATA_DIR"], do_data_dir, <<"/data/do">>).
+
+queue_backend() ->
+    get_bin_env(["QUEUE_BACKEND"], queue_backend, <<"ets">>).
+
+storage_backends() ->
+    #{
+        <<"kv">> => #{
+            <<"backend">> => kv_backend(),
+            <<"redis_configured">> => kv_redis_url() =/= <<>>
+        },
+        <<"r2">> => #{
+            <<"backend">> => r2_backend(),
+            <<"require_backing_bucket">> => r2_require_backing_bucket(),
+            <<"data_dir">> => r2_data_dir(),
+            <<"default_s3_configured">> => r2_default_s3() =/= undefined
+        },
+        <<"d1">> => #{
+            <<"backend">> => d1_backend(),
+            <<"data_dir">> => d1_data_dir(),
+            <<"sqlite3_available">> => os:find_executable("sqlite3") =/= false
+        },
+        <<"durable_objects">> => #{
+            <<"backend">> => do_backend(),
+            <<"data_dir">> => do_data_dir()
+        },
+        <<"queues">> => #{
+            <<"backend">> => queue_backend(),
+            <<"redis_configured">> => kv_redis_url() =/= <<>>
+        }
+    }.
+
+get_bin_env(OsKeys, AppKey, Default) ->
+    case first_non_empty_env(OsKeys) of
+        undefined -> to_binary(application:get_env(workerd_rpc, AppKey, Default));
+        Val -> list_to_binary(Val)
     end.
 
 %%%===================================================================
