@@ -1,0 +1,137 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: custombindings.workerd.io
+  labels:
+    app.kubernetes.io/name: workerd-operator
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  group: workerd.io
+  names:
+    kind: CustomBinding
+    listKind: CustomBindingList
+    plural: custombindings
+    singular: custombinding
+    shortNames:
+      - cb
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Type
+          type: string
+          jsonPath: .spec.bindingType
+        - name: Provider
+          type: string
+          jsonPath: .spec.provider.kind
+        - name: Registered
+          type: boolean
+          jsonPath: .status.registered
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: CustomBinding registers a reusable custom Worker binding backed by Erlang/OTP RPC.
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              required:
+                - bindingType
+                - provider
+              properties:
+                bindingType:
+                  type: string
+                  minLength: 1
+                  description: Binding type name referenced in wrangler.toml [[unsafe.bindings]].
+                description:
+                  type: string
+                provider:
+                  type: object
+                  required:
+                    - kind
+                  properties:
+                    kind:
+                      type: string
+                      enum:
+                        - echo
+                        - kv
+                        - pubsub
+                        - redis
+                        - http_service
+                        - erlang_builtin
+                    endpoint:
+                      type: string
+                    module:
+                      type: string
+                    headers:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    secretRef:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                    timeoutMs:
+                      type: integer
+                      format: int32
+                      minimum: 100
+                      default: 5000
+                    defaultConfig:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                methods:
+                  type: array
+                  items:
+                    type: string
+                clientShim:
+                  type: string
+                  description: Optional custom ES module JS shim embedded into workerd Config.extensions.
+            status:
+              type: object
+              properties:
+                registered:
+                  type: boolean
+                phase:
+                  type: string
+                message:
+                  type: string
+                lastSynced:
+                  type: string
+                  format: date-time
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
