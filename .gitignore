@@ -16,7 +16,8 @@ _build/
 *.dump
 erl_crash.dump
 rebar3.crashdump
-rpc/ebin/*.beam
+rpc/ebin/
+rpc/test_ebin/
 
 # Node / UI
 node_modules/

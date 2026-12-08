@@ -41,3 +41,11 @@ A living log of empirically verified discoveries, protocol quirks, and architect
 7. **Secrets hygiene**: Because generated `config.capnp` embeds `secret_text` values and `X-Workerd-Operator-Token`, store the rendered `config.capnp` in a Kubernetes `Secret` (never a `ConfigMap`).
 8. **Cap'n Proto `embed` paths MUST be relative** (verified live in `docker.io/cloudflare/workerd:1.20261207.1`): `embed "modules/index.js"` resolves relative to `config.capnp`, whereas a leading `/` (`embed "/etc/workerd/..."`) searches Cap'n Proto import roots and fails with `Couldn't read file for embed`.
 9. **Read-only rootfs volume projection**: Mounting `config.capnp` + `extensions/` (from Secret) and `modules/` (from ConfigMap) via a single read-only Kubernetes `ProjectedVolume` at `/etc/workerd` avoids read-only mount-point conflicts under `readOnlyRootFilesystem: true` while keeping secrets strictly in the `Secret`.
+
+---
+
+## 4. Erlang/OTP 27–29 RPC Layer Gotchas
+1. **OTP 29 deprecates legacy `catch Expr`**: Under `erlc -Wall -Werror`, use `try ... catch Class:Reason -> ... end` everywhere.
+2. **Behaviour compilation order**: Compile custom `-behaviour` modules (`workerd_rpc_binding.erl`) first and pass `-pa ebin` when compiling modules that implement them.
+3. **EUnit app env isolation**: Call `application:load/1` before `application:set_env/3` in test fixtures so settings persist across app restarts.
+4. **2-node distributed cluster testing**: Use `peer:start_link/1` + `erpc:call/4` over standard Erlang distribution for reliable multi-node replication and `pg` fan-out tests.
