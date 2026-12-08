@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ifharry/workerd-operator/api/internal/auth"
 	"github.com/ifharry/workerd-operator/api/internal/config"
 	"github.com/ifharry/workerd-operator/api/internal/gateway"
 	"github.com/ifharry/workerd-operator/api/internal/model"
@@ -28,16 +29,18 @@ type Handler struct {
 	store      store.Store
 	rpc        *rpcclient.Client
 	gw         *gateway.Gateway
+	auth       *auth.Manager
 	httpClient *http.Client
 }
 
 // NewHandler creates a new Web UI API handler.
-func NewHandler(cfg config.Config, st store.Store, rpc *rpcclient.Client, gw *gateway.Gateway) *Handler {
+func NewHandler(cfg config.Config, st store.Store, rpc *rpcclient.Client, gw *gateway.Gateway, authMgr *auth.Manager) *Handler {
 	return &Handler{
 		cfg:   cfg,
 		store: st,
 		rpc:   rpc,
 		gw:    gw,
+		auth:  authMgr,
 		httpClient: &http.Client{
 			Timeout: 20 * time.Second,
 		},
@@ -57,6 +60,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 
+	// Auth endpoints manage their own public/authenticated/admin checks.
+	if path == "/auth" || strings.HasPrefix(path, "/auth/") {
+		if h.auth != nil {
+			h.auth.HandleAPI(w, r)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "auth not enabled"})
+		return
+	}
+
+	// Enforce AUTH_MODE=required and RBAC for non-health /api/v1/* routes.
+	if path != "/health" && h.auth != nil && h.auth.AuthEnabled() {
+		p, ok := h.auth.AuthenticateRequest(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication required"})
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && p.User.Role == auth.RoleViewer {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "insufficient role: viewer cannot mutate resources"})
+			return
+		}
+	}
+
 	switch {
 	case path == "/health" && r.Method == http.MethodGet:
 		h.handleHealth(w, r)
@@ -66,6 +92,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/rpc/status" && r.Method == http.MethodGet:
 		h.handleRPCStatus(w, r)
+		return
+	case path == "/storage/backends" && r.Method == http.MethodGet:
+		h.handleStorageBackends(w, r)
+		return
+	case strings.HasPrefix(path, "/resources/"):
+		h.routeResources(w, r, strings.TrimPrefix(path, "/resources/"))
+		return
+	case strings.HasPrefix(path, "/pop/"):
+		h.routePOP(w, r, strings.TrimPrefix(path, "/pop/"))
 		return
 	case path == "/workers":
 		switch r.Method {

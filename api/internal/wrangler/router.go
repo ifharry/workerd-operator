@@ -1,14 +1,18 @@
 package wrangler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/ifharry/workerd-operator/api/internal/auth"
 	"github.com/ifharry/workerd-operator/api/internal/config"
 	"github.com/ifharry/workerd-operator/api/internal/rpcclient"
 	"github.com/ifharry/workerd-operator/api/internal/store"
 )
+
+type principalCtxKey struct{}
 
 // Cloudflare v4 numeric error codes that drive Wrangler CLI control flow
 // (see docs/WRANGLER_API_SPEC.md section 2.2).
@@ -51,14 +55,16 @@ type Handler struct {
 	cfg   config.Config
 	store store.Store
 	rpc   *rpcclient.Client
+	auth  *auth.Manager
 }
 
 // NewHandler creates a new Wrangler API handler.
-func NewHandler(cfg config.Config, st store.Store, rpc *rpcclient.Client) *Handler {
+func NewHandler(cfg config.Config, st store.Store, rpc *rpcclient.Client, authMgr *auth.Manager) *Handler {
 	return &Handler{
 		cfg:   cfg,
 		store: st,
 		rpc:   rpc,
+		auth:  authMgr,
 	}
 }
 
@@ -79,9 +85,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authenticate HTTP API requests
-	if !h.checkAuth(w, r, path) {
+	// Authenticate HTTP API requests (supports static API_TOKEN, PATs, and OAuth tokens)
+	principal, ok := h.checkAuth(w, r, path)
+	if !ok {
 		return
+	}
+	if principal != nil {
+		r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, principal))
 	}
 
 	// 1. Auth, User, Accounts, Memberships
@@ -167,9 +177,13 @@ func (h *Handler) routeAccount(w http.ResponseWriter, r *http.Request, accountID
 				return
 			}
 		case "durable_objects":
-			// GET /accounts/:a/workers/durable_objects/namespaces
-			if len(sub) == 3 && sub[2] == "namespaces" && r.Method == http.MethodGet {
-				writeJSON(w, http.StatusOK, []any{}, &ResultInfo{Page: 1, PerPage: 1000, Count: 0, TotalCount: 0})
+			if len(sub) >= 3 && sub[2] == "namespaces" {
+				h.routeDurableObjects(w, r, sub[3:])
+				return
+			}
+		case "assets":
+			if len(sub) == 3 && sub[2] == "upload" && r.Method == http.MethodPost {
+				h.handleAssetsUpload(w, r)
 				return
 			}
 		case "domains":
@@ -190,15 +204,27 @@ func (h *Handler) routeAccount(w http.ResponseWriter, r *http.Request, accountID
 		}
 	}
 
-	// /accounts/:a/storage/kv/namespaces
-	if len(sub) == 3 && sub[0] == "storage" && sub[1] == "kv" && sub[2] == "namespaces" && r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, []any{}, &ResultInfo{Page: 1, PerPage: 100, Count: 0, TotalCount: 0})
+	// /accounts/:a/storage/kv/namespaces...
+	if len(sub) >= 3 && sub[0] == "storage" && sub[1] == "kv" && sub[2] == "namespaces" {
+		h.routeKV(w, r, sub[3:])
 		return
 	}
 
-	// /accounts/:a/r2/buckets/:bucket
-	if len(sub) == 3 && sub[0] == "r2" && sub[1] == "buckets" && r.Method == http.MethodGet {
-		h.handleGetR2Bucket(w, r, sub[2])
+	// /accounts/:a/r2/buckets...
+	if len(sub) >= 2 && sub[0] == "r2" && sub[1] == "buckets" {
+		h.routeR2(w, r, sub[2:])
+		return
+	}
+
+	// /accounts/:a/d1/database...
+	if len(sub) >= 2 && sub[0] == "d1" && sub[1] == "database" {
+		h.routeD1(w, r, sub[2:])
+		return
+	}
+
+	// /accounts/:a/queues...
+	if len(sub) >= 1 && sub[0] == "queues" {
+		h.routeQueues(w, r, sub[1:])
 		return
 	}
 
@@ -290,6 +316,11 @@ func (h *Handler) routeScript(w http.ResponseWriter, r *http.Request, accountID,
 				h.handlePutSchedules(w, r, scriptName)
 				return
 			}
+		case "assets-upload-session":
+			if r.Method == http.MethodPost {
+				h.handleAssetsUploadSession(w, r, scriptName)
+				return
+			}
 		}
 	}
 
@@ -316,33 +347,39 @@ func (h *Handler) routeScript(w http.ResponseWriter, r *http.Request, accountID,
 	writeError(w, http.StatusNotFound, ErrCodeUnauthorized, "unhandled script route: "+r.Method+" /scripts/"+scriptName+"/"+strings.Join(rest, "/"))
 }
 
-func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, path string) bool {
-	if h.cfg.APIToken == "" {
-		return true
-	}
-	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-		tok := strings.TrimSpace(authHeader[len("bearer "):])
-		if tok == h.cfg.APIToken {
-			return true
+func (h *Handler) checkAuth(w http.ResponseWriter, r *http.Request, path string) (*auth.Principal, bool) {
+	if h.auth != nil {
+		if p, ok := h.auth.AuthenticateRequest(r); ok {
+			return p, true
 		}
-		if path == "/user/tokens/verify" {
-			writeError(w, http.StatusUnauthorized, ErrCodeInvalidUserToken, "Invalid API Token")
-			return false
-		}
-		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Authentication error")
-		return false
 	}
-	// Support legacy X-Auth-Key + X-Auth-Email credentials
-	if key := strings.TrimSpace(r.Header.Get("X-Auth-Key")); key != "" && key == h.cfg.APIToken {
-		return true
+	if h.cfg.APIToken == "" && (h.auth == nil || h.auth.AuthMode() == "disabled") {
+		return nil, true
+	}
+	// Fallback direct API_TOKEN check if auth manager wasn't wired
+	if h.auth == nil {
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+			tok := strings.TrimSpace(authHeader[len("bearer "):])
+			if tok == h.cfg.APIToken {
+				return nil, true
+			}
+		}
+		if key := strings.TrimSpace(r.Header.Get("X-Auth-Key")); key != "" && key == h.cfg.APIToken {
+			return nil, true
+		}
 	}
 	if path == "/user/tokens/verify" {
 		writeError(w, http.StatusUnauthorized, ErrCodeInvalidUserToken, "Invalid API Token")
-		return false
+		return nil, false
 	}
 	writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Authentication error")
-	return false
+	return nil, false
+}
+
+func principalFromRequest(r *http.Request) *auth.Principal {
+	p, _ := r.Context().Value(principalCtxKey{}).(*auth.Principal)
+	return p
 }
 
 func writeJSON(w http.ResponseWriter, status int, result any, info *ResultInfo) {

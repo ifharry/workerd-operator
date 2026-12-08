@@ -1,13 +1,15 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"strconv"
 	"strings"
 )
 
 // Config holds runtime configuration for workerd-api.
-// Environment variable names follow docs/PROTOCOL.md section 1.
+// Environment variable names follow docs/PROTOCOL.md sections 1, 8, 9, 10.
 type Config struct {
 	Port              int
 	APIToken          string
@@ -24,6 +26,49 @@ type Config struct {
 	RPCHTTPURL        string
 	RPCAuthToken      string
 	UIDistDir         string
+
+	// Phase 4: POP identity
+	POPID       string
+	POPRegion   string
+	POPPriority int
+
+	// Phase 4: Authentication & OAuth 2.0
+	AuthMode              string // "disabled" | "optional" | "required"
+	AuthAdminUser         string
+	AuthAdminEmail        string
+	AuthAdminPassword     string
+	AuthSessionSecret     string
+	OAuthAllowedClientIDs []string
+
+	// Phase 4: OIDC / Okta SSO
+	OIDCEnabled      bool
+	OIDCName         string
+	OIDCIssuerURL    string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCRedirectURL  string
+	OIDCScopes       []string
+	OIDCGroupsClaim  string
+	OIDCAdminGroups  []string
+	OIDCDevGroups    []string
+
+	// Phase 4: SAML 2.0 SP
+	SAMLEnabled        bool
+	SAMLName           string
+	SAMLEntityID       string
+	SAMLACSURL         string
+	SAMLIDPSSOURL      string
+	SAMLIDPCertPEM     string
+	SAMLIDPMetadataURL string
+	SAMLGroupsAttr     string
+	SAMLAdminGroups    []string
+	SAMLDevGroups      []string
+}
+
+// Default Wrangler v4 OAuth client IDs (prod + staging) per docs/WRANGLER_API_SPEC.md §6.1.
+var DefaultWranglerClientIDs = []string{
+	"54d11594-84e4-41aa-b438-e81b8fa78ee7",
+	"4b2ea6cc-9421-4761-874b-ce550e0e3def",
 }
 
 // LoadFromEnv loads configuration from environment variables with sensible defaults.
@@ -42,11 +87,73 @@ func LoadFromEnv() Config {
 
 	backendMode := strings.ToLower(strings.TrimSpace(os.Getenv("BACKEND_MODE")))
 	if backendMode == "" {
-		// Auto-detect in-cluster Kubernetes environment; default to memory locally.
 		if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 			backendMode = "k8s"
 		} else {
 			backendMode = "memory"
+		}
+	}
+
+	publicBase := strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:"+strconv.Itoa(port)), "/")
+
+	// Auth mode: AUTH_MODE ("disabled"|"optional"|"required") takes precedence;
+	// fallback to AUTH_ENABLED=true -> "required", else "optional".
+	authMode := strings.ToLower(strings.TrimSpace(os.Getenv("AUTH_MODE")))
+	if authMode == "" {
+		if parseBoolEnv("AUTH_ENABLED") {
+			authMode = "required"
+		} else {
+			authMode = "optional"
+		}
+	}
+	if authMode != "disabled" && authMode != "optional" && authMode != "required" {
+		authMode = "optional"
+	}
+
+	sessionSecret := strings.TrimSpace(os.Getenv("AUTH_SESSION_SECRET"))
+	if sessionSecret == "" {
+		var b [32]byte
+		_, _ = rand.Read(b[:])
+		sessionSecret = hex.EncodeToString(b[:])
+	}
+
+	allowedClients := append([]string{}, DefaultWranglerClientIDs...)
+	for _, cid := range splitCSV(os.Getenv("OAUTH_ALLOWED_CLIENT_IDS")) {
+		allowedClients = append(allowedClients, cid)
+	}
+	if cid := strings.TrimSpace(os.Getenv("WRANGLER_CLIENT_ID")); cid != "" {
+		allowedClients = append(allowedClients, cid)
+	}
+
+	// OIDC / Okta shortcut
+	oktaDomain := strings.TrimSpace(os.Getenv("AUTH_OKTA_DOMAIN"))
+	oidcIssuer := strings.TrimRight(strings.TrimSpace(os.Getenv("OIDC_ISSUER_URL")), "/")
+	if oidcIssuer == "" && oktaDomain != "" {
+		domain := strings.TrimPrefix(strings.TrimPrefix(oktaDomain, "https://"), "http://")
+		domain = strings.TrimRight(domain, "/")
+		oidcIssuer = "https://" + domain + "/oauth2/default"
+	}
+	oidcName := strings.TrimSpace(os.Getenv("OIDC_NAME"))
+	if oidcName == "" {
+		if oktaDomain != "" {
+			oidcName = "Okta"
+		} else {
+			oidcName = "OIDC SSO"
+		}
+	}
+	oidcClientID := strings.TrimSpace(os.Getenv("OIDC_CLIENT_ID"))
+	oidcEnabled := parseBoolEnv("OIDC_ENABLED") || (oidcIssuer != "" && oidcClientID != "")
+	oidcScopes := strings.Fields(envOrDefault("OIDC_SCOPES", "openid profile email groups"))
+	oidcRedirect := envOrDefault("OIDC_REDIRECT_URL", publicBase+"/auth/oidc/callback")
+
+	// SAML 2.0
+	samlIDPSSO := strings.TrimSpace(os.Getenv("SAML_IDP_SSO_URL"))
+	samlEnabled := parseBoolEnv("SAML_ENABLED") || samlIDPSSO != ""
+
+	popPriority := 100
+	if raw := strings.TrimSpace(os.Getenv("POP_PRIORITY")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			popPriority = v
 		}
 	}
 
@@ -57,7 +164,7 @@ func LoadFromEnv() Config {
 		AccountName:       envOrDefault("ACCOUNT_NAME", "workerd-operator"),
 		UserEmail:         envOrDefault("USER_EMAIL", "dev@workerd.local"),
 		Subdomain:         envOrDefault("SUBDOMAIN", "workerd-local"),
-		PublicBaseURL:     strings.TrimRight(envOrDefault("PUBLIC_BASE_URL", "http://localhost:8787"), "/"),
+		PublicBaseURL:     publicBase,
 		PublicDomain:      strings.TrimPrefix(strings.ToLower(publicDomain), "."),
 		BackendMode:       backendMode,
 		WorkersNamespace:  envOrDefault("WORKERS_NAMESPACE", "default"),
@@ -66,6 +173,39 @@ func LoadFromEnv() Config {
 		RPCHTTPURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("RPC_HTTP_URL")), "/"),
 		RPCAuthToken:      os.Getenv("RPC_AUTH_TOKEN"),
 		UIDistDir:         strings.TrimSpace(os.Getenv("UI_DIST_DIR")),
+
+		POPID:       envOrDefault("POP_ID", "pop-local"),
+		POPRegion:   envOrDefault("POP_REGION", "local"),
+		POPPriority: popPriority,
+
+		AuthMode:              authMode,
+		AuthAdminUser:         envOrDefault("AUTH_ADMIN_USER", "admin"),
+		AuthAdminEmail:        envOrDefault("AUTH_ADMIN_EMAIL", "admin@workerd.local"),
+		AuthAdminPassword:     envOrDefault("AUTH_ADMIN_PASSWORD", "admin"),
+		AuthSessionSecret:     sessionSecret,
+		OAuthAllowedClientIDs: allowedClients,
+
+		OIDCEnabled:      oidcEnabled,
+		OIDCName:         oidcName,
+		OIDCIssuerURL:    oidcIssuer,
+		OIDCClientID:     oidcClientID,
+		OIDCClientSecret: strings.TrimSpace(os.Getenv("OIDC_CLIENT_SECRET")),
+		OIDCRedirectURL:  oidcRedirect,
+		OIDCScopes:       oidcScopes,
+		OIDCGroupsClaim:  envOrDefault("OIDC_GROUPS_CLAIM", "groups"),
+		OIDCAdminGroups:  splitCSV(envOrDefault("OIDC_ADMIN_GROUPS", "workerd-admins")),
+		OIDCDevGroups:    splitCSV(envOrDefault("OIDC_DEV_GROUPS", "workerd-devs")),
+
+		SAMLEnabled:        samlEnabled,
+		SAMLName:           envOrDefault("SAML_NAME", "Okta SAML"),
+		SAMLEntityID:       envOrDefault("SAML_ENTITY_ID", publicBase+"/auth/saml/metadata"),
+		SAMLACSURL:         envOrDefault("SAML_ACS_URL", publicBase+"/auth/saml/acs"),
+		SAMLIDPSSOURL:      samlIDPSSO,
+		SAMLIDPCertPEM:     strings.TrimSpace(os.Getenv("SAML_IDP_CERT_PEM")),
+		SAMLIDPMetadataURL: strings.TrimSpace(os.Getenv("SAML_IDP_METADATA_URL")),
+		SAMLGroupsAttr:     envOrDefault("SAML_GROUPS_ATTR", "groups"),
+		SAMLAdminGroups:    splitCSV(envOrDefault("SAML_ADMIN_GROUPS", "workerd-admins")),
+		SAMLDevGroups:      splitCSV(envOrDefault("SAML_DEV_GROUPS", "workerd-devs")),
 	}
 }
 
@@ -107,4 +247,23 @@ func envOrDefault(key, fallback string) string {
 		return val
 	}
 	return fallback
+}
+
+func parseBoolEnv(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func splitCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
