@@ -30,6 +30,7 @@ MANDATORY_TAGS=(
   "owner=harry"
   "ephemeral=true"
   "managed-by=swarm"
+  "env=test"
 )
 
 guard_not_production() {

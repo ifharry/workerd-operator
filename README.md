@@ -1,145 +1,78 @@
 # workerd-operator
 
-Run your own Cloudflare Workers runtime ([`cloudflare/workerd`](https://github.com/cloudflare/workerd)) on Kubernetes with:
+Run your own **Cloudflare Workers platform** ([`cloudflare/workerd`](https://github.com/cloudflare/workerd)) on Kubernetes — with full **`wrangler` CLI compatibility** (including `wrangler login`!), **all native Cloudflare bindings**, **extensible Custom Bindings**, **SSO (Okta OIDC + SAML 2.0)**, a **Web UI**, and **Multi-POP federation with automated leader election**.
 
-- **Go Kubernetes Operator (`operator/`)**: Watches `Worker`, `CustomBinding`, and `WorkerdCluster` CRDs (`workerd.io/v1alpha1`), generates native `workerd` Cap'n Proto configurations, and reconciles hardened distroless `workerd` Deployments, Services, and Secrets.
-- **Erlang/OTP RPC Layer (`rpc/`)**: Fault-tolerant, zero-dependency OTP 27+ RPC hub (`TCP :9090` + `HTTP :8081`) powering pluggable Custom Bindings, ETS KV, Pub/Sub, Redis RESP, HTTP Service bindings, live Worker routing, and real-time `pg` log tail fan-out.
-- **Wrangler v4 Compatible API & Edge Gateway (`api/`)**: Point the official `wrangler` CLI directly at your cluster (`wrangler whoami`, `wrangler deploy`, `wrangler secret`, `wrangler deployments`, `wrangler versions`, `wrangler tail`, `wrangler delete`), plus host-based and path-based Worker routing.
-- **Custom Bindings**: Register custom bindings as Kubernetes `CustomBinding` CRDs, declare them in standard `wrangler.toml` via `[[unsafe.bindings]]`, and invoke them cleanly inside Workers (`await env.MY_BINDING.doThing(...)`) through `workerd` internal `wrapped` bindings -> Erlang RPC -> any backend.
-- **Web UI (`ui/`)**: Management dashboard for inspecting Workers, testing requests, managing secrets, configuring custom bindings, and streaming live Worker logs.
+- **Go Kubernetes Operator (`operator/`)**: Watches `Worker`, `CustomBinding`, and `WorkerdCluster` CRDs (`workerd.io/v1alpha1`), generates native `workerd` Cap'n Proto configs, reconciles hardened distroless `workerd` Deployments/Services/Secrets, and syncs globally replicated Worker versions across POPs.
+- **Erlang/OTP RPC Layer (`rpc/`)**: Fault-tolerant, zero-dependency OTP 27–29 RPC hub (`TCP :9090` + `HTTP :8081`) powering all stateful bindings (KV with HLC/LWW CRDT, Durable Objects, R2, D1, Queues, Analytics Engine, Rate Limiting, Cron Triggers, Custom Bindings), two-tier automated leader election, live routing, and distributed `pg` tail fan-out.
+- **Wrangler v4 Compatible API & Auth (`api/`)**: Drop-in `/client/v4/*` API + OAuth 2.0/PKCE `wrangler login`, Web UI auth (local users, PATs, Okta/OIDC, SAML 2.0 SP), and Edge HTTP Gateway (`/w/:worker/*` & `<worker>.<domain>`).
+- **Web UI (`ui/`)**: Management dashboard for Workers, playground/invoker, secrets, live SSE logs, Native Resources explorer (KV/R2/D1/DO/Queues), Custom Bindings RPC tester, Auth/SSO management, and Multi-POP topology.
+- **Multi-POP Federation (`deploy/`)**: Spin up 3 federated POPs (`pop-iad`, `pop-lhr`, `pop-nrt`) locally in one command (`make multi-pop-up`) or deploy to real Kubernetes clusters with Helm.
+
+---
+
+## 2-Minute Quickstart
+
+### 1. Run Locally (Single POP or 3-POP Federated Cluster)
+
+```bash
+# Single POP (Erlang RPC + Redis + real cloudflare/workerd + Wrangler API + Web UI)
+docker compose -f deploy/docker-compose.yml up -d --build
+open http://localhost:8787/
+
+# OR spin up a 3-POP federated cluster (pop-iad :8787, pop-lhr :8788, pop-nrt :8789)
+make multi-pop-up
+make multi-pop-status
+```
+
+### 2. Log In & Deploy with `wrangler`
+
+```bash
+# Tokenless browser login (OAuth 2.0 + PKCE):
+export CLOUDFLARE_API_BASE_URL="http://localhost:8787/client/v4"
+export WRANGLER_AUTH_URL="http://localhost:8787/oauth2/auth"
+export WRANGLER_TOKEN_URL="http://localhost:8787/oauth2/token"
+export WRANGLER_REVOKE_URL="http://localhost:8787/oauth2/revoke"
+export WRANGLER_SEND_METRICS=false
+export WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1
+
+npx wrangler login
+npx wrangler whoami
+
+# Deploy the sample Worker with custom bindings!
+cd examples/hello-custom-binding
+npx wrangler deploy
+npx wrangler tail
+```
+
+*(For CI/headless environments, skip `wrangler login` and set `CLOUDFLARE_API_TOKEN=dev-token` + `CLOUDFLARE_ACCOUNT_ID=default`.)*
 
 ---
 
 ## Documentation
 
-- [System Architecture](docs/ARCHITECTURE.md) — Topology, component boundaries, CRD design, and security model
-- [Wire Protocols & Shared Contracts](docs/PROTOCOL.md) — Authoritative TCP/HTTP RPC methods, CRD schemas, `config.capnp` generation, and REST/SSE APIs
-- [Engineering Learnings & Gotchas](docs/LEARNINGS.md) — Living log of empirically verified discoveries and pitfalls
-- [Erlang/OTP RPC Layer](docs/ERLANG_RPC.md) — Supervision tree, distributed cluster sync, providers, and OTP 29 notes
-- [Go Kubernetes Operator](docs/OPERATOR.md) — CRD reconcilers, deterministic `config.capnp` generator, and live `workerd` verification
-- [Wrangler API & Gateway](docs/API_SERVER.md) — Wrangler v4 endpoints, custom unmasked-frame tail WebSocket, and Edge Gateway
-- [Web UI](docs/WEB_UI.md) — React + TypeScript dashboard, playgrounds, SSE live logs, and demo mode
-- [Wrangler v4 API Specification](docs/WRANGLER_API_SPEC.md) — Verified wire behavior reverse-engineered from `wrangler@4.171.1`
-- [`workerd` Runtime Specification](docs/WORKERD_SPEC.md) — Verified `cloudflare/workerd` (`v1.20261207.1`) Cap'n Proto schema, `wrapped` bindings, and distroless K8s pod requirements
+### User Guides
+- **[Getting Started](docs/GETTING_STARTED.md)** — Local Docker Compose, Kubernetes Helm install, `wrangler login`, and first Worker deploy
+- **[Bindings Guide](docs/BINDINGS.md)** — Copy-paste `wrangler.toml` & JS examples for KV, Durable Objects, R2, D1, Queues, Services, Analytics, Rate Limits, Crons, Assets, Secrets, and Custom Bindings
+- **[Authentication & SSO Guide](docs/AUTH.md)** — `wrangler login` (OAuth 2.0 + PKCE), local users & PATs, Okta/OIDC SSO, and SAML 2.0 SP setup
+- **[Multi-POP & Leader Election Guide](docs/MULTI_POP.md)** — Spinning up federated POPs, automated leader election, global Worker replication, and HLC CRDT KV
+
+### Architecture, Specs & Verification
+- [System Architecture](docs/ARCHITECTURE.md) — Topology, component boundaries, CRD design, Auth, and Multi-POP federation
+- [Wire Protocols & Shared Contracts](docs/PROTOCOL.md) — Authoritative TCP/HTTP RPC methods, CRD schemas, OAuth/Auth, and Federation APIs
+- [Azure AKS E2E Verification Report](docs/AZURE_E2E.md) — Live multi-pod AKS verification matrix & findings
+- [Engineering Learnings & Gotchas](docs/LEARNINGS.md) — Living log of empirically verified discoveries
+- Component Deep Dives: [Erlang RPC](docs/ERLANG_RPC.md) · [Go Operator](docs/OPERATOR.md) · [API Server](docs/API_SERVER.md) · [Web UI](docs/WEB_UI.md)
+- Reference Specs: [Wrangler v4 API Spec](docs/WRANGLER_API_SPEC.md) · [`workerd` Runtime Spec](docs/WORKERD_SPEC.md)
 
 ---
 
-## Using Wrangler with `workerd-operator`
-
-Point the official `wrangler` CLI at your `workerd-api` endpoint using standard environment variables (both `http://` and `https://` work natively):
+## Make Targets
 
 ```bash
-export CLOUDFLARE_API_BASE_URL="http://<workerd-api-host>:8787/client/v4"
-export CLOUDFLARE_API_TOKEN="dev-token"
-export CLOUDFLARE_ACCOUNT_ID="default"
-export WRANGLER_SEND_METRICS=false
-export WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1
-
-# Verify connection
-npx wrangler whoami
-
-# Deploy a Worker (including custom bindings!)
-cd examples/hello-custom-binding
-npx wrangler deploy
-
-# Manage secrets
-echo "super-secret" | npx wrangler secret put API_SECRET
-npx wrangler secret list
-
-# Inspect deployments & versions
-npx wrangler deployments list
-npx wrangler versions list
-
-# Stream live console.log and request traces
-npx wrangler tail
-
-# Delete a Worker
-npx wrangler delete --force
-```
-
----
-
-## Defining & Using Custom Bindings
-
-1. **Register a `CustomBinding` in Kubernetes** (built-in providers `custom_echo`, `custom_kv`, `custom_pubsub`, `custom_redis`, and `custom_http` are supported out of the box):
-
-   ```yaml
-   apiVersion: workerd.io/v1alpha1
-   kind: CustomBinding
-   metadata:
-     name: custom-echo
-     namespace: workerd-system
-   spec:
-     bindingType: custom_echo
-     description: "Built-in Erlang echo & arithmetic binding"
-     provider:
-       kind: echo
-     methods: [ping, echo, add, info]
-   ```
-
-2. **Bind it in `wrangler.toml`**:
-
-   ```toml
-   name = "hello-custom-binding"
-   main = "src/index.js"
-   compatibility_date = "2026-10-01"
-
-   [[unsafe.bindings]]
-   name = "ECHO"
-   type = "custom_echo"
-   greeting = "hello from kubernetes"
-
-   [[unsafe.bindings]]
-   name = "STATE"
-   type = "custom_kv"
-   prefix = "hello:"
-   ```
-
-3. **Call it directly from your Worker**:
-
-   ```js
-   export default {
-     async fetch(request, env) {
-       const count = await env.STATE.incr("hits", 1);
-       const pong = await env.ECHO.ping();
-       return Response.json({ hits: count, rpc: pong });
-     },
-   };
-   ```
-
-Behind the scenes, `workerd` injects a capability-isolated internal `wrapped` binding (`workerd-operator:rpc-binding`) that forwards `env.STATE.incr("hits", 1)` over an `ExternalServer` to the Erlang/OTP RPC layer (`workerd-rpc`), which dispatches it to the supervised provider!
-
----
-
-## Development & Build
-
-### Prerequisites
-- Go `1.24+` (tested on `1.27.4`)
-- Erlang/OTP `27+` (tested on `OTP 29`, uses stdlib `json` — no `rebar3` required)
-- Node.js `20+` & npm (for `ui/`)
-- Docker & `kubectl` / `helm` (for container builds & Kubernetes deployment)
-
-### Common Commands
-
-```bash
-make build          # Build Erlang RPC, Go Operator, Go API, and Web UI
-make test           # Run unit tests across rpc/, operator/, api/, and ui/
-make docker-build   # Build container images for operator, rpc, and api+ui
-make deploy-crds    # Apply workerd.io/v1alpha1 CRDs to current kubectl context
-make deploy         # Apply full workerd-operator manifests
-```
-
----
-
-## Repository Structure
-
-```text
-workerd-operator/
-├── operator/   # Go Kubernetes operator (Worker, CustomBinding, WorkerdCluster controllers)
-├── rpc/        # Erlang/OTP RPC layer (TCP :9090, HTTP :8081, custom bindings, KV, tail pub/sub)
-├── api/        # Go Wrangler v4 API (/client/v4/*), Web UI API (/api/v1/*), Edge Gateway
-├── ui/         # React + TypeScript + Vite management dashboard
-├── deploy/     # CRDs, RBAC, K8s manifests, Helm chart, Dockerfiles, docker-compose
-├── docs/       # Architecture, wire protocols, Wrangler & workerd specifications
-└── examples/   # Sample Workers and CustomBinding manifests
+make build           # Build Erlang RPC, Go Operator, Go API, and Web UI
+make test            # Run all unit, integration, cluster, and live workerd Docker tests
+make docker-build    # Build production images (rpc, operator, api+ui)
+make multi-pop-up    # Spin up 3 federated POPs locally (pop-iad, pop-lhr, pop-nrt)
+make multi-pop-down  # Tear down local 3-POP cluster
+make deploy          # Apply CRDs & manifests to current kubectl context
 ```

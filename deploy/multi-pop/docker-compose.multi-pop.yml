@@ -1,0 +1,163 @@
+# 3-POP Federated Local Cluster (pop-iad, pop-lhr, pop-nrt)
+# Start with: make multi-pop-up  (or ./scripts/spin-up-pops.sh up)
+# Stop with:  make multi-pop-down (or ./scripts/spin-up-pops.sh down)
+
+x-rpc-common: &rpc-common
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.rpc
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+    interval: 3s
+    timeout: 2s
+    retries: 15
+
+x-api-common: &api-common
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.api
+
+services:
+  # ==================== POP 1: pop-iad (us-east, priority 100) ====================
+  rpc-iad:
+    <<: *rpc-common
+    environment:
+      RPC_TCP_PORT: "9090"
+      RPC_HTTP_PORT: "8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      POP_ID: "pop-iad"
+      POP_REGION: "us-east"
+      POP_PRIORITY: "100"
+      POP_PUBLIC_URL: "http://localhost:8787"
+      FEDERATION_ENABLED: "true"
+      FEDERATION_SECRET: "workerd-multi-pop-secret"
+      FEDERATION_TOKEN: "workerd-multi-pop-secret"
+      FEDERATION_SYNC_INTERVAL_SEC: "3"
+      FEDERATION_SYNC_INTERVAL_MS: "3000"
+      FEDERATION_LEASE_TTL_SEC: "10"
+      FEDERATION_PEERS: '[{"id":"pop-lhr","region":"eu-west","endpoint":"http://rpc-lhr:8081","priority":90},{"id":"pop-nrt","region":"ap-northeast","endpoint":"http://rpc-nrt:8081","priority":80}]'
+    ports:
+      - "9091:9090"
+      - "8081:8081"
+
+  api-iad:
+    <<: *api-common
+    environment:
+      API_PORT: "8787"
+      API_TOKEN: "dev-token"
+      AUTH_MODE: "optional"
+      AUTH_ADMIN_USER: "admin"
+      AUTH_ADMIN_EMAIL: "admin@workerd.local"
+      AUTH_ADMIN_PASSWORD: "admin"
+      ACCOUNT_ID: "default"
+      ACCOUNT_NAME: "workerd-operator"
+      SUBDOMAIN: "iad-local"
+      PUBLIC_BASE_URL: "http://localhost:8787"
+      POP_ID: "pop-iad"
+      POP_REGION: "us-east"
+      BACKEND_MODE: "memory"
+      RPC_TCP_ADDR: "rpc-iad:9090"
+      RPC_HTTP_URL: "http://rpc-iad:8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      UI_DIST_DIR: "/app/ui/dist"
+    ports:
+      - "8787:8787"
+    depends_on:
+      rpc-iad:
+        condition: service_healthy
+
+  # ==================== POP 2: pop-lhr (eu-west, priority 90) ====================
+  rpc-lhr:
+    <<: *rpc-common
+    environment:
+      RPC_TCP_PORT: "9090"
+      RPC_HTTP_PORT: "8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      POP_ID: "pop-lhr"
+      POP_REGION: "eu-west"
+      POP_PRIORITY: "90"
+      POP_PUBLIC_URL: "http://localhost:8788"
+      FEDERATION_ENABLED: "true"
+      FEDERATION_SECRET: "workerd-multi-pop-secret"
+      FEDERATION_TOKEN: "workerd-multi-pop-secret"
+      FEDERATION_SYNC_INTERVAL_SEC: "3"
+      FEDERATION_SYNC_INTERVAL_MS: "3000"
+      FEDERATION_LEASE_TTL_SEC: "10"
+      FEDERATION_PEERS: '[{"id":"pop-iad","region":"us-east","endpoint":"http://rpc-iad:8081","priority":100},{"id":"pop-nrt","region":"ap-northeast","endpoint":"http://rpc-nrt:8081","priority":80}]'
+    ports:
+      - "9092:9090"
+      - "8082:8081"
+
+  api-lhr:
+    <<: *api-common
+    environment:
+      API_PORT: "8787"
+      API_TOKEN: "dev-token"
+      AUTH_MODE: "optional"
+      AUTH_ADMIN_USER: "admin"
+      AUTH_ADMIN_EMAIL: "admin@workerd.local"
+      AUTH_ADMIN_PASSWORD: "admin"
+      ACCOUNT_ID: "default"
+      ACCOUNT_NAME: "workerd-operator"
+      SUBDOMAIN: "lhr-local"
+      PUBLIC_BASE_URL: "http://localhost:8788"
+      POP_ID: "pop-lhr"
+      POP_REGION: "eu-west"
+      BACKEND_MODE: "memory"
+      RPC_TCP_ADDR: "rpc-lhr:9090"
+      RPC_HTTP_URL: "http://rpc-lhr:8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      UI_DIST_DIR: "/app/ui/dist"
+    ports:
+      - "8788:8787"
+    depends_on:
+      rpc-lhr:
+        condition: service_healthy
+
+  # ==================== POP 3: pop-nrt (ap-northeast, priority 80) ====================
+  rpc-nrt:
+    <<: *rpc-common
+    environment:
+      RPC_TCP_PORT: "9090"
+      RPC_HTTP_PORT: "8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      POP_ID: "pop-nrt"
+      POP_REGION: "ap-northeast"
+      POP_PRIORITY: "80"
+      POP_PUBLIC_URL: "http://localhost:8789"
+      FEDERATION_ENABLED: "true"
+      FEDERATION_SECRET: "workerd-multi-pop-secret"
+      FEDERATION_TOKEN: "workerd-multi-pop-secret"
+      FEDERATION_SYNC_INTERVAL_SEC: "3"
+      FEDERATION_SYNC_INTERVAL_MS: "3000"
+      FEDERATION_LEASE_TTL_SEC: "10"
+      FEDERATION_PEERS: '[{"id":"pop-iad","region":"us-east","endpoint":"http://rpc-iad:8081","priority":100},{"id":"pop-lhr","region":"eu-west","endpoint":"http://rpc-lhr:8081","priority":90}]'
+    ports:
+      - "9093:9090"
+      - "8083:8081"
+
+  api-nrt:
+    <<: *api-common
+    environment:
+      API_PORT: "8787"
+      API_TOKEN: "dev-token"
+      AUTH_MODE: "optional"
+      AUTH_ADMIN_USER: "admin"
+      AUTH_ADMIN_EMAIL: "admin@workerd.local"
+      AUTH_ADMIN_PASSWORD: "admin"
+      ACCOUNT_ID: "default"
+      ACCOUNT_NAME: "workerd-operator"
+      SUBDOMAIN: "nrt-local"
+      PUBLIC_BASE_URL: "http://localhost:8789"
+      POP_ID: "pop-nrt"
+      POP_REGION: "ap-northeast"
+      BACKEND_MODE: "memory"
+      RPC_TCP_ADDR: "rpc-nrt:9090"
+      RPC_HTTP_URL: "http://rpc-nrt:8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      UI_DIST_DIR: "/app/ui/dist"
+    ports:
+      - "8789:8787"
+    depends_on:
+      rpc-nrt:
+        condition: service_healthy

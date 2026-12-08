@@ -6,7 +6,8 @@ IMAGE_TAG      ?= latest
 .PHONY: all build test clean \
         build-rpc build-operator build-api build-ui \
         test-rpc test-operator test-api test-ui \
-        docker-build deploy-crds deploy undeploy
+        docker-build deploy-crds deploy undeploy \
+        multi-pop-up multi-pop-down multi-pop-status
 
 all: build
 
@@ -60,6 +61,15 @@ deploy: deploy-crds
 undeploy:
 	kubectl delete -f deploy/manifests/ --ignore-not-found
 	kubectl delete -f deploy/crds/ --ignore-not-found
+
+multi-pop-up:
+	./scripts/spin-up-pops.sh up
+
+multi-pop-status:
+	./scripts/spin-up-pops.sh status
+
+multi-pop-down:
+	./scripts/spin-up-pops.sh down
 
 clean:
 	rm -rf bin/ rpc/ebin/*.beam ui/dist/

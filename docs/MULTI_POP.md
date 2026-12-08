@@ -45,53 +45,57 @@
 
 ---
 
-## 2. Testing a Live 2-POP Cluster Locally (Docker Compose)
+## 2. Testing a Live 3-POP Cluster Locally (One Command!)
 
-Spin up two complete federated POPs (`pop-east` on `:8787` and `pop-west` on `:8788`) on your laptop:
+Spin up three complete federated POPs (`pop-iad` on `:8787`, `pop-lhr` on `:8788`, `pop-nrt` on `:8789`) on your laptop:
 
 ```bash
-docker compose -f deploy/docker-compose.multi-pop.yml up -d --build
+make multi-pop-up
+# (equivalent to: ./scripts/spin-up-pops.sh up)
 ```
 
-Inspect both POPs:
+Inspect all three POPs:
 
 ```bash
-# POP 1 (us-east, priority 100 — elected Global Leader)
-curl -s http://localhost:8787/api/v1/pop/status | jq
-
-# POP 2 (us-west, priority 90 — Follower)
-curl -s http://localhost:8788/api/v1/pop/status | jq
+make multi-pop-status
 ```
 
 Test global Worker replication, KV convergence, and automatic leader failover:
 
 ```bash
-# 1. Deploy a Worker to POP 1 (pop-east)
+# 1. Deploy a Worker to POP 1 (pop-iad)
 curl -X POST http://localhost:8787/api/v1/workers \
   -H "Authorization: Bearer dev-token" \
   -H "Content-Type: application/json" \
   -d '{"name":"global-hello","code":"export default { fetch() { return new Response(\"hello global\"); } }"}'
 
-# 2. Verify it automatically replicated to POP 2 (pop-west)!
+# 2. Verify it automatically replicated to POP 2 (pop-lhr) and POP 3 (pop-nrt)!
 curl -s http://localhost:8788/api/v1/pop/versions | jq
+curl -s http://localhost:8789/api/v1/pop/versions | jq
 
-# 3. Trigger automatic Global Leader failover (or stop pop-east's rpc container!)
+# 3. Trigger automatic Global Leader failover (or stop rpc-iad!)
 curl -X POST http://localhost:8787/api/v1/pop/failover -H "Authorization: Bearer dev-token"
 sleep 2
-curl -s http://localhost:8788/api/v1/pop/status | jq '{pop_id, is_global_leader, global_leader_pop, global_term}'
+make multi-pop-status
 ```
 
 Tear down:
 
 ```bash
-docker compose -f deploy/docker-compose.multi-pop.yml down -v
+make multi-pop-down
 ```
 
 ---
 
 ## 3. Deploying Federated POPs on Kubernetes (Helm)
 
-Install POP 1 (`us-east`):
+Generate ready-to-apply Helm values for 3 Kubernetes clusters (`pop-iad`, `pop-lhr`, `pop-nrt`) in one command:
+
+```bash
+BASE_DOMAIN="workers.example.com" ./scripts/spin-up-pops.sh k8s-values
+```
+
+Or install POP 1 (`us-east`) manually:
 
 ```bash
 helm upgrade --install workerd-operator deploy/helm/workerd-operator \
