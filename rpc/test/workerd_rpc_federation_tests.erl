@@ -231,6 +231,72 @@ multi_pop_federation_test_() ->
          end
      end}.
 
+%%%===================================================================
+%%% 3. Real 3-POP Global Leader Crash Failover (Regression Test for #63)
+%%%    Verifies parallel election fan-out + same-term self-vote yielding +
+%%%    split-vote jitter prevent livelock when POP-1 (highest priority) dies.
+%%%===================================================================
+
+three_pop_global_leader_failover_test_() ->
+    {timeout, 45,
+     fun() ->
+         ?assertNotEqual(nonode@nohost, node()),
+         EbinDir = filename:absname(filename:dirname(code:which(workerd_rpc_app))),
+         CookieStr = atom_to_list(erlang:get_cookie()),
+         FedToken = <<"fed-3pop-secret">>,
+
+         IadName = list_to_atom("pop_iad_" ++ integer_to_list(erlang:unique_integer([positive]))),
+         LhrName = list_to_atom("pop_lhr_" ++ integer_to_list(erlang:unique_integer([positive]))),
+         NrtName = list_to_atom("pop_nrt_" ++ integer_to_list(erlang:unique_integer([positive]))),
+
+         {ok, IadPid, IadNode} = peer:start_link(#{name => IadName, args => ["-setcookie", CookieStr, "-connect_all", "false", "-pa", EbinDir]}),
+         {ok, LhrPid, LhrNode} = peer:start_link(#{name => LhrName, args => ["-setcookie", CookieStr, "-connect_all", "false", "-pa", EbinDir]}),
+         {ok, NrtPid, NrtNode} = peer:start_link(#{name => NrtName, args => ["-setcookie", CookieStr, "-connect_all", "false", "-pa", EbinDir]}),
+         try
+             IadPort = start_pop_node(IadNode, <<"pop-iad">>, <<"us-east">>, 100, FedToken),
+             LhrPort = start_pop_node(LhrNode, <<"pop-lhr">>, <<"eu-west">>, 90, FedToken),
+             NrtPort = start_pop_node(NrtNode, <<"pop-nrt">>, <<"ap-northeast">>, 80, FedToken),
+
+             IadUrl = iolist_to_binary(io_lib:format("http://127.0.0.1:~p", [IadPort])),
+             LhrUrl = iolist_to_binary(io_lib:format("http://127.0.0.1:~p", [LhrPort])),
+             NrtUrl = iolist_to_binary(io_lib:format("http://127.0.0.1:~p", [NrtPort])),
+
+             PIad = #{<<"id">> => <<"pop-iad">>, <<"region">> => <<"us-east">>, <<"endpoint">> => IadUrl, <<"priority">> => 100},
+             PLhr = #{<<"id">> => <<"pop-lhr">>, <<"region">> => <<"eu-west">>, <<"endpoint">> => LhrUrl, <<"priority">> => 90},
+             PNrt = #{<<"id">> => <<"pop-nrt">>, <<"region">> => <<"ap-northeast">>, <<"endpoint">> => NrtUrl, <<"priority">> => 80},
+
+             CfgBase = #{<<"federation_token">> => FedToken, <<"sync_interval_ms">> => 300, <<"lease_ttl_ms">> => 900},
+             _ = erpc:call(IadNode, workerd_rpc_federation, configure, [CfgBase#{<<"pop_id">> => <<"pop-iad">>, <<"region">> => <<"us-east">>, <<"priority">> => 100, <<"peers">> => [PLhr, PNrt]}]),
+             _ = erpc:call(LhrNode, workerd_rpc_federation, configure, [CfgBase#{<<"pop_id">> => <<"pop-lhr">>, <<"region">> => <<"eu-west">>, <<"priority">> => 90, <<"peers">> => [PIad, PNrt]}]),
+             _ = erpc:call(NrtNode, workerd_rpc_federation, configure, [CfgBase#{<<"pop_id">> => <<"pop-nrt">>, <<"region">> => <<"ap-northeast">>, <<"priority">> => 80, <<"peers">> => [PIad, PLhr]}]),
+
+             %% Initially pop-iad (prio 100) wins across all 3 POPs
+             ok = wait_until(fun() ->
+                 SI = erpc:call(IadNode, workerd_rpc_federation, status, []),
+                 SL = erpc:call(LhrNode, workerd_rpc_federation, status, []),
+                 SN = erpc:call(NrtNode, workerd_rpc_federation, status, []),
+                 maps:get(<<"is_global_leader">>, SI) =:= true andalso
+                 maps:get(<<"global_leader_pop">>, SL) =:= <<"pop-iad">> andalso
+                 maps:get(<<"global_leader_pop">>, SN) =:= <<"pop-iad">>
+             end, 5000),
+
+             %% Hard-stop pop-iad -> pop-lhr (prio 90) MUST win quorum (2/3) with pop-nrt (prio 80) agreeing!
+             ok = peer:stop(IadPid),
+             ok = wait_until(fun() ->
+                 SL = erpc:call(LhrNode, workerd_rpc_federation, status, []),
+                 SN = erpc:call(NrtNode, workerd_rpc_federation, status, []),
+                 maps:get(<<"is_global_leader">>, SL) =:= true andalso
+                 maps:get(<<"global_leader_pop">>, SL) =:= <<"pop-lhr">> andalso
+                 maps:get(<<"global_leader_pop">>, SN) =:= <<"pop-lhr">> andalso
+                 maps:get(<<"is_global_leader">>, SN) =:= false
+             end, 6000)
+         after
+             try peer:stop(IadPid) catch _:_ -> ok end,
+             try peer:stop(LhrPid) catch _:_ -> ok end,
+             try peer:stop(NrtPid) catch _:_ -> ok end
+         end
+     end}.
+
 start_pop_node(Node, PopId, Region, Priority, FedToken) ->
     _ = erpc:call(Node, application, load, [workerd_rpc]),
     ok = erpc:call(Node, application, set_env, [workerd_rpc, tcp_port, 0]),

@@ -160,12 +160,13 @@ handle_call({heartbeat, Req}, _From, State) ->
     end,
     case Accept of
         true ->
+            Jitter = rand:uniform(max(100, min(500, LeaseTtl div 10))),
             NewState = State#state{
                 global_leader_pop = LeaderPop,
                 is_global_leader = (LeaderPop =:= MyPop),
                 global_term = ReqTerm,
                 global_priority = ReqPrio,
-                lease_expires_at_ms = Now + LeaseTtl,
+                lease_expires_at_ms = Now + LeaseTtl + Jitter,
                 last_heartbeat_ms = Now,
                 voted_for = LeaderPop,
                 voted_term = ReqTerm
@@ -201,6 +202,7 @@ handle_call({election, Req}, _From, State) ->
     } = State,
 
     SteppedDown = Now < StepDownUntil,
+    StrictlyHigher = CandPop =/= MyPop andalso higher_rank(CandPrio, CandPop, MyPrio, MyPop),
     CanVote = if
         CandPop =:= <<>> ->
             false;
@@ -208,8 +210,9 @@ handle_call({election, Req}, _From, State) ->
             %% Grant if candidate has higher/equal rank OR we stepped down OR we're not leader
             SteppedDown orelse (not IsGlobal) orelse higher_rank(CandPrio, CandPop, MyPrio, MyPop);
         ReqTerm =:= CurTerm ->
-            (VotedTerm < ReqTerm orelse VotedFor =:= undefined orelse VotedFor =:= CandPop)
-            andalso (SteppedDown orelse higher_rank(CandPrio, CandPop, MyPrio, MyPop));
+            ((VotedTerm < ReqTerm orelse VotedFor =:= undefined orelse VotedFor =:= CandPop)
+             andalso (SteppedDown orelse higher_rank(CandPrio, CandPop, MyPrio, MyPop)))
+            orelse ((not IsGlobal) andalso VotedFor =:= MyPop andalso StrictlyHigher);
         true ->
             false
     end,
@@ -346,8 +349,12 @@ handle_cast({election_result, ElectionTerm, Outcome}, #state{global_term = CurTe
                 global_term = HigherTerm,
                 is_global_leader = false,
                 voted_for = undefined,
-                lease_expires_at_ms = Now + LeaseTtl
+                lease_expires_at_ms = Now + LeaseTtl + rand:uniform(max(100, min(500, LeaseTtl div 10)))
             }};
+        {lost, _} ->
+            %% Short randomized Raft split-vote backoff instead of waiting full LeaseTtl
+            Backoff = 150 + rand:uniform(max(150, min(600, LeaseTtl div 4))),
+            {noreply, State1#state{lease_expires_at_ms = Now + Backoff}};
         _ ->
             {noreply, State1}
     end;
@@ -498,7 +505,7 @@ maybe_start_election(State) ->
             },
             TotalPops = length(Peers) + 1,
             spawn(fun() ->
-                Results = [workerd_rpc_federation:post_peer(P, <<"/rpc/v1/federation/election">>, ReqBody) || P <- Peers],
+                Results = parallel_post_peers(Peers, <<"/rpc/v1/federation/election">>, ReqBody, 3000),
                 Outcome = tally_election(Results, TotalPops, NewTerm),
                 gen_server:cast(Self, {election_result, NewTerm, Outcome})
             end),
@@ -507,7 +514,7 @@ maybe_start_election(State) ->
                 global_term = NewTerm,
                 voted_for = MyPop,
                 voted_term = NewTerm,
-                lease_expires_at_ms = Now + LeaseTtl
+                lease_expires_at_ms = Now + LeaseTtl + rand:uniform(max(100, min(500, LeaseTtl div 10)))
             }
     end.
 
@@ -559,18 +566,46 @@ send_heartbeats_async(State) ->
             spawn(fun() ->
                 lists:foreach(
                     fun(Peer) ->
-                        case workerd_rpc_federation:post_peer(Peer, <<"/rpc/v1/federation/heartbeat">>, Body) of
-                            {ok, #{<<"accepted">> := false} = Resp} ->
-                                PeerTerm = workerd_rpc_config:to_integer(maps:get(<<"term">>, Resp, 0), 0),
-                                PeerLeader = workerd_rpc_config:to_binary(maps:get(<<"leader_pop">>, Resp, <<>>)),
-                                gen_server:cast(Self, {heartbeat_rejected, PeerTerm, PeerLeader});
-                            _ ->
-                                ok
-                        end
+                        spawn(fun() ->
+                            case workerd_rpc_federation:post_peer(Peer, <<"/rpc/v1/federation/heartbeat">>, Body) of
+                                {ok, #{<<"accepted">> := false} = Resp} ->
+                                    PeerTerm = workerd_rpc_config:to_integer(maps:get(<<"term">>, Resp, 0), 0),
+                                    PeerLeader = workerd_rpc_config:to_binary(maps:get(<<"leader_pop">>, Resp, <<>>)),
+                                    gen_server:cast(Self, {heartbeat_rejected, PeerTerm, PeerLeader});
+                                _ ->
+                                    ok
+                            end
+                        end)
                     end,
                     Peers
                 )
             end)
+    end.
+
+parallel_post_peers(Peers, Path, Body, TimeoutMs) ->
+    Parent = self(),
+    Ref = make_ref(),
+    lists:foreach(
+        fun(Peer) ->
+            spawn(fun() ->
+                Res = workerd_rpc_federation:post_peer(Peer, Path, Body),
+                Parent ! {Ref, Res}
+            end)
+        end,
+        Peers
+    ),
+    Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
+    collect_peer_results(Ref, length(Peers), Deadline, []).
+
+collect_peer_results(_Ref, 0, _Deadline, Acc) ->
+    Acc;
+collect_peer_results(Ref, Remaining, Deadline, Acc) ->
+    Wait = max(0, Deadline - erlang:monotonic_time(millisecond)),
+    receive
+        {Ref, Res} ->
+            collect_peer_results(Ref, Remaining - 1, Deadline, [Res | Acc])
+    after Wait ->
+        Acc ++ lists:duplicate(Remaining, {error, timeout})
     end.
 
 replicate_global_state_intra_pop(State) ->
