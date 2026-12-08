@@ -163,7 +163,7 @@ export function WorkersPage({
                       className="clickable"
                       onClick={() => onSelectWorker(w.name)}
                     >
-                      <td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
                         <div className="flex-row">
                           <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                             {w.name}
@@ -241,14 +241,14 @@ export function WorkersPage({
                         </div>
                       </td>
 
-                      <td onClick={(e) => e.stopPropagation()}>
+                      <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
                         <div className="flex-row" style={{ gap: 6 }}>
                           <a
                             href={endpoint}
                             target="_blank"
                             rel="noreferrer"
                             className="mono text-xs flex-row"
-                            style={{ gap: 4 }}
+                            style={{ gap: 4, whiteSpace: 'nowrap' }}
                           >
                             /w/{w.name}
                             <ExternalLink size={11} />

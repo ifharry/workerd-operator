@@ -14,7 +14,8 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, isDemoMode } from '../api/client';
+import { mockApi } from '../api/mock';
 import type {
   InvokeWorkerResponse,
   TraceItem,
@@ -56,9 +57,10 @@ export function WorkerDetailPage({
   onTestBindingType,
   onNotify,
 }: WorkerDetailPageProps) {
+  const initialDemoWorker = isDemoMode() ? mockApi.getWorkerSync(workerName) : null;
   const [tab, setTab] = useState<'invoke' | 'bindings' | 'logs' | 'code'>(initialTab);
-  const [worker, setWorker] = useState<WorkerDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [worker, setWorker] = useState<WorkerDetail | null>(initialDemoWorker);
+  const [loading, setLoading] = useState(!initialDemoWorker);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Invoke Playground state
@@ -75,7 +77,7 @@ export function WorkerDetailPage({
   const [showResHeaders, setShowResHeaders] = useState(false);
 
   // Secrets state
-  const [secrets, setSecrets] = useState<string[]>([]);
+  const [secrets, setSecrets] = useState<string[]>(() => initialDemoWorker?.secret_names ?? []);
   const [secretKey, setSecretKey] = useState('');
   const [secretVal, setSecretVal] = useState('');
   const [savingSecret, setSavingSecret] = useState(false);
@@ -91,7 +93,7 @@ export function WorkerDetailPage({
 
   // Code Editor state
   const [selectedModuleIdx, setSelectedModuleIdx] = useState(0);
-  const [editedCode, setEditedCode] = useState('');
+  const [editedCode, setEditedCode] = useState(() => initialDemoWorker?.modules?.[0]?.content ?? '');
   const [codeDirty, setCodeDirty] = useState(false);
   const [redeploying, setRedeploying] = useState(false);
 
@@ -764,7 +766,7 @@ export function WorkerDetailPage({
                     Worker Secrets ({secrets.length})
                   </h3>
                   <p className="card-subtitle">
-                    Stored encrypted in Kubernetes Secret `worker-secrets-{worker.name}`
+                    Stored encrypted in Kubernetes Secret <code className="mono">worker-secrets-{worker.name}</code>
                   </p>
                 </div>
               </div>

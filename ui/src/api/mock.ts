@@ -418,11 +418,19 @@ function getState(): MockState {
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const mockApi = {
-  async getHealth(): Promise<HealthResponse> {
-    await delay(90);
+  getInitialSnapshot() {
     const s = getState();
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787';
-    return {
+    const routes = Array.from(s.workers.values()).map((w) => ({
+      worker: w.name,
+      namespace: w.namespace,
+      account_id: 'default',
+      service_url: w.service_url,
+      public_url: w.public_url,
+      version_id: w.active_version_id,
+      ready: w.phase === 'Ready',
+    }));
+    const health: HealthResponse = {
       status: 'ok',
       backend: 'k8s',
       rpc: {
@@ -443,21 +451,7 @@ export const mockApi = {
         public_domain: 'workers.k8s.local',
       },
     };
-  },
-
-  async getRpcStatus(): Promise<RpcStatusResponse> {
-    await delay(80);
-    const s = getState();
-    const routes = Array.from(s.workers.values()).map((w) => ({
-      worker: w.name,
-      namespace: w.namespace,
-      account_id: 'default',
-      service_url: w.service_url,
-      public_url: w.public_url,
-      version_id: w.active_version_id,
-      ready: w.phase === 'Ready',
-    }));
-    return {
+    const rpcStatus: RpcStatusResponse = {
       connected: true,
       status: {
         node: 'workerd_rpc@workerd-rpc-0.workerd-system.svc.cluster.local',
@@ -474,22 +468,39 @@ export const mockApi = {
       },
       routes,
     };
+    const workers: WorkerSummary[] = Array.from(s.workers.values()).map(
+      ({ modules: _m, versions: _v, deployments: _d, ...summary }) => summary
+    );
+    const bindings: CustomBinding[] = Array.from(s.bindings.values());
+    return { health, rpcStatus, workers, bindings };
+  },
+
+  async getHealth(): Promise<HealthResponse> {
+    return this.getInitialSnapshot().health;
+  },
+
+  async getRpcStatus(): Promise<RpcStatusResponse> {
+    return this.getInitialSnapshot().rpcStatus;
   },
 
   async listWorkers(): Promise<WorkerSummary[]> {
-    await delay(100);
-    return Array.from(getState().workers.values()).map(({ modules: _m, versions: _v, deployments: _d, ...summary }) => summary);
+    return this.getInitialSnapshot().workers;
   },
 
-  async getWorker(name: string): Promise<WorkerDetail> {
-    await delay(80);
+  getWorkerSync(name: string): WorkerDetail | null {
     const w = getState().workers.get(name);
-    if (!w) throw new Error(`Worker "${name}" not found`);
+    if (!w) return null;
     const secMap = getState().secrets.get(name);
     return {
       ...w,
       secret_names: secMap ? Array.from(secMap.keys()) : w.secret_names,
     };
+  },
+
+  async getWorker(name: string): Promise<WorkerDetail> {
+    const w = this.getWorkerSync(name);
+    if (!w) throw new Error(`Worker "${name}" not found`);
+    return w;
   },
 
   async saveWorker(req: CreateWorkerRequest): Promise<WorkerDetail> {
@@ -634,7 +645,6 @@ export const mockApi = {
   },
 
   async listSecrets(name: string): Promise<string[]> {
-    await delay(60);
     const secMap = getState().secrets.get(name);
     return secMap ? Array.from(secMap.keys()) : [];
   },
@@ -669,7 +679,6 @@ export const mockApi = {
   },
 
   async getLogs(name: string): Promise<TraceItem[]> {
-    await delay(60);
     return [...(getState().logs.get(name) ?? [])];
   },
 
@@ -711,7 +720,6 @@ export const mockApi = {
   },
 
   async listBindings(): Promise<CustomBinding[]> {
-    await delay(80);
     return Array.from(getState().bindings.values());
   },
 

@@ -196,7 +196,7 @@ export function BindingsPage({
                 Custom Bindings Registry ({bindings.length})
               </h2>
               <p className="card-subtitle">
-                Kubernetes `CustomBinding` CRDs &amp; built-in Erlang/OTP providers
+                Kubernetes <code className="mono">CustomBinding</code> CRDs &amp; built-in Erlang/OTP providers
               </p>
             </div>
             <div className="flex-row" style={{ flexWrap: 'wrap' }}>
@@ -364,7 +364,7 @@ export function BindingsPage({
                 Interactive Erlang RPC Tester
               </h2>
               <p className="card-subtitle">
-                Execute `binding.invoke` directly against `workerd-rpc`
+                Execute <code className="mono">binding.invoke</code> directly against <code className="mono">workerd-rpc</code>
               </p>
             </div>
             {testResult && (
@@ -559,10 +559,10 @@ export function BindingsPage({
               <div>
                 <h3 className="card-title">
                   <Terminal size={15} color="#f6821f" />
-                  Bind `{snippetModal.binding_type}` in Wrangler
+                  Bind <code className="mono">{snippetModal.binding_type}</code> in Wrangler
                 </h3>
                 <p className="card-subtitle">
-                  Add this block to `wrangler.toml` and deploy with `wrangler deploy`
+                  Add this block to <code className="mono">wrangler.toml</code> and deploy with <code className="mono">wrangler deploy</code>
                 </p>
               </div>
               <button type="button" className="btn btn-xs" onClick={() => setSnippetModal(null)}>
@@ -598,7 +598,7 @@ export function BindingsPage({
             </div>
             <div className="card-body">
               <p style={{ marginTop: 0 }}>
-                Delete `CustomBinding`{' '}
+                Delete <code className="mono">CustomBinding</code>{' '}
                 <code className="badge badge-purple mono">{confirmDelete}</code>? It will be
                 unregistered from the Erlang RPC hub.
               </p>

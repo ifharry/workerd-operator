@@ -314,11 +314,11 @@ prefix = "demo:"`;
                         className="clickable"
                         onClick={() => onSelectWorker(route.worker)}
                       >
-                        <td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{route.worker}</div>
                           <div className="text-xs text-muted mono">{route.namespace || 'default'}</div>
                         </td>
-                        <td className="mono text-xs text-secondary" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <td className="mono text-xs text-secondary" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {route.service_url}
                         </td>
                         <td className="mono text-xs text-muted">{shortVersion(route.version_id)}</td>

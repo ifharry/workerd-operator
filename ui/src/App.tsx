@@ -22,6 +22,7 @@ import {
   setApiToken,
   setDemoMode,
 } from './api/client';
+import { mockApi } from './api/mock';
 import type {
   CreateBindingRequest,
   CreateWorkerRequest,
@@ -53,17 +54,18 @@ function parseHashRoute(): { page: NavPage; worker?: string } {
 
 export function App() {
   const [demo, setDemo] = useState<boolean>(() => initDemoModeFromUrl());
+  const initialDemoSnap = demo ? mockApi.getInitialSnapshot() : null;
   const initialRoute = parseHashRoute();
   const [page, setPage] = useState<NavPage>(initialRoute.page);
   const [selectedWorker, setSelectedWorker] = useState<string | null>(initialRoute.worker ?? null);
   const [workerTab, setWorkerTab] = useState<'invoke' | 'bindings' | 'logs' | 'code'>('invoke');
   const [preselectedBindingType, setPreselectedBindingType] = useState<string | null>(null);
 
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [rpcStatus, setRpcStatus] = useState<RpcStatusResponse | null>(null);
-  const [workers, setWorkers] = useState<WorkerSummary[]>([]);
-  const [bindings, setBindings] = useState<CustomBinding[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [health, setHealth] = useState<HealthResponse | null>(() => initialDemoSnap?.health ?? null);
+  const [rpcStatus, setRpcStatus] = useState<RpcStatusResponse | null>(() => initialDemoSnap?.rpcStatus ?? null);
+  const [workers, setWorkers] = useState<WorkerSummary[]>(() => initialDemoSnap?.workers ?? []);
+  const [bindings, setBindings] = useState<CustomBinding[]>(() => initialDemoSnap?.bindings ?? []);
+  const [loading, setLoading] = useState(() => !initialDemoSnap);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const [deployOpen, setDeployOpen] = useState(false);

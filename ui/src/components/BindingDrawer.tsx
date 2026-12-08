@@ -260,7 +260,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
               {editing ? `Edit CustomBinding: ${editing.name}` : 'Create Custom Binding'}
             </h2>
             <p className="card-subtitle">
-              Registers a `CustomBinding` CRD and syncs the provider into Erlang/OTP RPC
+              Registers a <code className="mono">CustomBinding</code> CRD and syncs the provider into Erlang/OTP RPC
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -295,7 +295,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
               />
             </div>
             <div className="field">
-              <label className="field-label">Binding Type (`wrangler.toml`)</label>
+              <label className="field-label">Binding Type (wrangler.toml)</label>
               <input
                 className="input mono"
                 value={bindingType}
@@ -393,7 +393,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
               />
             </div>
             <div className="field">
-              <label className="field-label">HTTP Headers JSON (for `http_service`)</label>
+              <label className="field-label">HTTP Headers JSON (for http_service)</label>
               <textarea
                 className="textarea mono"
                 rows={4}
@@ -408,7 +408,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
             <div className="field-label">
               <span className="flex-row">
                 <Code2 size={13} color="#38bdf8" />
-                Optional JS Wrapper Shim (`clientShim`)
+                Optional JS Wrapper Shim (<code className="mono">clientShim</code>)
               </span>
               <button
                 type="button"
@@ -444,7 +444,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
               <div className="flex-row">
                 <Terminal size={14} color="#f6821f" />
                 <span style={{ fontWeight: 600, fontSize: 13 }}>
-                  Auto-Generated `wrangler.toml` Snippet
+                  Auto-Generated <code className="mono">wrangler.toml</code> Snippet
                 </span>
               </div>
               <div className="flex-row">

@@ -286,7 +286,7 @@ export function DeployWorkerDrawer({
           {/* Plain Text Environment Variables */}
           <div className="field">
             <div className="field-label">
-              <span>Plain Text Environment Variables (`plain_text`)</span>
+              <span>Plain Text Environment Variables (<code className="mono">plain_text</code>)</span>
               <button type="button" className="btn btn-xs" onClick={addVar}>
                 <Plus size={12} /> Add Var
               </button>
@@ -364,7 +364,7 @@ export function DeployWorkerDrawer({
 
             {customBindings.length === 0 ? (
               <div className="text-xs text-muted">
-                No Custom Bindings attached yet. Click any binding chip above to expose it on `env.&lt;NAME&gt;`.
+                No Custom Bindings attached yet. Click any binding chip above to expose it on <code className="mono">env.&lt;NAME&gt;</code>.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
