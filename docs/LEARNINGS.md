@@ -49,3 +49,10 @@ A living log of empirically verified discoveries, protocol quirks, and architect
 2. **Behaviour compilation order**: Compile custom `-behaviour` modules (`workerd_rpc_binding.erl`) first and pass `-pa ebin` when compiling modules that implement them.
 3. **EUnit app env isolation**: Call `application:load/1` before `application:set_env/3` in test fixtures so settings persist across app restarts.
 4. **2-node distributed cluster testing**: Use `peer:start_link/1` + `erpc:call/4` over standard Erlang distribution for reliable multi-node replication and `pg` fan-out tests.
+
+---
+
+## 5. Wrangler API Server & Web UI Integration Gotchas
+1. **Zero-dependency RFC 6455 tail WebSocket**: Implementing the WebSocket upgrade and frame codec directly in `api/internal/wrangler/tail_ws.go` cleanly handles Wrangler's unmasked (`MASK=0`) `{"debug":false}` initial frame and 10s Ping/Pong frames without fighting strict third-party WS libraries.
+2. **`wrangler tail` output modes**: `--format pretty` immediately prints the connected banner (`Connected to <worker>, waiting for logs...`), whereas `--format json` stays completely silent until the first `TailEventMessage` JSON frame arrives.
+3. **Kubernetes `ConfigMap` module keys**: Worker module paths containing slashes (e.g., `chunks/util.js`) are not valid K8s `ConfigMap` keys; both `api/` and `operator/` normalize keys via `SafeModuleKey` and record the original path map in `workerd.io/module-files` annotations.

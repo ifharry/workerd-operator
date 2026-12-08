@@ -15,6 +15,10 @@ Run your own Cloudflare Workers runtime ([`cloudflare/workerd`](https://github.c
 - [System Architecture](docs/ARCHITECTURE.md) — Topology, component boundaries, CRD design, and security model
 - [Wire Protocols & Shared Contracts](docs/PROTOCOL.md) — Authoritative TCP/HTTP RPC methods, CRD schemas, `config.capnp` generation, and REST/SSE APIs
 - [Engineering Learnings & Gotchas](docs/LEARNINGS.md) — Living log of empirically verified discoveries and pitfalls
+- [Erlang/OTP RPC Layer](docs/ERLANG_RPC.md) — Supervision tree, distributed cluster sync, providers, and OTP 29 notes
+- [Go Kubernetes Operator](docs/OPERATOR.md) — CRD reconcilers, deterministic `config.capnp` generator, and live `workerd` verification
+- [Wrangler API & Gateway](docs/API_SERVER.md) — Wrangler v4 endpoints, custom unmasked-frame tail WebSocket, and Edge Gateway
+- [Web UI](docs/WEB_UI.md) — React + TypeScript dashboard, playgrounds, SSE live logs, and demo mode
 - [Wrangler v4 API Specification](docs/WRANGLER_API_SPEC.md) — Verified wire behavior reverse-engineered from `wrangler@4.171.1`
 - [`workerd` Runtime Specification](docs/WORKERD_SPEC.md) — Verified `cloudflare/workerd` (`v1.20261207.1`) Cap'n Proto schema, `wrapped` bindings, and distroless K8s pod requirements
 
