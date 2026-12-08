@@ -129,6 +129,9 @@ func (r *CustomBindingReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			_, _ = r.updateStatus(ctx, &cb, false, v1alpha1.CustomBindingPhaseError, "RPCSyncFailed", msg)
 			return ctrl.Result{}, err
 		}
+		if ping, pingErr := r.RPCClient.Ping(ctx); pingErr == nil && ping != nil && ping.Node != "" {
+			cb.Status.RPCNode = ping.Node
+		}
 	}
 
 	return r.updateStatus(ctx, &cb, true, v1alpha1.CustomBindingPhaseReady, "Synced", "Synced to Erlang RPC")

@@ -57,7 +57,7 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	scriptName := worker.EffectiveScriptName()
 
-	// Handle deletion via finalizer: remove route from Erlang RPC before owned K8s resources are GC'd.
+	// Handle deletion via finalizer: remove route and cron schedules from Erlang RPC before owned K8s resources are GC'd.
 	if !worker.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(&worker, v1alpha1.FinalizerWorker) {
 			if r.RPCClient != nil {
@@ -67,6 +67,12 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				}); err != nil {
 					logger.Error(err, "failed to delete Worker route from Erlang RPC", "worker", scriptName)
 					return ctrl.Result{}, err
+				}
+				if len(worker.EffectiveCrons()) > 0 {
+					_, _ = r.RPCClient.DeleteCrons(ctx, rpcclient.DeleteCronsParams{
+						Worker:    scriptName,
+						Namespace: worker.Namespace,
+					})
 				}
 			}
 			controllerutil.RemoveFinalizer(&worker, v1alpha1.FinalizerWorker)
@@ -169,6 +175,18 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}); err != nil {
 			logger.Error(err, "failed to sync Worker route to Erlang RPC", "worker", scriptName)
 			return r.failStatus(ctx, &worker, "RPCRouteSyncFailed", err.Error()), err
+		}
+
+		// Sync cron trigger schedules to Erlang RPC (leader-only scheduler).
+		if crons := worker.EffectiveCrons(); len(crons) > 0 {
+			if _, err := r.RPCClient.UpsertCrons(ctx, rpcclient.UpsertCronsParams{
+				Worker:     scriptName,
+				Namespace:  worker.Namespace,
+				ServiceURL: serviceURL,
+				Crons:      crons,
+			}); err != nil {
+				logger.V(1).Info("cron.upsert failed (continuing)", "worker", scriptName, "error", err)
+			}
 		}
 	}
 
@@ -529,6 +547,31 @@ func (r *WorkerReconciler) reconcileDeployment(
 				Items:                cmItems,
 			},
 		})
+	}
+
+	// Mount any static assets ConfigMap referenced by an `assets` binding into /etc/workerd/assets/.
+	for _, b := range w.Spec.Bindings {
+		if b.Type == v1alpha1.BindingTypeAssets && b.AssetConfigMap != "" {
+			var assetCM corev1.ConfigMap
+			if err := r.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: b.AssetConfigMap}, &assetCM); err == nil {
+				var assetItems []corev1.KeyToPath
+				for k := range assetCM.Data {
+					assetItems = append(assetItems, corev1.KeyToPath{Key: k, Path: "assets/" + k})
+				}
+				for k := range assetCM.BinaryData {
+					assetItems = append(assetItems, corev1.KeyToPath{Key: k, Path: "assets/" + k})
+				}
+				sort.Slice(assetItems, func(i, j int) bool { return assetItems[i].Key < assetItems[j].Key })
+				if len(assetItems) > 0 {
+					sources = append(sources, corev1.VolumeProjection{
+						ConfigMap: &corev1.ConfigMapProjection{
+							LocalObjectReference: corev1.LocalObjectReference{Name: b.AssetConfigMap},
+							Items:                assetItems,
+						},
+					})
+				}
+			}
+		}
 	}
 
 	runAsNonRoot := true

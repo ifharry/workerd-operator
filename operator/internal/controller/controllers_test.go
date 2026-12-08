@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -21,12 +22,17 @@ import (
 )
 
 type mockRPCClient struct {
-	mu               sync.Mutex
-	pingErr          error
-	upsertedWorkers  []rpcclient.UpsertRouteParams
-	deletedWorkers   []rpcclient.DeleteRouteParams
-	upsertedBindings []rpcclient.RegisterBindingParams
-	deletedBindings  []rpcclient.UnregisterBindingParams
+	mu                 sync.Mutex
+	pingErr            error
+	upsertedWorkers    []rpcclient.UpsertRouteParams
+	deletedWorkers     []rpcclient.DeleteRouteParams
+	upsertedBindings   []rpcclient.RegisterBindingParams
+	deletedBindings    []rpcclient.UnregisterBindingParams
+	configuredPOPs     []rpcclient.ConfigurePOPParams
+	upsertedCrons      []rpcclient.UpsertCronsParams
+	deletedCrons       []rpcclient.DeleteCronsParams
+	popStatus          *rpcclient.POPStatusResult
+	replicatedVersions []rpcclient.ReplicatedWorkerVersion
 }
 
 func (m *mockRPCClient) Ping(ctx context.Context) (*rpcclient.PingResult, error) {
@@ -76,6 +82,69 @@ func (m *mockRPCClient) ListBindings(ctx context.Context, namespace string) (*rp
 
 func (m *mockRPCClient) InvokeBinding(ctx context.Context, req rpcclient.InvokeBindingParams) (json.RawMessage, error) {
 	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func (m *mockRPCClient) POPStatus(ctx context.Context) (*rpcclient.POPStatusResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.popStatus != nil {
+		return m.popStatus, nil
+	}
+	return &rpcclient.POPStatusResult{
+		POPID:           "pop-east",
+		Region:          "us-east",
+		LocalLeader:     "workerd_rpc@mock",
+		IsLocalLeader:   true,
+		LocalTerm:       1,
+		GlobalLeaderPop: "pop-east",
+		IsGlobalLeader:  true,
+		GlobalTerm:      3,
+		Peers: []rpcclient.POPPeerStatus{
+			{ID: "pop-west", Region: "us-west", Status: "healthy", LatencyMs: 14},
+		},
+		VersionCount: 2,
+	}, nil
+}
+
+func (m *mockRPCClient) ConfigurePOP(ctx context.Context, req rpcclient.ConfigurePOPParams) (*rpcclient.ConfigurePOPResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.configuredPOPs = append(m.configuredPOPs, req)
+	return &rpcclient.ConfigurePOPResult{Configured: true, POPID: req.POPID}, nil
+}
+
+func (m *mockRPCClient) LeaderStatus(ctx context.Context) (*rpcclient.LeaderStatusResult, error) {
+	return &rpcclient.LeaderStatusResult{LocalLeader: "workerd_rpc@mock", IsLocalLeader: true, GlobalLeaderPop: "pop-east", IsGlobalLeader: true, GlobalTerm: 3}, nil
+}
+
+func (m *mockRPCClient) LeaderStepDown(ctx context.Context) (*rpcclient.LeaderStepDownResult, error) {
+	return &rpcclient.LeaderStepDownResult{SteppedDown: true, Term: 4}, nil
+}
+
+func (m *mockRPCClient) PublishVersion(ctx context.Context, req rpcclient.ReplicatedWorkerVersion) (*rpcclient.PublishVersionResult, error) {
+	return &rpcclient.PublishVersionResult{Published: true, VersionID: req.VersionID}, nil
+}
+
+func (m *mockRPCClient) ListReplicatedVersions(ctx context.Context) (*rpcclient.ListReplicatedVersionsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]rpcclient.ReplicatedWorkerVersion, len(m.replicatedVersions))
+	copy(out, m.replicatedVersions)
+	return &rpcclient.ListReplicatedVersionsResult{Versions: out}, nil
+}
+
+func (m *mockRPCClient) UpsertCrons(ctx context.Context, req rpcclient.UpsertCronsParams) (*rpcclient.UpsertCronsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertedCrons = append(m.upsertedCrons, req)
+	return &rpcclient.UpsertCronsResult{Upserted: true}, nil
+}
+
+func (m *mockRPCClient) DeleteCrons(ctx context.Context, req rpcclient.DeleteCronsParams) (*rpcclient.DeleteCronsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedCrons = append(m.deletedCrons, req)
+	return &rpcclient.DeleteCronsResult{Deleted: true}, nil
 }
 
 func (m *mockRPCClient) Close() error { return nil }
@@ -337,6 +406,17 @@ func TestWorkerdClusterReconcile(t *testing.T) {
 		Spec: v1alpha1.WorkerdClusterSpec{
 			DefaultImage:    DefaultWorkerdImage,
 			ShutdownDelayMs: 5000,
+			POP: &v1alpha1.POPSpec{
+				ID:       "pop-east",
+				Region:   "us-east",
+				Priority: 100,
+			},
+			Federation: &v1alpha1.FederationSpec{
+				Enabled: true,
+				Peers: []v1alpha1.FederationPeerSpec{
+					{ID: "pop-west", Region: "us-west", Endpoint: "http://pop-west:8081", Priority: 90},
+				},
+			},
 		},
 	}
 	rpcSts := &appsv1.StatefulSet{
@@ -382,8 +462,18 @@ func TestWorkerdClusterReconcile(t *testing.T) {
 		updated.Status.WorkerCount != 1 ||
 		updated.Status.CustomBindingCount != 1 ||
 		updated.Status.RPCReadyReplicas != 1 ||
-		updated.Status.APIReadyReplicas != 1 {
+		updated.Status.APIReadyReplicas != 1 ||
+		updated.Status.POPID != "pop-east" ||
+		!updated.Status.IsGlobalLeader ||
+		updated.Status.GlobalLeaderTerm != 3 ||
+		updated.Status.ConnectedPeers != 1 ||
+		updated.Status.ReplicatedVersions != 2 ||
+		updated.Status.LeaderStatus == nil ||
+		len(updated.Status.FederationPeers) != 1 {
 		t.Fatalf("unexpected WorkerdCluster status: %+v", updated.Status)
+	}
+	if len(mockRPC.configuredPOPs) != 1 || mockRPC.configuredPOPs[0].POPID != "pop-east" {
+		t.Fatalf("expected pop.configure to be called for pop-east, got %+v", mockRPC.configuredPOPs)
 	}
 }
 
@@ -500,5 +590,148 @@ func TestCustomBindingValidationError(t *testing.T) {
 	}
 	if updated.Status.Phase != v1alpha1.CustomBindingPhaseError || updated.Status.Registered {
 		t.Fatalf("expected Error phase and Registered=false, got %+v", updated.Status)
+	}
+}
+
+func TestFederationSyncReplicateAndTombstone(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}).
+		Build()
+
+	mockRPC := &mockRPCClient{
+		replicatedVersions: []rpcclient.ReplicatedWorkerVersion{
+			{
+				ScriptName:        "edge-app",
+				Namespace:         "default",
+				AccountID:         "default",
+				VersionID:         "ver-east-1",
+				Format:            "esm",
+				MainModule:        "index.js",
+				CompatibilityDate: "2026-10-01",
+				OriginPOP:         "pop-east",
+				Replicas:          2,
+				Crons:             []string{"*/10 * * * *"},
+				Modules: []rpcclient.ReplicatedModule{
+					{
+						Name:       "index.js",
+						Type:       "esm",
+						ContentB64: base64.StdEncoding.EncodeToString([]byte(`export default { fetch() { return new Response("from-east"); } }`)),
+					},
+				},
+				Bindings: []json.RawMessage{
+					json.RawMessage(`{"name":"ENV_NAME","type":"plain_text","text":"global"}`),
+				},
+			},
+		},
+	}
+
+	syncer := &FederationSync{
+		Client:    k8sClient,
+		Config:    OperatorConfig{POPID: "pop-west"}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+	if !syncer.NeedLeaderElection() {
+		t.Fatal("FederationSync must require Kubernetes Lease leader election")
+	}
+
+	// Pass 1: creates local Worker CR + bundle ConfigMap.
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("SyncOnce #1 failed: %v", err)
+	}
+	var w v1alpha1.Worker
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "edge-app", Namespace: "default"}, &w); err != nil {
+		t.Fatalf("expected replicated Worker CR: %v", err)
+	}
+	if w.Spec.SourcePOP != "pop-east" || w.Spec.ReplicatedVersion != "ver-east-1" || *w.Spec.Replicas != 2 {
+		t.Fatalf("unexpected replicated Worker spec: %+v", w.Spec)
+	}
+	rv1 := w.ResourceVersion
+
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-bundle-edge-app", Namespace: "default"}, &cm); err != nil {
+		t.Fatalf("expected replicated bundle ConfigMap: %v", err)
+	}
+	if !strings.Contains(cm.Data["index.js"], "from-east") {
+		t.Fatalf("unexpected replicated bundle data: %+v", cm.Data)
+	}
+
+	// Pass 2 (same version): must be strictly idempotent (ResourceVersion unchanged).
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("SyncOnce #2 failed: %v", err)
+	}
+	var w2 v1alpha1.Worker
+	_ = k8sClient.Get(ctx, types.NamespacedName{Name: "edge-app", Namespace: "default"}, &w2)
+	if w2.ResourceVersion != rv1 {
+		t.Fatalf("expected idempotent no-op sync, ResourceVersion changed %s -> %s", rv1, w2.ResourceVersion)
+	}
+
+	// Pass 3 (tombstone deletion): removes local Worker CR and bundle ConfigMap.
+	mockRPC.replicatedVersions[0].VersionID = "ver-east-2"
+	mockRPC.replicatedVersions[0].Deleted = true
+	if err := syncer.SyncOnce(ctx); err != nil {
+		t.Fatalf("SyncOnce #3 (tombstone) failed: %v", err)
+	}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "edge-app", Namespace: "default"}, &w); err == nil {
+		t.Fatal("expected replicated Worker CR to be deleted on tombstone")
+	}
+}
+
+func TestWorkerCronAndAssetsReconcile(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	assetsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "site-assets", Namespace: "default"},
+		Data:       map[string]string{"index.html": "<h1>hi</h1>"},
+	}
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "cron-worker", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			MainModule:        "index.js",
+			CompatibilityDate: "2026-10-01",
+			Crons:             []string{"*/5 * * * *"},
+			InlineModules: []v1alpha1.InlineModule{
+				{Name: "index.js", Type: "esm", Content: `export default { fetch(r, env) { return env.ASSETS.fetch(r); }, scheduled() {} }`},
+			},
+			Bindings: []v1alpha1.BindingSpec{
+				{Name: "ASSETS", Type: v1alpha1.BindingTypeAssets, AssetConfigMap: "site-assets"},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}).
+		WithObjects(assetsCM, w).
+		Build()
+
+	mockRPC := &mockRPCClient{}
+	reconciler := &WorkerReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+
+	key := types.NamespacedName{Name: "cron-worker", Namespace: "default"}
+	_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile cron worker failed: %v", err)
+	}
+
+	if len(mockRPC.upsertedCrons) != 1 || mockRPC.upsertedCrons[0].Crons[0] != "*/5 * * * *" {
+		t.Fatalf("expected cron.upsert with */5 * * * *, got %+v", mockRPC.upsertedCrons)
+	}
+
+	var dep appsv1.Deployment
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-cron-worker", Namespace: "default"}, &dep); err != nil {
+		t.Fatalf("get deployment: %v", err)
+	}
+	if len(dep.Spec.Template.Spec.Volumes[0].Projected.Sources) != 2 {
+		t.Fatalf("expected 2 projected sources (config Secret + site-assets ConfigMap), got %d", len(dep.Spec.Template.Spec.Volumes[0].Projected.Sources))
 	}
 }

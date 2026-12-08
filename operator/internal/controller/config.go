@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -18,22 +19,26 @@ const (
 	DefaultRPCTCPAddress     = "workerd-rpc.workerd-system.svc.cluster.local:9090"
 	DefaultRPCHTTPAddress    = "workerd-rpc.workerd-system.svc.cluster.local:8081"
 	DefaultPublicBaseURL     = "http://localhost:8787"
-	DefaultShutdownDelayMs   = uint32(5000)
-	DefaultClusterDomain     = "svc.cluster.local"
+	DefaultShutdownDelayMs        = uint32(5000)
+	DefaultClusterDomain          = "svc.cluster.local"
+	DefaultFederationSyncInterval = 5 * time.Second
 )
 
 // OperatorConfig holds operator-wide runtime defaults loaded from CLI flags and env vars.
 type OperatorConfig struct {
-	OperatorNamespace string
-	WorkersNamespace  string
-	WorkerdImage      string
-	RPCTCPAddress     string
-	RPCHTTPAddress    string
-	RPCAuthToken      string
-	PublicBaseURL     string
-	PublicDomain      string
-	ShutdownDelayMs   uint32
-	ClusterDomain     string
+	OperatorNamespace      string
+	WorkersNamespace       string
+	WorkerdImage           string
+	RPCTCPAddress          string
+	RPCHTTPAddress         string
+	RPCAuthToken           string
+	PublicBaseURL          string
+	PublicDomain           string
+	ShutdownDelayMs        uint32
+	ClusterDomain          string
+	POPID                  string
+	POPRegion              string
+	FederationSyncInterval time.Duration
 }
 
 // WithDefaults returns a copy of OperatorConfig with empty fields populated with standard defaults.
@@ -58,6 +63,9 @@ func (c OperatorConfig) WithDefaults() OperatorConfig {
 	}
 	if c.ClusterDomain == "" {
 		c.ClusterDomain = DefaultClusterDomain
+	}
+	if c.FederationSyncInterval <= 0 {
+		c.FederationSyncInterval = DefaultFederationSyncInterval
 	}
 	return c
 }
