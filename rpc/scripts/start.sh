@@ -9,19 +9,23 @@ if [[ ! -f "${RPC_DIR}/ebin/workerd_rpc.app" ]]; then
   make -C "${RPC_DIR}" build
 fi
 
+NODE_NAME="${RPC_NODE_NAME:-${ERLANG_NODE_NAME:-}}"
+COOKIE="${RPC_COOKIE:-${ERLANG_COOKIE:-workerd_rpc_cluster_cookie}}"
+DIST_PORT_MIN="${ERLANG_DIST_PORT_MIN:-9100}"
+DIST_PORT_MAX="${ERLANG_DIST_PORT_MAX:-9100}"
+
 DIST_ARGS=()
-if [[ -n "${RPC_NODE_NAME:-}" ]]; then
+if [[ -n "${NODE_NAME}" ]]; then
   DIST_MODE="${RPC_DIST_MODE:-name}"
-  COOKIE="${RPC_COOKIE:-workerd_rpc_cluster_cookie}"
   if [[ "${DIST_MODE}" == "sname" ]]; then
-    DIST_ARGS=(-sname "${RPC_NODE_NAME}" -setcookie "${COOKIE}")
+    DIST_ARGS=(-sname "${NODE_NAME}" -setcookie "${COOKIE}")
   else
-    DIST_ARGS=(-name "${RPC_NODE_NAME}" -setcookie "${COOKIE}")
+    DIST_ARGS=(-name "${NODE_NAME}" -setcookie "${COOKIE}")
   fi
+  DIST_ARGS+=(-kernel inet_dist_listen_min "${DIST_PORT_MIN}" inet_dist_listen_max "${DIST_PORT_MAX}")
 elif [[ -n "${POD_IP:-}" && "${RPC_ENABLE_DIST:-false}" == "true" ]]; then
   PREFIX="${RPC_NODE_PREFIX:-workerd_rpc}"
-  COOKIE="${RPC_COOKIE:-workerd_rpc_cluster_cookie}"
-  DIST_ARGS=(-name "${PREFIX}@${POD_IP}" -setcookie "${COOKIE}")
+  DIST_ARGS=(-name "${PREFIX}@${POD_IP}" -setcookie "${COOKIE}" -kernel inet_dist_listen_min "${DIST_PORT_MIN}" inet_dist_listen_max "${DIST_PORT_MAX}")
 fi
 
 exec erl \

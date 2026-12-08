@@ -840,7 +840,19 @@ discover_dns_peers() ->
             Prefix = workerd_rpc_config:node_prefix(),
             try inet_res:lookup(Service, in, a) of
                 Addrs when is_list(Addrs) ->
-                    [list_to_atom(Prefix ++ "@" ++ inet:ntoa(IP)) || IP <- Addrs];
+                    lists:flatmap(
+                        fun(IP) ->
+                            IpNode = list_to_atom(Prefix ++ "@" ++ inet:ntoa(IP)),
+                            case inet:gethostbyaddr(IP) of
+                                {ok, {hostent, HostName, _Aliases, _Type, _Len, _Addrs}} when is_list(HostName), HostName =/= "" ->
+                                    CleanHost = string:trim(HostName, trailing, "."),
+                                    [list_to_atom(Prefix ++ "@" ++ CleanHost), IpNode];
+                                _ ->
+                                    [IpNode]
+                            end
+                        end,
+                        Addrs
+                    );
                 _ ->
                     []
             catch

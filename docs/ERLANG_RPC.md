@@ -113,7 +113,9 @@ When started as a distributed Erlang node (`RPC_NODE_NAME` or `POD_IP` + `RPC_EN
 | `RPC_TAIL_RING_SIZE` | `tail_ring_size` | `200` | Max tail events buffered per worker |
 | `RPC_SSE_KEEPALIVE_MS` | `sse_keepalive_ms` | `15000` | SSE `: keepalive` comment interval |
 | `RPC_PEERS` | `peers` | `[]` | Comma-separated Erlang node names to ping |
-| `RPC_HEADLESS_SERVICE` | `headless_service` | `undefined` | K8s headless service DNS name for A-record peer discovery |
+| `RPC_HEADLESS_SERVICE` / `ERLANG_PEER_DNS` | `headless_service` | `undefined` | K8s headless service DNS name for A-record + PTR peer discovery |
+| `RPC_NODE_NAME` / `ERLANG_NODE_NAME` | — | unset | Distributed Erlang node name (enables `-name` + dist port `9100`) |
+| `RPC_COOKIE` / `ERLANG_COOKIE` | — | `workerd_rpc_cluster_cookie` | Distributed Erlang cluster cookie |
 | `RPC_NODE_PREFIX` | `node_prefix` | `"workerd_rpc"` | Node short-name prefix used with DNS discovery |
 | `RPC_DISCOVERY_INTERVAL_MS` | `discovery_interval_ms` | `15000` | Peer discovery polling interval |
 

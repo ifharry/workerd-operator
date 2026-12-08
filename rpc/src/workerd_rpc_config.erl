@@ -79,13 +79,11 @@ peers() ->
     end.
 
 headless_service() ->
-    case os:getenv("RPC_HEADLESS_SERVICE") of
-        false ->
+    case first_non_empty_env(["RPC_HEADLESS_SERVICE", "ERLANG_PEER_DNS"]) of
+        undefined ->
             application:get_env(workerd_rpc, headless_service, undefined);
-        "" ->
-            undefined;
         Svc ->
-            string:trim(Svc)
+            Svc
     end.
 
 node_prefix() ->
@@ -150,6 +148,15 @@ ensure_map(M) when is_map(M) -> M;
 ensure_map(_) -> #{}.
 
 %% Internal helpers
+
+first_non_empty_env([]) ->
+    undefined;
+first_non_empty_env([Key | Rest]) ->
+    case os:getenv(Key) of
+        false -> first_non_empty_env(Rest);
+        "" -> first_non_empty_env(Rest);
+        Val -> string:trim(Val)
+    end.
 
 get_int_env(OsKey, AppKey, Default) ->
     case os:getenv(OsKey) of
