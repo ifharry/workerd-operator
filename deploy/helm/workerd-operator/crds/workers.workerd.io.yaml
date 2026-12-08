@@ -34,6 +34,9 @@ spec:
         - name: Version
           type: string
           jsonPath: .status.activeVersionId
+        - name: SourcePOP
+          type: string
+          jsonPath: .spec.sourcePOP
         - name: URL
           type: string
           jsonPath: .status.publicURL
@@ -94,10 +97,58 @@ spec:
                   default: true
                 activeVersionId:
                   type: string
+                sourcePOP:
+                  type: string
+                  description: Origin POP identifier when replicated across federated POPs.
+                replicatedVersion:
+                  type: string
+                  description: Canonical replicated Worker version ID synchronized from federation.
                 routes:
                   type: array
                   items:
                     type: string
+                crons:
+                  type: array
+                  items:
+                    type: string
+                  description: Standard 5-field cron trigger expressions (dispatched by elected POP leader).
+                triggers:
+                  type: object
+                  properties:
+                    crons:
+                      type: array
+                      items:
+                        type: string
+                queueConsumers:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      queue:
+                        type: string
+                      maxBatchSize:
+                        type: integer
+                        format: int32
+                      maxBatchTimeout:
+                        type: integer
+                        format: int32
+                      maxRetries:
+                        type: integer
+                        format: int32
+                      deadLetterQueue:
+                        type: string
+                migrations:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                assets:
+                  type: object
+                  properties:
+                    directory:
+                      type: string
+                    binding:
+                      type: string
+                    configMapName:
+                      type: string
                 bundleRef:
                   type: object
                   properties:
@@ -152,17 +203,42 @@ spec:
                         type: string
                       type:
                         type: string
+                      id:
+                        type: string
                       text:
                         type: string
                       json:
                         type: string
                       data:
                         type: string
+                      part:
+                        type: string
                       namespaceId:
                         type: string
                       bucketName:
                         type: string
+                      jurisdiction:
+                        type: string
+                      databaseId:
+                        type: string
+                      databaseName:
+                        type: string
+                      className:
+                        type: string
+                      scriptName:
+                        type: string
+                      uniqueKey:
+                        type: string
+                      enableSql:
+                        type: boolean
                       queueName:
+                        type: string
+                      deliveryDelay:
+                        type: integer
+                        format: int32
+                      dataset:
+                        type: string
+                      directory:
                         type: string
                       service:
                         type: string
@@ -171,6 +247,18 @@ spec:
                       entrypoint:
                         type: string
                       props:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      simple:
+                        type: object
+                        properties:
+                          limit:
+                            type: integer
+                            format: int64
+                          period:
+                            type: integer
+                            format: int64
+                      cryptoKey:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                       customBindingRef:

@@ -29,6 +29,10 @@ spec:
         - name: operator
           image: "{{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}"
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          {{- if .Values.operator.leaderElection.enabled }}
+          args:
+            - "--leader-elect=true"
+          {{- end }}
           ports:
             - name: health
               containerPort: {{ .Values.operator.healthPort }}
@@ -41,6 +45,12 @@ spec:
               value: {{ .Values.workersNamespace | quote }}
             - name: WORKERD_IMAGE
               value: {{ .Values.workerd.image | quote }}
+            - name: POP_ID
+              value: {{ .Values.pop.id | quote }}
+            - name: POP_REGION
+              value: {{ .Values.pop.region | quote }}
+            - name: POP_PRIORITY
+              value: {{ .Values.pop.priority | quote }}
             - name: RPC_TCP_ADDR
               value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
             - name: RPC_HTTP_ADDR

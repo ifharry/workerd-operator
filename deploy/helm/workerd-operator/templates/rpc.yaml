@@ -10,6 +10,10 @@ stringData:
   api-token: {{ .Values.auth.apiToken | quote }}
   rpc-auth-token: {{ .Values.auth.rpcAuthToken | quote }}
   erlang-cookie: {{ .Values.auth.erlangCookie | quote }}
+  federation-secret: {{ .Values.federation.sharedSecret | quote }}
+  admin-password: {{ .Values.auth.adminPassword | quote }}
+  oidc-client-secret: {{ .Values.auth.oidc.clientSecret | quote }}
+  saml-idp-cert-pem: {{ .Values.auth.saml.idpCertPEM | quote }}
 ---
 apiVersion: v1
 kind: Service
@@ -113,6 +117,36 @@ spec:
               value: "workerd_rpc@$(POD_NAME).{{ include "workerd-operator.rpcHeadlessName" . }}.$(POD_NAMESPACE).svc.cluster.local"
             - name: ERLANG_PEER_DNS
               value: "{{ include "workerd-operator.rpcHeadlessName" . }}.$(POD_NAMESPACE).svc.cluster.local"
+            - name: POP_ID
+              value: {{ .Values.pop.id | quote }}
+            - name: POP_REGION
+              value: {{ .Values.pop.region | quote }}
+            - name: POP_PRIORITY
+              value: {{ .Values.pop.priority | quote }}
+            - name: POP_PUBLIC_URL
+              value: {{ default .Values.api.publicBaseURL .Values.pop.publicURL | quote }}
+            - name: FEDERATION_ENABLED
+              value: {{ .Values.federation.enabled | quote }}
+            - name: FEDERATION_SYNC_INTERVAL_SEC
+              value: {{ .Values.federation.syncIntervalSeconds | quote }}
+            - name: FEDERATION_SYNC_INTERVAL_MS
+              value: {{ mul (int .Values.federation.syncIntervalSeconds) 1000 | quote }}
+            - name: FEDERATION_LEASE_TTL_SEC
+              value: {{ .Values.federation.leaseDurationSeconds | quote }}
+            {{- if .Values.federation.peers }}
+            - name: FEDERATION_PEERS
+              value: {{ .Values.federation.peers | toJson | quote }}
+            {{- end }}
+            - name: FEDERATION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: federation-secret
+            - name: FEDERATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: federation-secret
             - name: ERLANG_COOKIE
               valueFrom:
                 secretKeyRef:

@@ -1,4 +1,4 @@
-workerd-operator has been installed in namespace {{ .Release.Namespace }}!
+workerd-operator (POP: {{ .Values.pop.id }} / {{ .Values.pop.region }}) installed in namespace {{ .Release.Namespace }}!
 
 1. Get the API & Web UI URL:
    kubectl get svc -n {{ .Release.Namespace }} {{ include "workerd-operator.apiServiceName" . }}
@@ -6,12 +6,19 @@ workerd-operator has been installed in namespace {{ .Release.Namespace }}!
    Or port-forward locally:
    kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "workerd-operator.apiServiceName" . }} 8787:{{ .Values.api.port }}
 
-2. Point Wrangler v4 at your cluster:
+2. Log in with Wrangler v4 (OAuth 2.0 + PKCE — no manual token needed!):
    export CLOUDFLARE_API_BASE_URL="http://localhost:8787/client/v4"
-   export CLOUDFLARE_API_TOKEN="{{ .Values.auth.apiToken }}"
-   export CLOUDFLARE_ACCOUNT_ID="{{ .Values.api.accountId }}"
+   export WRANGLER_AUTH_URL="http://localhost:8787/oauth2/auth"
+   export WRANGLER_TOKEN_URL="http://localhost:8787/oauth2/token"
+   export WRANGLER_REVOKE_URL="http://localhost:8787/oauth2/revoke"
    export WRANGLER_SEND_METRICS=false
-   export WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1
+   npx wrangler login
    npx wrangler whoami
 
-3. Open the Web UI at http://localhost:8787/
+3. Or use static API token auth (CI/headless):
+   export CLOUDFLARE_API_TOKEN="{{ .Values.auth.apiToken }}"
+   export CLOUDFLARE_ACCOUNT_ID="{{ .Values.api.accountId }}"
+
+4. Open the Web UI at http://localhost:8787/
+   - Multi-POP & Leader Election: http://localhost:8787/api/v1/pop/status
+   - SAML 2.0 SP Metadata: http://localhost:8787/auth/saml/metadata

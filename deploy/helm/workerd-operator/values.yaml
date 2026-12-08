@@ -4,10 +4,55 @@ global:
 
 workersNamespace: default
 
+pop:
+  id: "pop-local"
+  region: "us-east"
+  priority: 100
+  publicURL: ""
+
+federation:
+  enabled: false
+  sharedSecret: "workerd-dev-federation-secret"
+  syncIntervalSeconds: 5
+  leaseDurationSeconds: 15
+  # List of peer POPs:
+  # - id: "pop-lhr"
+  #   region: "eu-west"
+  #   endpoint: "https://lhr-rpc.example.com"
+  #   priority: 90
+  peers: []
+
 auth:
+  # disabled | optional | required
+  mode: "optional"
   apiToken: "dev-token"
   rpcAuthToken: "workerd-dev-rpc-token"
   erlangCookie: "workerd-operator-erlang-cookie"
+  adminUser: "admin"
+  adminEmail: "admin@workerd.local"
+  adminPassword: "admin"
+  oidc:
+    enabled: false
+    name: "Okta"
+    oktaDomain: ""
+    issuerURL: ""
+    clientID: ""
+    clientSecret: ""
+    redirectURL: ""
+    scopes: "openid profile email groups"
+    groupsClaim: "groups"
+    adminGroups: "workerd-admins"
+    devGroups: "workerd-devs"
+  saml:
+    enabled: false
+    name: "Okta SAML"
+    entityID: ""
+    acsURL: ""
+    idpSSOURL: ""
+    idpCertPEM: ""
+    groupsAttr: "groups"
+    adminGroups: "workerd-admins"
+    devGroups: "workerd-devs"
 
 workerd:
   image: "docker.io/cloudflare/workerd:1.20261207.1"
@@ -30,6 +75,8 @@ rpc:
 
 operator:
   replicas: 1
+  leaderElection:
+    enabled: true
   image:
     repository: workerd-operator/operator
     tag: latest

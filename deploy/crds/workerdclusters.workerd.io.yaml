@@ -25,6 +25,12 @@ spec:
         - name: Phase
           type: string
           jsonPath: .status.phase
+        - name: POP
+          type: string
+          jsonPath: .status.popId
+        - name: GlobalLeader
+          type: string
+          jsonPath: .status.globalLeaderPop
         - name: Workers
           type: integer
           jsonPath: .status.workerCount
@@ -37,7 +43,7 @@ spec:
       schema:
         openAPIV3Schema:
           type: object
-          description: WorkerdCluster defines operator-wide runtime defaults for workerd-operator.
+          description: WorkerdCluster defines operator-wide runtime defaults, POP identity, leader election, and multi-POP federation.
           properties:
             apiVersion:
               type: string
@@ -69,11 +75,80 @@ spec:
                 defaultResources:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                pop:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    region:
+                      type: string
+                    priority:
+                      type: integer
+                      format: int32
+                      default: 100
+                    publicURL:
+                      type: string
+                leaderElection:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: true
+                    leaseDurationSeconds:
+                      type: integer
+                      format: int32
+                      default: 15
+                    renewDeadlineSeconds:
+                      type: integer
+                      format: int32
+                      default: 10
+                federation:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: false
+                    sharedSecretRef:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                    syncIntervalSeconds:
+                      type: integer
+                      format: int32
+                      default: 5
+                    leaseDurationSeconds:
+                      type: integer
+                      format: int32
+                      default: 15
+                    peers:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - id
+                          - endpoint
+                        properties:
+                          id:
+                            type: string
+                          region:
+                            type: string
+                          endpoint:
+                            type: string
+                          priority:
+                            type: integer
+                            format: int32
+                            default: 100
             status:
               type: object
               properties:
                 phase:
                   type: string
+                observedGeneration:
+                  type: integer
+                  format: int64
                 workerCount:
                   type: integer
                   format: int32
@@ -82,8 +157,59 @@ spec:
                   format: int32
                 rpcConnected:
                   type: boolean
+                rpcNode:
+                  type: string
+                popId:
+                  type: string
+                region:
+                  type: string
+                localLeader:
+                  type: string
+                globalLeaderPop:
+                  type: string
+                globalLeaderTerm:
+                  type: integer
+                  format: int64
+                isGlobalLeader:
+                  type: boolean
+                connectedPeers:
+                  type: integer
+                  format: int32
+                replicatedVersions:
+                  type: integer
+                  format: int32
+                leaderStatus:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                federationPeers:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                 message:
                   type: string
                 lastUpdated:
                   type: string
                   format: date-time
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - type
+                      - status
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      observedGeneration:
+                        type: integer
+                        format: int64

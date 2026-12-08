@@ -76,12 +76,77 @@ spec:
               value: {{ .Values.api.publicBaseURL | quote }}
             - name: PUBLIC_DOMAIN
               value: {{ .Values.api.publicDomain | quote }}
+            - name: POP_ID
+              value: {{ .Values.pop.id | quote }}
+            - name: POP_REGION
+              value: {{ .Values.pop.region | quote }}
             - name: RPC_TCP_ADDR
               value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
             - name: RPC_HTTP_URL
               value: "http://{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.httpPort }}"
             - name: UI_DIST_DIR
               value: "/app/ui/dist"
+            - name: AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
+            - name: AUTH_ENABLED
+              value: {{ ne .Values.auth.mode "disabled" | quote }}
+            - name: AUTH_ADMIN_USER
+              value: {{ .Values.auth.adminUser | quote }}
+            - name: AUTH_ADMIN_EMAIL
+              value: {{ .Values.auth.adminEmail | quote }}
+            - name: AUTH_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: admin-password
+            - name: OIDC_ENABLED
+              value: {{ .Values.auth.oidc.enabled | quote }}
+            - name: OIDC_NAME
+              value: {{ .Values.auth.oidc.name | quote }}
+            {{- if .Values.auth.oidc.oktaDomain }}
+            - name: AUTH_OKTA_DOMAIN
+              value: {{ .Values.auth.oidc.oktaDomain | quote }}
+            {{- end }}
+            - name: OIDC_ISSUER_URL
+              value: {{ .Values.auth.oidc.issuerURL | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.auth.oidc.clientID | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: oidc-client-secret
+            - name: OIDC_REDIRECT_URL
+              value: {{ .Values.auth.oidc.redirectURL | quote }}
+            - name: OIDC_SCOPES
+              value: {{ .Values.auth.oidc.scopes | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .Values.auth.oidc.groupsClaim | quote }}
+            - name: OIDC_ADMIN_GROUPS
+              value: {{ .Values.auth.oidc.adminGroups | quote }}
+            - name: OIDC_DEV_GROUPS
+              value: {{ .Values.auth.oidc.devGroups | quote }}
+            - name: SAML_ENABLED
+              value: {{ .Values.auth.saml.enabled | quote }}
+            - name: SAML_NAME
+              value: {{ .Values.auth.saml.name | quote }}
+            - name: SAML_ENTITY_ID
+              value: {{ .Values.auth.saml.entityID | quote }}
+            - name: SAML_ACS_URL
+              value: {{ .Values.auth.saml.acsURL | quote }}
+            - name: SAML_IDP_SSO_URL
+              value: {{ .Values.auth.saml.idpSSOURL | quote }}
+            - name: SAML_IDP_CERT_PEM
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: saml-idp-cert-pem
+            - name: SAML_GROUPS_ATTR
+              value: {{ .Values.auth.saml.groupsAttr | quote }}
+            - name: SAML_ADMIN_GROUPS
+              value: {{ .Values.auth.saml.adminGroups | quote }}
+            - name: SAML_DEV_GROUPS
+              value: {{ .Values.auth.saml.devGroups | quote }}
             - name: API_TOKEN
               valueFrom:
                 secretKeyRef:

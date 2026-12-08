@@ -13,6 +13,24 @@ spec:
   publicBaseURL: {{ .Values.api.publicBaseURL | quote }}
   publicDomain: {{ .Values.api.publicDomain | quote }}
   shutdownDelayMs: {{ .Values.workerd.shutdownDelayMs }}
+  pop:
+    id: {{ .Values.pop.id | quote }}
+    region: {{ .Values.pop.region | quote }}
+    priority: {{ .Values.pop.priority }}
+    publicURL: {{ default .Values.api.publicBaseURL .Values.pop.publicURL | quote }}
+  leaderElection:
+    enabled: {{ .Values.operator.leaderElection.enabled }}
+  federation:
+    enabled: {{ .Values.federation.enabled }}
+    sharedSecretRef:
+      name: {{ include "workerd-operator.fullname" . }}-auth
+      key: federation-secret
+    syncIntervalSeconds: {{ .Values.federation.syncIntervalSeconds }}
+    leaseDurationSeconds: {{ .Values.federation.leaseDurationSeconds }}
+    {{- with .Values.federation.peers }}
+    peers:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
 ---
 apiVersion: workerd.io/v1alpha1
 kind: CustomBinding
