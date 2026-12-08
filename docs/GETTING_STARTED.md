@@ -47,16 +47,22 @@ docker push "$REGISTRY/rpc:v0.1.0"
 docker push "$REGISTRY/operator:v0.1.0"
 docker push "$REGISTRY/api:v0.1.0"
 
-# 2. Install via Helm (2 Erlang RPC replicas for HA clustering)
+# 2. Install via Helm (2 Erlang RPC replicas for HA clustering + pluggable storage backends)
 helm upgrade --install workerd-operator deploy/helm/workerd-operator \
   --namespace workerd-system --create-namespace \
   --set rpc.replicas=2 \
   --set rpc.image.repository="$REGISTRY/rpc" --set rpc.image.tag=v0.1.0 \
   --set operator.image.repository="$REGISTRY/operator" --set operator.image.tag=v0.1.0 \
   --set api.image.repository="$REGISTRY/api" --set api.image.tag=v0.1.0 \
+  --set storage.kv.backend=ets \
+  --set storage.r2.backend=s3 \
+  --set storage.r2.requireBackingBucket=true \
+  --set storage.persistence.enabled=true \
   --set auth.apiToken="change-me-token" \
   --wait
 ```
+
+> **Storage Backends:** Choose `storage.kv.backend=ets|redis` (set `storage.kv.redisURL` for Redis), attach a real S3/MinIO/GCS/PVC backing bucket for R2 (`storage.r2.buckets` or via **Web UI -> Native Resources -> R2**), and enable `storage.persistence.enabled=true` for persistent D1 SQLite & filesystem storage. See [Bindings Guide](./BINDINGS.md).
 
 Port-forward (or use the LoadBalancer IP from `kubectl -n workerd-system get svc workerd-operator-api`):
 

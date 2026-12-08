@@ -368,6 +368,23 @@ To ensure `wrangler deploy` succeeds seamlessly when users configure D1, R2, KV,
 - `PUT/GET /accounts/:a/workers/scripts/:w/schedules` -> stores/lists `[triggers] crons` and syncs to `Worker.spec.crons` + Erlang RPC `cron.upsert`.
 - `POST /accounts/:a/workers/scripts/:w/assets-upload-session` & `POST /accounts/:a/workers/assets/upload` -> accepts static asset uploads for `[assets]`.
 
+### 7.3 Pluggable Storage Backends Contract (`WorkerdCluster.spec.storage`)
+
+All stateful bindings support operator-configurable storage backends:
+
+| Service | Env Vars (`workerd-rpc`) | Supported Backends | Notes |
+| --- | --- | --- | --- |
+| **KV** | `KV_BACKEND=ets\|redis`, `KV_REDIS_URL` | `ets` (default), `redis` | Both preserve full HLC + LWW CRDT + tombstone multi-POP replication. |
+| **R2** | `R2_BACKEND=s3\|filesystem\|memory`, `R2_REQUIRE_BACKING_BUCKET=true\|false`, `R2_DATA_DIR=/data/r2`, `R2_S3_ENDPOINT`, `R2_S3_REGION`, `R2_S3_BUCKET`, `R2_S3_ACCESS_KEY_ID`, `R2_S3_SECRET_ACCESS_KEY` | `s3` (AWS SigV4 for S3/MinIO/GCS/R2), `filesystem` (PVC), `memory` (dev only) | When `R2_REQUIRE_BACKING_BUCKET=true` and no default/per-bucket backing is attached, ops return error `"R2 bucket '<name>' has no backing bucket configured; attach an S3/MinIO/filesystem backing bucket via WorkerdCluster CRD, Helm, or the Web UI"`. |
+| **D1** | `D1_BACKEND=sqlite\|memory`, `D1_DATA_DIR=/data/d1` | `sqlite` (`.sqlite` files on PVC), `memory` (ETS SQL fallback) | Falls back cleanly to ETS SQL if `sqlite3` CLI is unavailable. |
+| **Durable Objects** | `DO_BACKEND=ets\|redis\|filesystem`, `DO_DATA_DIR=/data/do` | `ets`, `redis`, `filesystem` | Cluster-wide locks, storage, and alarms. |
+| **Queues** | `QUEUE_BACKEND=ets\|redis` | `ets`, `redis` | Leader-only consumer batch dispatch + DLQ. |
+
+**RPC & REST Endpoints:**
+- **TCP RPC (`rpc/`):** `r2.configure_bucket` (`{ bucket, provider: "s3"|"filesystem"|"memory", endpoint?, region?, backing_bucket?, prefix?, access_key_id?, secret_access_key?, path? }`), `r2.get_backing` (`{ bucket }`), `storage.backends` (also included in `system.status` / `pop.status`).
+- **HTTP Bridge (`rpc/` `:8081`):** `POST/GET /rpc/v1/r2/:bucket/backing`, `GET /rpc/v1/storage/backends`.
+- **Web UI API (`api/` `:8787`):** `GET /api/v1/storage/backends`, `GET/POST /api/v1/resources/r2/:bucket/backing`.
+
 ---
 
 ## 8. `wrangler login` OAuth 2.0 + PKCE Contract (`api/`)

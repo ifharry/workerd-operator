@@ -14,6 +14,8 @@ stringData:
   admin-password: {{ .Values.auth.adminPassword | quote }}
   oidc-client-secret: {{ .Values.auth.oidc.clientSecret | quote }}
   saml-idp-cert-pem: {{ .Values.auth.saml.idpCertPEM | quote }}
+  r2-s3-access-key-id: {{ .Values.storage.r2.defaultS3.accessKeyId | quote }}
+  r2-s3-secret-access-key: {{ .Values.storage.r2.defaultS3.secretAccessKey | quote }}
 ---
 apiVersion: v1
 kind: Service
@@ -157,6 +159,53 @@ spec:
                 secretKeyRef:
                   name: {{ include "workerd-operator.fullname" . }}-auth
                   key: rpc-auth-token
+            - name: KV_BACKEND
+              value: {{ .Values.storage.kv.backend | quote }}
+            {{- if .Values.storage.kv.redisURL }}
+            - name: KV_REDIS_URL
+              value: {{ .Values.storage.kv.redisURL | quote }}
+            {{- end }}
+            - name: R2_BACKEND
+              value: {{ .Values.storage.r2.backend | quote }}
+            - name: R2_REQUIRE_BACKING_BUCKET
+              value: {{ .Values.storage.r2.requireBackingBucket | quote }}
+            - name: R2_DATA_DIR
+              value: {{ .Values.storage.r2.dataDir | quote }}
+            {{- if .Values.storage.r2.defaultS3.endpoint }}
+            - name: R2_S3_ENDPOINT
+              value: {{ .Values.storage.r2.defaultS3.endpoint | quote }}
+            - name: R2_S3_REGION
+              value: {{ .Values.storage.r2.defaultS3.region | quote }}
+            - name: R2_S3_BUCKET
+              value: {{ .Values.storage.r2.defaultS3.backingBucket | quote }}
+            - name: R2_S3_PREFIX
+              value: {{ .Values.storage.r2.defaultS3.prefix | quote }}
+            - name: R2_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: r2-s3-access-key-id
+            - name: R2_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: r2-s3-secret-access-key
+            {{- end }}
+            - name: D1_BACKEND
+              value: {{ .Values.storage.d1.backend | quote }}
+            - name: D1_DATA_DIR
+              value: {{ .Values.storage.d1.dataDir | quote }}
+            - name: DO_BACKEND
+              value: {{ .Values.storage.durableObjects.backend | quote }}
+            - name: DO_DATA_DIR
+              value: {{ .Values.storage.durableObjects.dataDir | quote }}
+            - name: QUEUE_BACKEND
+              value: {{ .Values.storage.queues.backend | quote }}
+          {{- if .Values.storage.persistence.enabled }}
+          volumeMounts:
+            - name: rpc-data
+              mountPath: /data
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -171,3 +220,16 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.rpc.resources | nindent 12 }}
+  {{- if .Values.storage.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: rpc-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.storage.persistence.storageClassName }}
+        storageClassName: {{ .Values.storage.persistence.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.persistence.size }}
+  {{- end }}

@@ -13,6 +13,28 @@ spec:
   publicBaseURL: {{ .Values.api.publicBaseURL | quote }}
   publicDomain: {{ .Values.api.publicDomain | quote }}
   shutdownDelayMs: {{ .Values.workerd.shutdownDelayMs }}
+  storage:
+    kv:
+      backend: {{ .Values.storage.kv.backend | quote }}
+      {{- if .Values.storage.kv.redisURL }}
+      redisURL: {{ .Values.storage.kv.redisURL | quote }}
+      {{- end }}
+    r2:
+      backend: {{ .Values.storage.r2.backend | quote }}
+      requireBackingBucket: {{ .Values.storage.r2.requireBackingBucket }}
+      dataDir: {{ .Values.storage.r2.dataDir | quote }}
+      {{- with .Values.storage.r2.buckets }}
+      buckets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    d1:
+      backend: {{ .Values.storage.d1.backend | quote }}
+      dataDir: {{ .Values.storage.d1.dataDir | quote }}
+    durableObjects:
+      backend: {{ .Values.storage.durableObjects.backend | quote }}
+      dataDir: {{ .Values.storage.durableObjects.dataDir | quote }}
+    queues:
+      backend: {{ .Values.storage.queues.backend | quote }}
   pop:
     id: {{ .Values.pop.id | quote }}
     region: {{ .Values.pop.region | quote }}

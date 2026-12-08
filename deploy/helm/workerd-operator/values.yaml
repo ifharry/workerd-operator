@@ -58,6 +58,47 @@ workerd:
   image: "docker.io/cloudflare/workerd:1.20261207.1"
   shutdownDelayMs: 5000
 
+storage:
+  kv:
+    # ets | redis
+    backend: "ets"
+    redisURL: ""
+  r2:
+    # s3 | filesystem | memory
+    backend: "s3"
+    requireBackingBucket: true
+    dataDir: "/data/r2"
+    defaultS3:
+      endpoint: ""
+      region: "us-east-1"
+      backingBucket: ""
+      prefix: ""
+      accessKeyId: ""
+      secretAccessKey: ""
+    # Per-bucket backing overrides:
+    # - name: "user-uploads"
+    #   provider: "s3"
+    #   endpoint: "https://s3.us-east-1.amazonaws.com"
+    #   region: "us-east-1"
+    #   backingBucket: "my-corp-uploads-bucket"
+    #   prefix: "workerd/"
+    buckets: []
+  d1:
+    # sqlite | memory
+    backend: "sqlite"
+    dataDir: "/data/d1"
+  durableObjects:
+    # ets | redis | filesystem
+    backend: "ets"
+    dataDir: "/data/do"
+  queues:
+    # ets | redis
+    backend: "ets"
+  persistence:
+    enabled: false
+    storageClassName: ""
+    size: 5Gi
+
 rpc:
   replicas: 1
   image:

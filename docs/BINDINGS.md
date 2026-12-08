@@ -38,7 +38,11 @@ export default {
 
 ## 2. Workers KV (`kv_namespace`)
 
-Backed by Erlang/OTP ETS with TTL, cursor pagination, and **eventually-consistent multi-POP HLC + LWW CRDT replication**.
+Choose your storage backend via `KV_BACKEND` (or `WorkerdCluster.spec.storage.kv`):
+- **`ets`** (default): In-memory Erlang ETS replicated across pods in the POP.
+- **`redis`**: Persisted to Redis (`KV_REDIS_URL=redis://redis.default.svc:6379/0`) via our pure-Erlang RESP2 client.
+
+Both backends support TTL, cursor pagination, and **eventually-consistent multi-POP HLC + LWW CRDT replication**.
 
 ```toml
 [[kv_namespaces]]
@@ -57,7 +61,32 @@ await env.MY_KV.delete("session:42");
 
 ## 3. R2 Object Storage (`r2_bucket`)
 
-Backed by Erlang/OTP object storage (`workerd_rpc_r2`) with full `get`, `head`, `put`, `delete`, `list`, HTTP metadata, and custom metadata support.
+R2 bindings require attaching a real backing bucket under the hood (`R2_REQUIRE_BACKING_BUCKET=true` in Kubernetes, or explicit `memory` for quick local dev):
+
+- **`s3`** (Recommended): Real AWS SigV4 client compatible with AWS S3, MinIO, GCS S3-interop, or Cloudflare R2.
+- **`filesystem`**: Persistent directory on a Kubernetes PVC (`/data/r2`).
+- **`memory`**: In-memory store for local dev/tests only.
+
+Attach a backing bucket declaratively in `WorkerdCluster` (or in **Web UI -> Native Resources -> R2 -> Attach Backing Bucket**):
+
+```yaml
+spec:
+  storage:
+    r2:
+      backend: s3
+      requireBackingBucket: true
+      buckets:
+        - name: user-uploads
+          provider: s3
+          endpoint: "https://s3.us-east-1.amazonaws.com"
+          region: "us-east-1"
+          backingBucket: "my-corp-uploads-bucket"
+          prefix: "workerd/"
+          credentialsSecretRef:
+            name: r2-s3-creds   # keys: accessKeyId, secretAccessKey
+```
+
+Then bind and use it normally in `wrangler.toml`:
 
 ```toml
 [[r2_buckets]]

@@ -75,6 +75,114 @@ spec:
                 defaultResources:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                storage:
+                  type: object
+                  description: Pluggable storage backend configuration for KV, R2, D1, Durable Objects, and Queues.
+                  properties:
+                    kv:
+                      type: object
+                      properties:
+                        backend:
+                          type: string
+                          enum: [ets, redis]
+                          default: ets
+                        redisURL:
+                          type: string
+                        secretRef:
+                          type: object
+                          properties:
+                            name:
+                              type: string
+                            key:
+                              type: string
+                    r2:
+                      type: object
+                      properties:
+                        backend:
+                          type: string
+                          enum: [s3, filesystem, memory]
+                          default: s3
+                        requireBackingBucket:
+                          type: boolean
+                          default: true
+                        dataDir:
+                          type: string
+                          default: /data/r2
+                        defaultS3:
+                          type: object
+                          properties:
+                            endpoint:
+                              type: string
+                            region:
+                              type: string
+                            backingBucket:
+                              type: string
+                            prefix:
+                              type: string
+                            credentialsSecretRef:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                        buckets:
+                          type: array
+                          items:
+                            type: object
+                            required:
+                              - name
+                              - provider
+                            properties:
+                              name:
+                                type: string
+                              provider:
+                                type: string
+                                enum: [s3, filesystem, memory]
+                              endpoint:
+                                type: string
+                              region:
+                                type: string
+                              backingBucket:
+                                type: string
+                              prefix:
+                                type: string
+                              path:
+                                type: string
+                              credentialsSecretRef:
+                                type: object
+                                properties:
+                                  name:
+                                    type: string
+                    d1:
+                      type: object
+                      properties:
+                        backend:
+                          type: string
+                          enum: [sqlite, memory]
+                          default: sqlite
+                        dataDir:
+                          type: string
+                          default: /data/d1
+                    durableObjects:
+                      type: object
+                      properties:
+                        backend:
+                          type: string
+                          enum: [ets, redis, filesystem]
+                          default: ets
+                        redisURL:
+                          type: string
+                        dataDir:
+                          type: string
+                          default: /data/do
+                    queues:
+                      type: object
+                      properties:
+                        backend:
+                          type: string
+                          enum: [ets, redis]
+                          default: ets
+                        redisURL:
+                          type: string
                 pop:
                   type: object
                   properties:
