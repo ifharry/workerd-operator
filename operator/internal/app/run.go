@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -61,9 +62,12 @@ func Run() {
 		rpcHTTPAddr        string
 		rpcAuthToken       string
 		publicBaseURL      string
-		publicDomain       string
-		clusterDomain      string
-		shutdownDelayMs    uint
+		publicDomain           string
+		clusterDomain          string
+		shutdownDelayMs        uint
+		popID                  string
+		popRegion              string
+		federationSyncSec      uint
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", envOrDefault("METRICS_BIND_ADDRESS", "0"),
@@ -92,6 +96,12 @@ func Run() {
 		"Kubernetes cluster DNS suffix.")
 	flag.UintVar(&shutdownDelayMs, "shutdown-delay-ms", uint(envUint32OrDefault("WORKERD_SHUTDOWN_DELAY_MS", controller.DefaultShutdownDelayMs)),
 		"Graceful shutdown delay (ms) passed to workerd pods via config.capnp and WORKERD_SHUTDOWN_DELAY_MS.")
+	flag.StringVar(&popID, "pop-id", envOrDefault("POP_ID", ""),
+		"Optional Point of Presence (POP) identifier for multi-POP federation and POP-scoped leader election.")
+	flag.StringVar(&popRegion, "pop-region", envOrDefault("POP_REGION", ""),
+		"Optional POP region label (e.g. us-east).")
+	flag.UintVar(&federationSyncSec, "federation-sync-interval", uint(envUint32OrDefault("FEDERATION_SYNC_INTERVAL_SEC", 5)),
+		"Interval (seconds) for polling Erlang RPC for replicated multi-POP Worker versions.")
 
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
@@ -100,26 +110,35 @@ func Run() {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
 	opCfg := controller.OperatorConfig{
-		OperatorNamespace: operatorNamespace,
-		WorkersNamespace:  workersNamespace,
-		WorkerdImage:      workerdImage,
-		RPCTCPAddress:     rpcTCPAddr,
-		RPCHTTPAddress:    rpcHTTPAddr,
-		RPCAuthToken:      rpcAuthToken,
-		PublicBaseURL:     publicBaseURL,
-		PublicDomain:      publicDomain,
-		ShutdownDelayMs:   uint32(shutdownDelayMs),
-		ClusterDomain:     clusterDomain,
+		OperatorNamespace:      operatorNamespace,
+		WorkersNamespace:       workersNamespace,
+		WorkerdImage:           workerdImage,
+		RPCTCPAddress:          rpcTCPAddr,
+		RPCHTTPAddress:         rpcHTTPAddr,
+		RPCAuthToken:           rpcAuthToken,
+		PublicBaseURL:          publicBaseURL,
+		PublicDomain:           publicDomain,
+		ShutdownDelayMs:        uint32(shutdownDelayMs),
+		ClusterDomain:          clusterDomain,
+		POPID:                  popID,
+		POPRegion:              popRegion,
+		FederationSyncInterval: time.Duration(federationSyncSec) * time.Second,
 	}.WithDefaults()
+
+	leaderElectionID := "workerd-operator-leader"
+	if opCfg.POPID != "" {
+		leaderElectionID = "workerd-operator-" + strings.ToLower(opCfg.POPID) + "-leader"
+	}
 
 	mgrOpts := ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
 			BindAddress: metricsAddr,
 		},
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElect,
-		LeaderElectionID:       "workerd-operator.workerd.io",
+		HealthProbeBindAddress:  probeAddr,
+		LeaderElection:          enableLeaderElect,
+		LeaderElectionID:        leaderElectionID,
+		LeaderElectionNamespace: opCfg.OperatorNamespace,
 	}
 
 	if opCfg.WorkersNamespace != "" {
@@ -174,6 +193,17 @@ func Run() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create WorkerdCluster controller")
 		os.Exit(1)
+	}
+
+	if rpcClient != nil {
+		if err := mgr.Add(&controller.FederationSync{
+			Client:    mgr.GetClient(),
+			Config:    opCfg,
+			RPCClient: rpcClient,
+		}); err != nil {
+			setupLog.Error(err, "unable to register FederationSync runnable")
+			os.Exit(1)
+		}
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

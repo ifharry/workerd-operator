@@ -11,6 +11,21 @@ import (
 // DeepCopyInto copies the receiver, writing into out.
 func (in *BindingSpec) DeepCopyInto(out *BindingSpec) {
 	*out = *in
+	if in.CryptoKey != nil {
+		in, out := &in.CryptoKey, &out.CryptoKey
+		*out = new(CryptoKeySpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Props != nil {
+		in, out := &in.Props, &out.Props
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Simple != nil {
+		in, out := &in.Simple, &out.Simple
+		*out = new(RateLimitSimpleSpec)
+		**out = **in
+	}
 	if in.Config != nil {
 		in, out := &in.Config, &out.Config
 		*out = new(apiextensionsv1.JSON)
@@ -39,6 +54,31 @@ func (in *BundleRef) DeepCopy() *BundleRef {
 		return nil
 	}
 	out := new(BundleRef)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *CryptoKeySpec) DeepCopyInto(out *CryptoKeySpec) {
+	*out = *in
+	if in.Algorithm != nil {
+		in, out := &in.Algorithm, &out.Algorithm
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Usages != nil {
+		in, out := &in.Usages, &out.Usages
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new CryptoKeySpec.
+func (in *CryptoKeySpec) DeepCopy() *CryptoKeySpec {
+	if in == nil {
+		return nil
+	}
+	out := new(CryptoKeySpec)
 	in.DeepCopyInto(out)
 	return out
 }
@@ -178,6 +218,96 @@ func (in *CustomBindingStatus) DeepCopy() *CustomBindingStatus {
 }
 
 // DeepCopyInto copies the receiver, writing into out.
+func (in *DurableObjectMigration) DeepCopyInto(out *DurableObjectMigration) {
+	*out = *in
+	if in.NewClasses != nil {
+		in, out := &in.NewClasses, &out.NewClasses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.NewSQLiteClasses != nil {
+		in, out := &in.NewSQLiteClasses, &out.NewSQLiteClasses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.DeletedClasses != nil {
+		in, out := &in.DeletedClasses, &out.DeletedClasses
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.RenamedClasses != nil {
+		in, out := &in.RenamedClasses, &out.RenamedClasses
+		*out = make([]RenamedClass, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new DurableObjectMigration.
+func (in *DurableObjectMigration) DeepCopy() *DurableObjectMigration {
+	if in == nil {
+		return nil
+	}
+	out := new(DurableObjectMigration)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *FederationPeerSpec) DeepCopyInto(out *FederationPeerSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new FederationPeerSpec.
+func (in *FederationPeerSpec) DeepCopy() *FederationPeerSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(FederationPeerSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *FederationPeerStatus) DeepCopyInto(out *FederationPeerStatus) {
+	*out = *in
+}
+
+// DeepCopy creates a new FederationPeerStatus.
+func (in *FederationPeerStatus) DeepCopy() *FederationPeerStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(FederationPeerStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *FederationSpec) DeepCopyInto(out *FederationSpec) {
+	*out = *in
+	if in.SharedSecretRef != nil {
+		in, out := &in.SharedSecretRef, &out.SharedSecretRef
+		*out = new(SecretKeyRef)
+		**out = **in
+	}
+	if in.Peers != nil {
+		in, out := &in.Peers, &out.Peers
+		*out = make([]FederationPeerSpec, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new FederationSpec.
+func (in *FederationSpec) DeepCopy() *FederationSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(FederationSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
 func (in *InlineModule) DeepCopyInto(out *InlineModule) {
 	*out = *in
 	if in.BinaryData != nil {
@@ -193,6 +323,101 @@ func (in *InlineModule) DeepCopy() *InlineModule {
 		return nil
 	}
 	out := new(InlineModule)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *LeaderElectionSpec) DeepCopyInto(out *LeaderElectionSpec) {
+	*out = *in
+	if in.Enabled != nil {
+		in, out := &in.Enabled, &out.Enabled
+		*out = new(bool)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new LeaderElectionSpec.
+func (in *LeaderElectionSpec) DeepCopy() *LeaderElectionSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(LeaderElectionSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *LeaderStatusSummary) DeepCopyInto(out *LeaderStatusSummary) {
+	*out = *in
+}
+
+// DeepCopy creates a new LeaderStatusSummary.
+func (in *LeaderStatusSummary) DeepCopy() *LeaderStatusSummary {
+	if in == nil {
+		return nil
+	}
+	out := new(LeaderStatusSummary)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *POPSpec) DeepCopyInto(out *POPSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new POPSpec.
+func (in *POPSpec) DeepCopy() *POPSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(POPSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *QueueConsumerSpec) DeepCopyInto(out *QueueConsumerSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new QueueConsumerSpec.
+func (in *QueueConsumerSpec) DeepCopy() *QueueConsumerSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(QueueConsumerSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *RateLimitSimpleSpec) DeepCopyInto(out *RateLimitSimpleSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new RateLimitSimpleSpec.
+func (in *RateLimitSimpleSpec) DeepCopy() *RateLimitSimpleSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(RateLimitSimpleSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *RenamedClass) DeepCopyInto(out *RenamedClass) {
+	*out = *in
+}
+
+// DeepCopy creates a new RenamedClass.
+func (in *RenamedClass) DeepCopy() *RenamedClass {
+	if in == nil {
+		return nil
+	}
+	out := new(RenamedClass)
 	in.DeepCopyInto(out)
 	return out
 }
@@ -287,6 +512,26 @@ func (in *WorkerList) DeepCopyObject() runtime.Object {
 }
 
 // DeepCopyInto copies the receiver, writing into out.
+func (in *WorkerQueuesSpec) DeepCopyInto(out *WorkerQueuesSpec) {
+	*out = *in
+	if in.Consumers != nil {
+		in, out := &in.Consumers, &out.Consumers
+		*out = make([]QueueConsumerSpec, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new WorkerQueuesSpec.
+func (in *WorkerQueuesSpec) DeepCopy() *WorkerQueuesSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(WorkerQueuesSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
 func (in *WorkerSpec) DeepCopyInto(out *WorkerSpec) {
 	*out = *in
 	if in.CompatibilityFlags != nil {
@@ -333,6 +578,33 @@ func (in *WorkerSpec) DeepCopyInto(out *WorkerSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.Crons != nil {
+		in, out := &in.Crons, &out.Crons
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Triggers != nil {
+		in, out := &in.Triggers, &out.Triggers
+		*out = new(WorkerTriggersSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.QueueConsumers != nil {
+		in, out := &in.QueueConsumers, &out.QueueConsumers
+		*out = make([]QueueConsumerSpec, len(*in))
+		copy(*out, *in)
+	}
+	if in.Queues != nil {
+		in, out := &in.Queues, &out.Queues
+		*out = new(WorkerQueuesSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Migrations != nil {
+		in, out := &in.Migrations, &out.Migrations
+		*out = make([]DurableObjectMigration, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Annotations != nil {
 		in, out := &in.Annotations, &out.Annotations
 		*out = make(map[string]string, len(*in))
@@ -371,6 +643,26 @@ func (in *WorkerStatus) DeepCopy() *WorkerStatus {
 		return nil
 	}
 	out := new(WorkerStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *WorkerTriggersSpec) DeepCopyInto(out *WorkerTriggersSpec) {
+	*out = *in
+	if in.Crons != nil {
+		in, out := &in.Crons, &out.Crons
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new WorkerTriggersSpec.
+func (in *WorkerTriggersSpec) DeepCopy() *WorkerTriggersSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(WorkerTriggersSpec)
 	in.DeepCopyInto(out)
 	return out
 }
@@ -438,6 +730,118 @@ func (in *WorkerdClusterList) DeepCopyObject() runtime.Object {
 func (in *WorkerdClusterSpec) DeepCopyInto(out *WorkerdClusterSpec) {
 	*out = *in
 	in.DefaultResources.DeepCopyInto(&out.DefaultResources)
+	if in.Storage != nil {
+		in, out := &in.Storage, &out.Storage
+		*out = new(StorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.POP != nil {
+		in, out := &in.POP, &out.POP
+		*out = new(POPSpec)
+		**out = **in
+	}
+	if in.Federation != nil {
+		in, out := &in.Federation, &out.Federation
+		*out = new(FederationSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.LeaderElection != nil {
+		in, out := &in.LeaderElection, &out.LeaderElection
+		*out = new(LeaderElectionSpec)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *StorageSpec) DeepCopyInto(out *StorageSpec) {
+	*out = *in
+	if in.KV != nil {
+		in, out := &in.KV, &out.KV
+		*out = new(KVStorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.R2 != nil {
+		in, out := &in.R2, &out.R2
+		*out = new(R2StorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.D1 != nil {
+		in, out := &in.D1, &out.D1
+		*out = new(D1StorageSpec)
+		**out = **in
+	}
+	if in.DurableObjects != nil {
+		in, out := &in.DurableObjects, &out.DurableObjects
+		*out = new(DOStorageSpec)
+		**out = **in
+	}
+	if in.Queues != nil {
+		in, out := &in.Queues, &out.Queues
+		*out = new(QueueStorageSpec)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new StorageSpec.
+func (in *StorageSpec) DeepCopy() *StorageSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(StorageSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *KVStorageSpec) DeepCopyInto(out *KVStorageSpec) {
+	*out = *in
+	if in.SecretRef != nil {
+		in, out := &in.SecretRef, &out.SecretRef
+		*out = new(SecretKeyRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2S3DefaultsSpec) DeepCopyInto(out *R2S3DefaultsSpec) {
+	*out = *in
+	if in.CredentialsSecretRef != nil {
+		in, out := &in.CredentialsSecretRef, &out.CredentialsSecretRef
+		*out = new(SecretNameRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2BucketBackingSpec) DeepCopyInto(out *R2BucketBackingSpec) {
+	*out = *in
+	if in.CredentialsSecretRef != nil {
+		in, out := &in.CredentialsSecretRef, &out.CredentialsSecretRef
+		*out = new(SecretNameRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2StorageSpec) DeepCopyInto(out *R2StorageSpec) {
+	*out = *in
+	if in.RequireBackingBucket != nil {
+		in, out := &in.RequireBackingBucket, &out.RequireBackingBucket
+		*out = new(bool)
+		**out = **in
+	}
+	if in.DefaultS3 != nil {
+		in, out := &in.DefaultS3, &out.DefaultS3
+		*out = new(R2S3DefaultsSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Buckets != nil {
+		in, out := &in.Buckets, &out.Buckets
+		*out = make([]R2BucketBackingSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 }
 
 // DeepCopy creates a new WorkerdClusterSpec.
@@ -453,6 +857,16 @@ func (in *WorkerdClusterSpec) DeepCopy() *WorkerdClusterSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *WorkerdClusterStatus) DeepCopyInto(out *WorkerdClusterStatus) {
 	*out = *in
+	if in.LeaderStatus != nil {
+		in, out := &in.LeaderStatus, &out.LeaderStatus
+		*out = new(LeaderStatusSummary)
+		**out = **in
+	}
+	if in.FederationPeers != nil {
+		in, out := &in.FederationPeers, &out.FederationPeers
+		*out = make([]FederationPeerStatus, len(*in))
+		copy(*out, *in)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))

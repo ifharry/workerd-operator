@@ -61,6 +61,17 @@ type externalServiceDef struct {
 	Headers []headerPair
 }
 
+type diskServiceDef struct {
+	Name string
+	Path string
+}
+
+type durableObjectNamespaceDef struct {
+	ClassName string
+	UniqueKey string
+	EnableSQL bool
+}
+
 type headerPair struct {
 	Name  string
 	Value string
@@ -130,7 +141,7 @@ func Render(in RenderInput) (*RenderOutput, error) {
 	}
 
 	if baseDir := in.BaseDir; baseDir != "" {
-		_ = baseDir // reserved for custom layouts; Cap'n Proto embed paths are relative to config.capnp
+		_ = baseDir // Cap'n Proto embed paths are relative to config.capnp
 	}
 	httpAddr := in.HTTPAddress
 	if httpAddr == "" {
@@ -163,8 +174,25 @@ func Render(in RenderInput) (*RenderOutput, error) {
 		format = v1alpha1.WorkerFormatESM
 	}
 
+	// Sort modules so mainModule is strictly FIRST (required by workerd) and all remaining modules are sorted.
+	orderedModules, err := orderModules(in.Modules, in.Worker.Spec.MainModule)
+	if err != nil {
+		return nil, err
+	}
+	modByName := make(map[string]ModuleFile, len(orderedModules))
+	for _, m := range orderedModules {
+		modByName[m.Name] = m
+	}
+
 	extensions := map[string][]byte{
 		HealthWorkerFile: []byte(HealthWorkerJS),
+	}
+
+	// Use operator-ingress for ESM workers to bridge /__workerd_cron (/__scheduled) and /__workerd_queue
+	// directly to userWorker.scheduled() / userWorker.queue() while forwarding all normal HTTP to userWorker.fetch().
+	useIngress := format != v1alpha1.WorkerFormatSW
+	if useIngress {
+		extensions[IngressWorkerFile] = []byte(IngressWorkerJS)
 	}
 
 	tailEnabled := in.Worker.IsTailEnabled() && in.RPCHTTPAddress != ""
@@ -173,8 +201,46 @@ func Render(in RenderInput) (*RenderOutput, error) {
 	}
 
 	var extraExternals []externalServiceDef
+	var diskServices []diskServiceDef
+	var doNamespaces []durableObjectNamespaceDef
+	doSeen := map[string]struct{}{}
 	extModulesMap := map[string]extensionDef{}
 	needsErlangRPC := tailEnabled
+
+	registerExt := func(modName, fileName string, content []byte) {
+		extModulesMap[modName] = extensionDef{
+			ModuleName: modName,
+			FileName:   fileName,
+			Content:    content,
+		}
+		extensions[fileName] = content
+	}
+
+	renderWrappedBinding := func(name, moduleName string, withRPC bool, metaObj any) (string, error) {
+		metaBytes, err := json.Marshal(metaObj)
+		if err != nil {
+			return "", fmt.Errorf("capnpgen: marshal meta for %q: %w", name, err)
+		}
+		var inner strings.Builder
+		if withRPC {
+			inner.WriteString("          ( name = \"rpc\", service = \"erlang-rpc\" ),\n")
+		}
+		inner.WriteString(fmt.Sprintf("          ( name = \"meta\", json = %s ),\n", quoteCapnp(string(metaBytes))))
+		return fmt.Sprintf(
+			"    (\n"+
+				"      name = %s,\n"+
+				"      wrapped = (\n"+
+				"        moduleName = %s,\n"+
+				"        innerBindings = [\n"+
+				"%s"+
+				"        ],\n"+
+				"      ),\n"+
+				"    ),",
+			quoteCapnp(name),
+			quoteCapnp(moduleName),
+			inner.String(),
+		), nil
+	}
 
 	var renderedBindings []string
 	for idx, b := range in.Worker.Spec.Bindings {
@@ -221,15 +287,75 @@ func Render(in RenderInput) (*RenderOutput, error) {
 				quoteCapnp(b.Name), quoteCapnp(rawJSON),
 			))
 
-		case v1alpha1.BindingTypeData:
-			rawBytes, err := decodeDataBinding(b.Data)
-			if err != nil {
-				return nil, fmt.Errorf("capnpgen: data binding %q: %w", b.Name, err)
+		case v1alpha1.BindingTypeData, v1alpha1.BindingTypeDataBlob:
+			if b.Part != "" {
+				partKey := resolvePartSafeKey(b.Part, modByName)
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, data = embed %s ),",
+					quoteCapnp(b.Name), quoteCapnp(path.Join("modules", partKey)),
+				))
+			} else {
+				rawBytes, err := decodeDataBinding(b.Data)
+				if err != nil {
+					return nil, fmt.Errorf("capnpgen: data binding %q: %w", b.Name, err)
+				}
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, data = 0x%q ),",
+					quoteCapnp(b.Name), hex.EncodeToString(rawBytes),
+				))
 			}
-			renderedBindings = append(renderedBindings, fmt.Sprintf(
-				"    ( name = %s, data = 0x%q ),",
-				quoteCapnp(b.Name), hex.EncodeToString(rawBytes),
-			))
+
+		case v1alpha1.BindingTypeTextBlob:
+			if b.Part != "" {
+				partKey := resolvePartSafeKey(b.Part, modByName)
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, text = embed %s ),",
+					quoteCapnp(b.Name), quoteCapnp(path.Join("modules", partKey)),
+				))
+			} else {
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, text = %s ),",
+					quoteCapnp(b.Name), quoteCapnp(b.Text),
+				))
+			}
+
+		case v1alpha1.BindingTypeWasmModule:
+			// workerd only allows Worker.Binding.wasmModule on legacy Service Workers;
+			// ESM scripts import Wasm via modules[].wasm (and optionally read raw bytes if bound as data).
+			if format == v1alpha1.WorkerFormatSW {
+				if b.Part != "" {
+					partKey := resolvePartSafeKey(b.Part, modByName)
+					renderedBindings = append(renderedBindings, fmt.Sprintf(
+						"    ( name = %s, wasmModule = embed %s ),",
+						quoteCapnp(b.Name), quoteCapnp(path.Join("modules", partKey)),
+					))
+				} else {
+					rawBytes, err := decodeDataBinding(b.Data)
+					if err != nil {
+						return nil, fmt.Errorf("capnpgen: wasm_module binding %q: %w", b.Name, err)
+					}
+					renderedBindings = append(renderedBindings, fmt.Sprintf(
+						"    ( name = %s, wasmModule = 0x%q ),",
+						quoteCapnp(b.Name), hex.EncodeToString(rawBytes),
+					))
+				}
+			} else if b.Part == "" && b.Data != "" {
+				rawBytes, err := decodeDataBinding(b.Data)
+				if err != nil {
+					return nil, fmt.Errorf("capnpgen: wasm_module binding %q: %w", b.Name, err)
+				}
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, data = 0x%q ),",
+					quoteCapnp(b.Name), hex.EncodeToString(rawBytes),
+				))
+			}
+
+		case v1alpha1.BindingTypeCryptoKey:
+			ckLine, err := renderCryptoKeyBinding(b)
+			if err != nil {
+				return nil, fmt.Errorf("capnpgen: crypto_key binding %q: %w", b.Name, err)
+			}
+			renderedBindings = append(renderedBindings, ckLine)
 
 		case v1alpha1.BindingTypeService:
 			if b.Service == "" {
@@ -240,21 +366,25 @@ func Render(in RenderInput) (*RenderOutput, error) {
 			if !strings.Contains(targetAddr, ":") {
 				targetAddr = fmt.Sprintf("worker-%s.%s.%s:8080", b.Service, workerNS, clusterDomain)
 			}
+			var svcHeaders []headerPair
+			if b.Entrypoint != "" && b.Entrypoint != "default" {
+				svcHeaders = append(svcHeaders, headerPair{Name: "X-Workerd-Entrypoint", Value: b.Entrypoint})
+			}
+			if b.Props != nil && len(b.Props.Raw) > 0 {
+				svcHeaders = append(svcHeaders, headerPair{
+					Name:  "X-Workerd-Props",
+					Value: base64.StdEncoding.EncodeToString(b.Props.Raw),
+				})
+			}
 			extraExternals = append(extraExternals, externalServiceDef{
 				Name:    svcName,
 				Address: targetAddr,
+				Headers: svcHeaders,
 			})
-			if b.Entrypoint != "" && b.Entrypoint != "default" {
-				renderedBindings = append(renderedBindings, fmt.Sprintf(
-					"    ( name = %s, service = ( name = %s, entrypoint = %s ) ),",
-					quoteCapnp(b.Name), quoteCapnp(svcName), quoteCapnp(b.Entrypoint),
-				))
-			} else {
-				renderedBindings = append(renderedBindings, fmt.Sprintf(
-					"    ( name = %s, service = %s ),",
-					quoteCapnp(b.Name), quoteCapnp(svcName),
-				))
-			}
+			renderedBindings = append(renderedBindings, fmt.Sprintf(
+				"    ( name = %s, service = %s ),",
+				quoteCapnp(b.Name), quoteCapnp(svcName),
+			))
 
 		case v1alpha1.BindingTypeKVNamespace:
 			if in.RPCHTTPAddress == "" {
@@ -282,6 +412,110 @@ func Render(in RenderInput) (*RenderOutput, error) {
 				quoteCapnp(b.Name), quoteCapnp(kvSvcName),
 			))
 
+		case v1alpha1.BindingTypeDurableObjectNamespace:
+			className := b.ClassName
+			if className == "" {
+				className = b.Name
+			}
+			cfgMap, err := b.ConfigMap()
+			if err != nil {
+				return nil, fmt.Errorf("capnpgen: durable_object_namespace %q config: %w", b.Name, err)
+			}
+			isCrossWorker := b.ScriptName != "" && b.ScriptName != workerName
+			useRPCBackend := cfgMap["backend"] == "rpc" || isCrossWorker
+
+			if useRPCBackend {
+				if in.RPCHTTPAddress == "" {
+					return nil, fmt.Errorf("capnpgen: RPC-backed durable_object_namespace %q requires RPCHTTPAddress", b.Name)
+				}
+				needsErlangRPC = true
+				registerExt(DOBindingModule, DOBindingFile, []byte(DOBindingShimJS))
+				nsName := b.UniqueKey
+				if nsName == "" {
+					targetScript := b.ScriptName
+					if targetScript == "" {
+						targetScript = workerName
+					}
+					nsName = targetScript + ":" + className
+				}
+				rb, err := renderWrappedBinding(b.Name, DOBindingModule, true, map[string]any{
+					"worker":        workerName,
+					"namespace":     workerNS,
+					"bindingName":   b.Name,
+					"className":     className,
+					"scriptName":    b.ScriptName,
+					"namespaceName": nsName,
+				})
+				if err != nil {
+					return nil, err
+				}
+				renderedBindings = append(renderedBindings, rb)
+			} else {
+				uniqueKey := b.UniqueKey
+				if uniqueKey == "" {
+					uniqueKey = fmt.Sprintf("%s/%s/%s", workerNS, workerName, className)
+				}
+				if _, exists := doSeen[className]; !exists {
+					doSeen[className] = struct{}{}
+					doNamespaces = append(doNamespaces, durableObjectNamespaceDef{
+						ClassName: className,
+						UniqueKey: uniqueKey,
+						EnableSQL: b.EnableSQL,
+					})
+				}
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, durableObjectNamespace = ( className = %s ) ),",
+					quoteCapnp(b.Name), quoteCapnp(className),
+				))
+			}
+
+		case v1alpha1.BindingTypeR2Bucket:
+			if in.RPCHTTPAddress == "" {
+				return nil, fmt.Errorf("capnpgen: r2_bucket binding %q requires RPCHTTPAddress", b.Name)
+			}
+			needsErlangRPC = true
+			registerExt(R2BindingModule, R2BindingFile, []byte(R2BindingShimJS))
+			bucketName := b.BucketName
+			if bucketName == "" {
+				bucketName = b.Name
+			}
+			rb, err := renderWrappedBinding(b.Name, R2BindingModule, true, map[string]any{
+				"worker":       workerName,
+				"namespace":    workerNS,
+				"bindingName":  b.Name,
+				"bucketName":   bucketName,
+				"jurisdiction": b.Jurisdiction,
+			})
+			if err != nil {
+				return nil, err
+			}
+			renderedBindings = append(renderedBindings, rb)
+
+		case v1alpha1.BindingTypeD1:
+			if in.RPCHTTPAddress == "" {
+				return nil, fmt.Errorf("capnpgen: d1 binding %q requires RPCHTTPAddress", b.Name)
+			}
+			needsErlangRPC = true
+			registerExt(D1BindingModule, D1BindingFile, []byte(D1BindingShimJS))
+			dbID := b.DatabaseID
+			if dbID == "" {
+				dbID = b.DatabaseName
+			}
+			if dbID == "" {
+				dbID = b.Name
+			}
+			rb, err := renderWrappedBinding(b.Name, D1BindingModule, true, map[string]any{
+				"worker":       workerName,
+				"namespace":    workerNS,
+				"bindingName":  b.Name,
+				"databaseId":   dbID,
+				"databaseName": b.DatabaseName,
+			})
+			if err != nil {
+				return nil, err
+			}
+			renderedBindings = append(renderedBindings, rb)
+
 		case v1alpha1.BindingTypeQueue:
 			if in.RPCHTTPAddress == "" {
 				return nil, fmt.Errorf("capnpgen: queue binding %q requires RPCHTTPAddress", b.Name)
@@ -307,6 +541,108 @@ func Render(in RenderInput) (*RenderOutput, error) {
 				quoteCapnp(b.Name), quoteCapnp(qSvcName),
 			))
 
+		case v1alpha1.BindingTypeAnalyticsEngine:
+			if in.RPCHTTPAddress == "" {
+				return nil, fmt.Errorf("capnpgen: analytics_engine binding %q requires RPCHTTPAddress", b.Name)
+			}
+			needsErlangRPC = true
+			registerExt(AnalyticsBindingModule, AnalyticsBindingFile, []byte(AnalyticsBindingShimJS))
+			dataset := b.Dataset
+			if dataset == "" {
+				dataset = b.Name
+			}
+			rb, err := renderWrappedBinding(b.Name, AnalyticsBindingModule, true, map[string]any{
+				"worker":      workerName,
+				"namespace":   workerNS,
+				"bindingName": b.Name,
+				"dataset":     dataset,
+			})
+			if err != nil {
+				return nil, err
+			}
+			renderedBindings = append(renderedBindings, rb)
+
+		case v1alpha1.BindingTypeHyperdrive:
+			registerExt(HyperdriveBindingModule, HyperdriveBindingFile, []byte(HyperdriveBindingShimJS))
+			cfgMap, err := b.ConfigMap()
+			if err != nil {
+				return nil, fmt.Errorf("capnpgen: hyperdrive binding %q config: %w", b.Name, err)
+			}
+			rb, err := renderWrappedBinding(b.Name, HyperdriveBindingModule, false, map[string]any{
+				"id":          b.ID,
+				"bindingName": b.Name,
+				"config":      cfgMap,
+			})
+			if err != nil {
+				return nil, err
+			}
+			renderedBindings = append(renderedBindings, rb)
+
+		case v1alpha1.BindingTypeRateLimit:
+			if in.RPCHTTPAddress == "" {
+				return nil, fmt.Errorf("capnpgen: ratelimit binding %q requires RPCHTTPAddress", b.Name)
+			}
+			needsErlangRPC = true
+			registerExt(RateLimitBindingModule, RateLimitBindingFile, []byte(RateLimitBindingShimJS))
+			nsID := b.NamespaceID
+			if nsID == "" {
+				nsID = b.Name
+			}
+			limit := int64(100)
+			period := int64(60)
+			if b.Simple != nil {
+				if b.Simple.Limit > 0 {
+					limit = b.Simple.Limit
+				}
+				if b.Simple.Period > 0 {
+					period = b.Simple.Period
+				}
+			}
+			rb, err := renderWrappedBinding(b.Name, RateLimitBindingModule, true, map[string]any{
+				"worker":      workerName,
+				"namespace":   workerNS,
+				"bindingName": b.Name,
+				"namespaceId": nsID,
+				"limit":       limit,
+				"period":      period,
+			})
+			if err != nil {
+				return nil, err
+			}
+			renderedBindings = append(renderedBindings, rb)
+
+		case v1alpha1.BindingTypeAssets:
+			if b.AssetConfigMap != "" || b.Directory != "" {
+				diskName := fmt.Sprintf("assets-%d", idx)
+				diskPath := b.Directory
+				if diskPath == "" {
+					diskPath = "/etc/workerd/assets"
+				}
+				diskServices = append(diskServices, diskServiceDef{
+					Name: diskName,
+					Path: diskPath,
+				})
+				renderedBindings = append(renderedBindings, fmt.Sprintf(
+					"    ( name = %s, service = %s ),",
+					quoteCapnp(b.Name), quoteCapnp(diskName),
+				))
+			} else {
+				if in.RPCHTTPAddress == "" {
+					return nil, fmt.Errorf("capnpgen: assets binding %q requires directory/assetConfigMap or RPCHTTPAddress", b.Name)
+				}
+				needsErlangRPC = true
+				registerExt(AssetsBindingModule, AssetsBindingFile, []byte(AssetsBindingShimJS))
+				rb, err := renderWrappedBinding(b.Name, AssetsBindingModule, true, map[string]any{
+					"worker":      workerName,
+					"namespace":   workerNS,
+					"bindingName": b.Name,
+				})
+				if err != nil {
+					return nil, err
+				}
+				renderedBindings = append(renderedBindings, rb)
+			}
+
 		default:
 			// Custom Binding (CRD-defined or inline [[unsafe.bindings]]) -> wrapped binding via Erlang RPC!
 			if in.RPCHTTPAddress == "" {
@@ -329,22 +665,12 @@ func Render(in RenderInput) (*RenderOutput, error) {
 					sanitized := SanitizeIdentifier(b.Type)
 					moduleName = "workerd-operator:binding-" + sanitized
 					fileName := "shim-" + sanitized + ".js"
-					extModulesMap[moduleName] = extensionDef{
-						ModuleName: moduleName,
-						FileName:   fileName,
-						Content:    []byte(cb.Spec.ClientShim),
-					}
-					extensions[fileName] = []byte(cb.Spec.ClientShim)
+					registerExt(moduleName, fileName, []byte(cb.Spec.ClientShim))
 				}
 			}
 
 			if moduleName == DefaultRPCBindingModule {
-				extModulesMap[DefaultRPCBindingModule] = extensionDef{
-					ModuleName: DefaultRPCBindingModule,
-					FileName:   DefaultRPCBindingFile,
-					Content:    []byte(RPCBindingShimJS),
-				}
-				extensions[DefaultRPCBindingFile] = []byte(RPCBindingShimJS)
+				registerExt(DefaultRPCBindingModule, DefaultRPCBindingFile, []byte(RPCBindingShimJS))
 			}
 
 			workerCfg, err := b.ConfigMap()
@@ -355,7 +681,7 @@ func Render(in RenderInput) (*RenderOutput, error) {
 				mergedCfg[k] = v
 			}
 
-			metaBytes, err := json.Marshal(wrappedMeta{
+			rb, err := renderWrappedBinding(b.Name, moduleName, true, wrappedMeta{
 				Worker:      workerName,
 				Namespace:   workerNS,
 				BindingType: b.Type,
@@ -363,31 +689,10 @@ func Render(in RenderInput) (*RenderOutput, error) {
 				Config:      mergedCfg,
 			})
 			if err != nil {
-				return nil, fmt.Errorf("capnpgen: marshal meta for %q: %w", b.Name, err)
+				return nil, err
 			}
-
-			renderedBindings = append(renderedBindings, fmt.Sprintf(
-				"    (\n"+
-					"      name = %s,\n"+
-					"      wrapped = (\n"+
-					"        moduleName = %s,\n"+
-					"        innerBindings = [\n"+
-					"          ( name = \"rpc\", service = \"erlang-rpc\" ),\n"+
-					"          ( name = \"meta\", json = %s ),\n"+
-					"        ],\n"+
-					"      ),\n"+
-					"    ),",
-				quoteCapnp(b.Name),
-				quoteCapnp(moduleName),
-				quoteCapnp(string(metaBytes)),
-			))
+			renderedBindings = append(renderedBindings, rb)
 		}
-	}
-
-	// Sort modules so mainModule is strictly FIRST (required by workerd) and all remaining modules are sorted.
-	orderedModules, err := orderModules(in.Modules, in.Worker.Spec.MainModule)
-	if err != nil {
-		return nil, err
 	}
 
 	// Build Cap'n Proto document deterministically.
@@ -397,6 +702,9 @@ func Render(in RenderInput) (*RenderOutput, error) {
 
 	// Services
 	sb.WriteString("  services = [\n")
+	if useIngress {
+		sb.WriteString("    ( name = \"operator-ingress\", worker = .ingressWorker ),\n")
+	}
 	sb.WriteString("    ( name = \"main\", worker = .userWorker ),\n")
 	sb.WriteString("    ( name = \"operator-health\", worker = .healthWorker ),\n")
 	if tailEnabled {
@@ -416,9 +724,19 @@ func Render(in RenderInput) (*RenderOutput, error) {
 	for _, ext := range extraExternals {
 		writeExternalService(&sb, ext)
 	}
+	for _, ds := range diskServices {
+		sb.WriteString(fmt.Sprintf(
+			"    ( name = %s, disk = ( path = %s, writable = false ) ),\n",
+			quoteCapnp(ds.Name), quoteCapnp(ds.Path),
+		))
+	}
 	sb.WriteString("  ],\n\n")
 
 	// Sockets
+	httpService := "main"
+	if useIngress {
+		httpService = "operator-ingress"
+	}
 	sb.WriteString("  sockets = [\n")
 	sb.WriteString(fmt.Sprintf(
 		"    (\n"+
@@ -427,9 +745,9 @@ func Render(in RenderInput) (*RenderOutput, error) {
 			"      http = (\n"+
 			"        forwardedProtoHeader = \"X-Forwarded-Proto\",\n"+
 			"      ),\n"+
-			"      service = \"main\",\n"+
+			"      service = %s,\n"+
 			"    ),\n",
-		quoteCapnp(httpAddr),
+		quoteCapnp(httpAddr), quoteCapnp(httpService),
 	))
 	sb.WriteString(fmt.Sprintf(
 		"    (\n"+
@@ -478,6 +796,20 @@ func Render(in RenderInput) (*RenderOutput, error) {
 	sb.WriteString(fmt.Sprintf("  shutdownDelayMs = %d,\n", shutdownDelay))
 	sb.WriteString(");\n\n")
 
+	// ingressWorker (bridges HTTP + /__workerd_cron + /__workerd_queue to userWorker)
+	if useIngress {
+		ingressPath := path.Join("extensions", IngressWorkerFile)
+		sb.WriteString("const ingressWorker :Workerd.Worker = (\n")
+		sb.WriteString("  modules = [\n")
+		sb.WriteString(fmt.Sprintf("    ( name = \"ingress.js\", esModule = embed %s ),\n", quoteCapnp(ingressPath)))
+		sb.WriteString("  ],\n")
+		sb.WriteString(fmt.Sprintf("  compatibilityDate = %s,\n", quoteCapnp(DefaultCompatibilityDate)))
+		sb.WriteString("  bindings = [\n")
+		sb.WriteString("    ( name = \"TARGET\", service = \"main\" ),\n")
+		sb.WriteString("  ],\n")
+		sb.WriteString(");\n\n")
+	}
+
 	// userWorker
 	sb.WriteString("const userWorker :Workerd.Worker = (\n")
 	if format == v1alpha1.WorkerFormatSW {
@@ -506,6 +838,24 @@ func Render(in RenderInput) (*RenderOutput, error) {
 			flags[i] = quoteCapnp(f)
 		}
 		sb.WriteString(fmt.Sprintf("  compatibilityFlags = [%s],\n", strings.Join(flags, ", ")))
+	}
+	if len(doNamespaces) > 0 {
+		sb.WriteString("  durableObjectNamespaces = [\n")
+		for _, ns := range doNamespaces {
+			if ns.EnableSQL {
+				sb.WriteString(fmt.Sprintf(
+					"    ( className = %s, uniqueKey = %s, enableSql = true ),\n",
+					quoteCapnp(ns.ClassName), quoteCapnp(ns.UniqueKey),
+				))
+			} else {
+				sb.WriteString(fmt.Sprintf(
+					"    ( className = %s, uniqueKey = %s ),\n",
+					quoteCapnp(ns.ClassName), quoteCapnp(ns.UniqueKey),
+				))
+			}
+		}
+		sb.WriteString("  ],\n")
+		sb.WriteString("  durableObjectStorage = ( inMemory = void ),\n")
 	}
 	if len(renderedBindings) > 0 {
 		sb.WriteString("  bindings = [\n")
@@ -558,6 +908,86 @@ func Render(in RenderInput) (*RenderOutput, error) {
 		Extensions:  extensions,
 		ConfigHash:  hash,
 	}, nil
+}
+
+func renderCryptoKeyBinding(b v1alpha1.BindingSpec) (string, error) {
+	if b.CryptoKey == nil {
+		return "", errors.New("missing cryptoKey specification")
+	}
+	ck := b.CryptoKey
+	format := strings.ToLower(strings.TrimSpace(ck.Format))
+	if format == "" {
+		format = "raw"
+	}
+
+	var keyField string
+	switch format {
+	case "raw":
+		rawBytes, err := decodeDataBinding(ck.KeyData)
+		if err != nil {
+			return "", fmt.Errorf("decode raw keyData: %w", err)
+		}
+		keyField = fmt.Sprintf("raw = 0x%q", hex.EncodeToString(rawBytes))
+	case "hex":
+		keyField = fmt.Sprintf("hex = %s", quoteCapnp(ck.KeyData))
+	case "base64":
+		keyField = fmt.Sprintf("base64 = %s", quoteCapnp(ck.KeyData))
+	case "pkcs8":
+		keyField = fmt.Sprintf("pkcs8 = %s", quoteCapnp(ck.KeyData))
+	case "spki":
+		keyField = fmt.Sprintf("spki = %s", quoteCapnp(ck.KeyData))
+	case "jwk":
+		keyField = fmt.Sprintf("jwk = %s", quoteCapnp(ck.KeyData))
+	default:
+		return "", fmt.Errorf("unsupported crypto_key format %q", ck.Format)
+	}
+
+	algField := `algorithm = ( name = "HMAC" )`
+	if ck.Algorithm != nil && len(ck.Algorithm.Raw) > 0 {
+		rawAlg := strings.TrimSpace(string(ck.Algorithm.Raw))
+		if strings.HasPrefix(rawAlg, "{") {
+			algField = fmt.Sprintf("algorithm = ( json = %s )", quoteCapnp(rawAlg))
+		} else {
+			var algName string
+			if err := json.Unmarshal(ck.Algorithm.Raw, &algName); err == nil && algName != "" {
+				algField = fmt.Sprintf("algorithm = ( name = %s )", quoteCapnp(algName))
+			} else {
+				algField = fmt.Sprintf("algorithm = ( json = %s )", quoteCapnp(rawAlg))
+			}
+		}
+	}
+
+	validUsages := map[string]bool{
+		"encrypt": true, "decrypt": true, "sign": true, "verify": true,
+		"deriveKey": true, "deriveBits": true, "wrapKey": true, "unwrapKey": true,
+	}
+	usages := make([]string, 0, len(ck.Usages))
+	for _, u := range ck.Usages {
+		u = strings.TrimSpace(u)
+		if !validUsages[u] {
+			return "", fmt.Errorf("invalid crypto_key usage %q", u)
+		}
+		usages = append(usages, u)
+	}
+	if len(usages) == 0 {
+		usages = []string{"sign", "verify"}
+	}
+
+	return fmt.Sprintf(
+		"    ( name = %s, cryptoKey = ( %s, %s, extractable = %t, usages = [%s] ) ),",
+		quoteCapnp(b.Name),
+		keyField,
+		algField,
+		ck.Extractable,
+		strings.Join(usages, ", "),
+	), nil
+}
+
+func resolvePartSafeKey(part string, modByName map[string]ModuleFile) string {
+	if m, ok := modByName[part]; ok {
+		return m.safeKey()
+	}
+	return SafeModuleKey(part)
 }
 
 func (m ModuleFile) safeKey() string {

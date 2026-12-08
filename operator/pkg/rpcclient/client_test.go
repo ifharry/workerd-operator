@@ -105,6 +105,49 @@ func (s *fakeRPCServer) handleConn(conn net.Conn) {
 			case "route.delete":
 				resp["ok"] = true
 				resp["result"] = map[string]any{"deleted": true}
+			case "pop.status":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"pop_id": "pop-east", "region": "us-east", "priority": 100,
+					"local_leader": "workerd_rpc@rpc-0", "is_local_leader": true, "local_term": 2,
+					"global_leader_pop": "pop-east", "is_global_leader": true, "global_term": 4,
+					"peers": []map[string]any{{"id": "pop-west", "status": "healthy", "latency_ms": 12}},
+					"version_count": 1,
+				}
+			case "pop.configure":
+				var p ConfigurePOPParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"configured": true, "pop_id": p.POPID}
+			case "leader.status":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"local_leader": "workerd_rpc@rpc-0", "is_local_leader": true, "global_leader_pop": "pop-east", "is_global_leader": true, "global_term": 4}
+			case "leader.step_down":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"stepped_down": true, "term": 5}
+			case "version.publish":
+				var p ReplicatedWorkerVersion
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"published": true, "version_id": p.VersionID}
+			case "version.list_replicated":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"versions": []map[string]any{
+						{"script_name": "hello", "namespace": "default", "version_id": "v-rep-1", "origin_pop": "pop-west"},
+					},
+				}
+			case "cron.upsert":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"upserted": true}
+			case "cron.delete":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"deleted": true}
+			case "r2.configure_bucket":
+				var p ConfigureR2BucketParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"configured": true, "bucket": p.Bucket, "provider": p.Provider}
 			default:
 				resp["ok"] = false
 				resp["error"] = map[string]string{"code": "method_not_found", "message": req.Method}
@@ -213,6 +256,36 @@ func TestTCPClientFullProtocolAndReconnect(t *testing.T) {
 	}
 	if _, err := client.DeleteWorker(ctx, DeleteRouteParams{Worker: "hello", Namespace: "default"}); err != nil {
 		t.Fatalf("DeleteWorker failed: %v", err)
+	}
+
+	// Phase 4 POP / Leader / Version / Cron RPC methods.
+	pop, err := client.POPStatus(ctx)
+	if err != nil || pop.POPID != "pop-east" || !pop.IsGlobalLeader || len(pop.Peers) != 1 {
+		t.Fatalf("POPStatus failed: %v, %+v", err, pop)
+	}
+	if cfgRes, err := client.ConfigurePOP(ctx, ConfigurePOPParams{POPID: "pop-east", FederationEnabled: true}); err != nil || !cfgRes.Configured {
+		t.Fatalf("ConfigurePOP failed: %v, %+v", err, cfgRes)
+	}
+	if ldr, err := client.LeaderStatus(ctx); err != nil || !ldr.IsGlobalLeader || ldr.GlobalTerm != 4 {
+		t.Fatalf("LeaderStatus failed: %v, %+v", err, ldr)
+	}
+	if sd, err := client.LeaderStepDown(ctx); err != nil || !sd.SteppedDown {
+		t.Fatalf("LeaderStepDown failed: %v, %+v", err, sd)
+	}
+	if pub, err := client.PublishVersion(ctx, ReplicatedWorkerVersion{ScriptName: "hello", VersionID: "v-rep-1"}); err != nil || !pub.Published {
+		t.Fatalf("PublishVersion failed: %v, %+v", err, pub)
+	}
+	if vers, err := client.ListReplicatedVersions(ctx); err != nil || len(vers.Versions) != 1 || vers.Versions[0].VersionID != "v-rep-1" {
+		t.Fatalf("ListReplicatedVersions failed: %v, %+v", err, vers)
+	}
+	if cr, err := client.UpsertCrons(ctx, UpsertCronsParams{Worker: "hello", Namespace: "default", Crons: []string{"*/5 * * * *"}}); err != nil || !cr.Upserted {
+		t.Fatalf("UpsertCrons failed: %v, %+v", err, cr)
+	}
+	if dc, err := client.DeleteCrons(ctx, DeleteCronsParams{Worker: "hello", Namespace: "default"}); err != nil || !dc.Deleted {
+		t.Fatalf("DeleteCrons failed: %v, %+v", err, dc)
+	}
+	if r2Cfg, err := client.ConfigureR2Bucket(ctx, ConfigureR2BucketParams{Bucket: "media", Provider: "s3", BackingBucket: "corp-media", Region: "us-east-1"}); err != nil || !r2Cfg.Configured {
+		t.Fatalf("ConfigureR2Bucket failed: %v, %+v", err, r2Cfg)
 	}
 }
 

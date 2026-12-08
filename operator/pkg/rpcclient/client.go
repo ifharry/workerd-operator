@@ -33,6 +33,16 @@ type Client interface {
 	DeleteBinding(ctx context.Context, req UnregisterBindingParams) (*UnregisterBindingResult, error)
 	ListBindings(ctx context.Context, namespace string) (*ListBindingsResult, error)
 	InvokeBinding(ctx context.Context, req InvokeBindingParams) (json.RawMessage, error)
+	// Phase 4: POP federation, leader election, version replication, and cron schedules.
+	POPStatus(ctx context.Context) (*POPStatusResult, error)
+	ConfigurePOP(ctx context.Context, req ConfigurePOPParams) (*ConfigurePOPResult, error)
+	LeaderStatus(ctx context.Context) (*LeaderStatusResult, error)
+	LeaderStepDown(ctx context.Context) (*LeaderStepDownResult, error)
+	PublishVersion(ctx context.Context, req ReplicatedWorkerVersion) (*PublishVersionResult, error)
+	ListReplicatedVersions(ctx context.Context) (*ListReplicatedVersionsResult, error)
+	UpsertCrons(ctx context.Context, req UpsertCronsParams) (*UpsertCronsResult, error)
+	DeleteCrons(ctx context.Context, req DeleteCronsParams) (*DeleteCronsResult, error)
+	ConfigureR2Bucket(ctx context.Context, req ConfigureR2BucketParams) (*ConfigureR2BucketResult, error)
 	Close() error
 }
 
@@ -171,6 +181,175 @@ type DeleteRouteParams struct {
 // DeleteRouteResult is returned by route.delete.
 type DeleteRouteResult struct {
 	Deleted bool `json:"deleted"`
+}
+
+// HLCStamp is a Hybrid Logical Clock stamp used by Multi-POP CRDTs and WorkerVersion replication.
+type HLCStamp struct {
+	WallMs  int64  `json:"wall_ms"`
+	Logical int64  `json:"logical"`
+	POPID   string `json:"pop_id"`
+}
+
+// POPPeerStatus describes a federated peer POP returned by pop.status.
+type POPPeerStatus struct {
+	ID             string `json:"id"`
+	Region         string `json:"region,omitempty"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	Priority       int32  `json:"priority,omitempty"`
+	Status         string `json:"status,omitempty"`
+	LatencyMs      int64  `json:"latency_ms,omitempty"`
+	LastSeenMs     int64  `json:"last_seen_ms,omitempty"`
+	IsGlobalLeader bool   `json:"is_global_leader,omitempty"`
+}
+
+// KVSyncStats reports CRDT KV replication telemetry.
+type KVSyncStats struct {
+	Entries    int `json:"entries"`
+	Tombstones int `json:"tombstones"`
+	SyncCount  int `json:"sync_count"`
+}
+
+// POPStatusResult is returned by pop.status (docs/PROTOCOL.md §10.6).
+type POPStatusResult struct {
+	POPID            string          `json:"pop_id"`
+	Region           string          `json:"region"`
+	Priority         int32           `json:"priority"`
+	PublicURL        string          `json:"public_url"`
+	LocalLeader      string          `json:"local_leader"`
+	IsLocalLeader    bool            `json:"is_local_leader"`
+	LocalTerm        int64           `json:"local_term"`
+	GlobalLeaderPop  string          `json:"global_leader_pop"`
+	IsGlobalLeader   bool            `json:"is_global_leader"`
+	GlobalTerm       int64           `json:"global_term"`
+	LeaseExpiresAtMs int64           `json:"lease_expires_at_ms"`
+	Peers            []POPPeerStatus `json:"peers"`
+	KVStats          KVSyncStats     `json:"kv_stats"`
+	VersionCount     int32           `json:"version_count"`
+}
+
+// ConfigurePOPPeer describes a peer in pop.configure.
+type ConfigurePOPPeer struct {
+	ID       string `json:"id"`
+	Region   string `json:"region,omitempty"`
+	Endpoint string `json:"endpoint"`
+	Priority int32  `json:"priority,omitempty"`
+}
+
+// ConfigurePOPParams is the params payload for pop.configure.
+type ConfigurePOPParams struct {
+	POPID                string             `json:"pop_id,omitempty"`
+	Region               string             `json:"region,omitempty"`
+	Priority             int32              `json:"priority,omitempty"`
+	PublicURL            string             `json:"public_url,omitempty"`
+	FederationEnabled    bool               `json:"federation_enabled"`
+	FederationToken      string             `json:"federation_token,omitempty"`
+	SyncIntervalSeconds  int32              `json:"sync_interval_seconds,omitempty"`
+	LeaseDurationSeconds int32              `json:"lease_duration_seconds,omitempty"`
+	Peers                []ConfigurePOPPeer `json:"peers,omitempty"`
+}
+
+// ConfigurePOPResult is returned by pop.configure.
+type ConfigurePOPResult struct {
+	Configured bool   `json:"configured"`
+	POPID      string `json:"pop_id,omitempty"`
+}
+
+// LeaderStatusResult is returned by leader.status.
+type LeaderStatusResult struct {
+	LocalLeader      string `json:"local_leader"`
+	IsLocalLeader    bool   `json:"is_local_leader"`
+	LocalTerm        int64  `json:"local_term"`
+	GlobalLeaderPop  string `json:"global_leader_pop"`
+	IsGlobalLeader   bool   `json:"is_global_leader"`
+	GlobalTerm       int64  `json:"global_term"`
+	LeaseExpiresAtMs int64  `json:"lease_expires_at_ms"`
+}
+
+// LeaderStepDownResult is returned by leader.step_down.
+type LeaderStepDownResult struct {
+	SteppedDown bool  `json:"stepped_down"`
+	Term        int64 `json:"term,omitempty"`
+}
+
+// ReplicatedModule represents a base64-encoded module inside a replicated WorkerVersion envelope.
+type ReplicatedModule struct {
+	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"`
+	ContentB64 string `json:"content_b64"`
+}
+
+// ReplicatedWorkerVersion mirrors the canonical WorkerVersion envelope in docs/PROTOCOL.md §10.3.
+type ReplicatedWorkerVersion struct {
+	ScriptName         string             `json:"script_name"`
+	Namespace          string             `json:"namespace"`
+	AccountID          string             `json:"account_id,omitempty"`
+	VersionID          string             `json:"version_id"`
+	Format             string             `json:"format,omitempty"`
+	MainModule         string             `json:"main_module,omitempty"`
+	CompatibilityDate  string             `json:"compatibility_date,omitempty"`
+	CompatibilityFlags []string           `json:"compatibility_flags,omitempty"`
+	Modules            []ReplicatedModule `json:"modules,omitempty"`
+	Bindings           []json.RawMessage  `json:"bindings,omitempty"`
+	Replicas           int32              `json:"replicas,omitempty"`
+	Crons              []string           `json:"crons,omitempty"`
+	OriginPOP          string             `json:"origin_pop,omitempty"`
+	HLC                *HLCStamp          `json:"hlc,omitempty"`
+	Deleted            bool               `json:"deleted,omitempty"`
+}
+
+// PublishVersionResult is returned by version.publish.
+type PublishVersionResult struct {
+	Published bool   `json:"published"`
+	VersionID string `json:"version_id,omitempty"`
+}
+
+// ListReplicatedVersionsResult is returned by version.list_replicated.
+type ListReplicatedVersionsResult struct {
+	Versions []ReplicatedWorkerVersion `json:"versions"`
+}
+
+// UpsertCronsParams is the params payload for cron.upsert.
+type UpsertCronsParams struct {
+	Worker     string   `json:"worker"`
+	Namespace  string   `json:"namespace"`
+	ServiceURL string   `json:"service_url"`
+	Crons      []string `json:"crons"`
+}
+
+// UpsertCronsResult is returned by cron.upsert.
+type UpsertCronsResult struct {
+	Upserted bool `json:"upserted"`
+}
+
+// DeleteCronsParams is the params payload for cron.delete.
+type DeleteCronsParams struct {
+	Worker    string `json:"worker"`
+	Namespace string `json:"namespace"`
+}
+
+// DeleteCronsResult is returned by cron.delete.
+type DeleteCronsResult struct {
+	Deleted bool `json:"deleted"`
+}
+
+// ConfigureR2BucketParams is the params payload for r2.configure_bucket (docs/PROTOCOL.md §7.3).
+type ConfigureR2BucketParams struct {
+	Bucket          string `json:"bucket"`
+	Provider        string `json:"provider"` // "s3" | "filesystem" | "memory"
+	Endpoint        string `json:"endpoint,omitempty"`
+	Region          string `json:"region,omitempty"`
+	BackingBucket   string `json:"backing_bucket,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	AccessKeyID     string `json:"access_key_id,omitempty"`
+	SecretAccessKey string `json:"secret_access_key,omitempty"`
+	Path            string `json:"path,omitempty"`
+}
+
+// ConfigureR2BucketResult is returned by r2.configure_bucket.
+type ConfigureR2BucketResult struct {
+	Configured bool   `json:"configured"`
+	Bucket     string `json:"bucket,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 // Options configures TCPClient.
@@ -455,4 +634,102 @@ func (c *TCPClient) InvokeBinding(ctx context.Context, req InvokeBindingParams) 
 		return nil, err
 	}
 	return res, nil
+}
+
+// POPStatus executes pop.status.
+func (c *TCPClient) POPStatus(ctx context.Context) (*POPStatusResult, error) {
+	var res POPStatusResult
+	if err := c.Call(ctx, "pop.status", map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ConfigurePOP executes pop.configure.
+func (c *TCPClient) ConfigurePOP(ctx context.Context, req ConfigurePOPParams) (*ConfigurePOPResult, error) {
+	var res ConfigurePOPResult
+	if err := c.Call(ctx, "pop.configure", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// LeaderStatus executes leader.status (falling back to pop.status if leader.status is unsupported).
+func (c *TCPClient) LeaderStatus(ctx context.Context) (*LeaderStatusResult, error) {
+	var res LeaderStatusResult
+	err := c.Call(ctx, "leader.status", map[string]any{}, &res)
+	if err != nil {
+		var rpcErr *RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found" {
+			pop, popErr := c.POPStatus(ctx)
+			if popErr != nil {
+				return nil, popErr
+			}
+			return &LeaderStatusResult{
+				LocalLeader:      pop.LocalLeader,
+				IsLocalLeader:    pop.IsLocalLeader,
+				LocalTerm:        pop.LocalTerm,
+				GlobalLeaderPop:  pop.GlobalLeaderPop,
+				IsGlobalLeader:   pop.IsGlobalLeader,
+				GlobalTerm:       pop.GlobalTerm,
+				LeaseExpiresAtMs: pop.LeaseExpiresAtMs,
+			}, nil
+		}
+		return nil, err
+	}
+	return &res, nil
+}
+
+// LeaderStepDown executes leader.step_down.
+func (c *TCPClient) LeaderStepDown(ctx context.Context) (*LeaderStepDownResult, error) {
+	var res LeaderStepDownResult
+	if err := c.Call(ctx, "leader.step_down", map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// PublishVersion executes version.publish.
+func (c *TCPClient) PublishVersion(ctx context.Context, req ReplicatedWorkerVersion) (*PublishVersionResult, error) {
+	var res PublishVersionResult
+	if err := c.Call(ctx, "version.publish", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ListReplicatedVersions executes version.list_replicated.
+func (c *TCPClient) ListReplicatedVersions(ctx context.Context) (*ListReplicatedVersionsResult, error) {
+	var res ListReplicatedVersionsResult
+	if err := c.Call(ctx, "version.list_replicated", map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// UpsertCrons executes cron.upsert.
+func (c *TCPClient) UpsertCrons(ctx context.Context, req UpsertCronsParams) (*UpsertCronsResult, error) {
+	var res UpsertCronsResult
+	if err := c.Call(ctx, "cron.upsert", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// DeleteCrons executes cron.delete.
+func (c *TCPClient) DeleteCrons(ctx context.Context, req DeleteCronsParams) (*DeleteCronsResult, error) {
+	var res DeleteCronsResult
+	if err := c.Call(ctx, "cron.delete", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ConfigureR2Bucket executes r2.configure_bucket to bind a logical R2 bucket to S3/filesystem/memory.
+func (c *TCPClient) ConfigureR2Bucket(ctx context.Context, req ConfigureR2BucketParams) (*ConfigureR2BucketResult, error) {
+	var res ConfigureR2BucketResult
+	if err := c.Call(ctx, "r2.configure_bucket", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }

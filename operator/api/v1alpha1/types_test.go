@@ -90,9 +90,72 @@ func TestAddToSchemeAndDeepCopy(t *testing.T) {
 		Spec: WorkerdClusterSpec{
 			DefaultImage:    "docker.io/cloudflare/workerd:1.20261207.1",
 			ShutdownDelayMs: 5000,
+			POP: &POPSpec{
+				ID:        "pop-east",
+				Region:    "us-east",
+				Priority:  100,
+				PublicURL: "https://pop-east.example.com",
+			},
+			Federation: &FederationSpec{
+				Enabled:             true,
+				SyncIntervalSeconds: 5,
+				Peers: []FederationPeerSpec{
+					{ID: "pop-west", Region: "us-west", Endpoint: "https://pop-west:8081", Priority: 90},
+				},
+			},
 		},
+		Status: WorkerdClusterStatus{
+			LeaderStatus:    &LeaderStatusSummary{GlobalLeaderPop: "pop-east", IsGlobalLeader: true, GlobalTerm: 3},
+			FederationPeers: []FederationPeerStatus{{ID: "pop-west", Status: "healthy"}},
+		},
+	}
+	wcCopy := wc.DeepCopy()
+	wcCopy.Spec.Federation.Peers[0].ID = "mutated"
+	wcCopy.Status.LeaderStatus.GlobalTerm = 99
+	if wc.Spec.Federation.Peers[0].ID != "pop-west" || wc.Status.LeaderStatus.GlobalTerm != 3 {
+		t.Fatal("WorkerdCluster DeepCopy aliased Federation/LeaderStatus")
 	}
 	if wc.DeepCopyObject() == nil {
 		t.Fatal("WorkerdCluster DeepCopyObject returned nil")
+	}
+
+	// Verify native bindings helpers & cron/queue merging.
+	w2 := &Worker{
+		Spec: WorkerSpec{
+			Crons:    []string{"*/5 * * * *"},
+			Triggers: &WorkerTriggersSpec{Crons: []string{"*/5 * * * *", "0 * * * *"}},
+			QueueConsumers: []QueueConsumerSpec{
+				{Queue: "jobs", MaxBatchSize: 10},
+			},
+			Queues: &WorkerQueuesSpec{
+				Consumers: []QueueConsumerSpec{{Queue: "events"}},
+			},
+			Bindings: []BindingSpec{
+				{Name: "DO", Type: BindingTypeDurableObjectNamespace, ClassName: "Counter"},
+				{Name: "R2", Type: BindingTypeR2Bucket, BucketName: "media"},
+				{Name: "DB", Type: BindingTypeD1, DatabaseID: "db-1"},
+				{Name: "AE", Type: BindingTypeAnalyticsEngine, Dataset: "reqs"},
+				{Name: "HD", Type: BindingTypeHyperdrive, ID: "hd-1"},
+				{Name: "RL", Type: BindingTypeRateLimit, NamespaceID: "rl-1", Simple: &RateLimitSimpleSpec{Limit: 10, Period: 60}},
+				{Name: "ASSETS", Type: BindingTypeAssets, AssetConfigMap: "assets-cm"},
+				{Name: "KEY", Type: BindingTypeCryptoKey, CryptoKey: &CryptoKeySpec{Format: "hex", KeyData: "0102", Usages: []string{"sign"}}},
+			},
+		},
+	}
+	if len(w2.EffectiveCrons()) != 2 {
+		t.Fatalf("expected 2 deduplicated crons, got %v", w2.EffectiveCrons())
+	}
+	if len(w2.EffectiveQueueConsumers()) != 2 {
+		t.Fatalf("expected 2 queue consumers, got %v", w2.EffectiveQueueConsumers())
+	}
+	for _, b := range w2.Spec.Bindings {
+		if !IsStandardBindingType(b.Type) {
+			t.Fatalf("expected %q to be recognized as a standard binding type", b.Type)
+		}
+	}
+	w2Copy := w2.DeepCopy()
+	w2Copy.Spec.Bindings[5].Simple.Limit = 999
+	if w2.Spec.Bindings[5].Simple.Limit != 10 {
+		t.Fatal("Worker DeepCopy aliased RateLimitSimpleSpec")
 	}
 }
