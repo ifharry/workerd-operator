@@ -1,0 +1,26 @@
+# Multi-stage Dockerfile for workerd-operator (Go Kubernetes Operator)
+FROM golang:1.26-bookworm AS builder
+
+ENV GOTOOLCHAIN=auto \
+    CGO_ENABLED=0 \
+    GOOS=linux
+
+WORKDIR /src/operator
+COPY operator/go.mod operator/go.sum* ./
+RUN go mod download
+COPY operator/ ./
+RUN if [ -d ./cmd/manager ]; then \
+      go build -trimpath -ldflags="-s -w" -o /out/workerd-operator ./cmd/manager; \
+    else \
+      go build -trimpath -ldflags="-s -w" -o /out/workerd-operator ./cmd/operator; \
+    fi
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+WORKDIR /app
+COPY --from=builder /out/workerd-operator /app/workerd-operator
+
+USER 65532:65532
+EXPOSE 8082
+
+ENTRYPOINT ["/app/workerd-operator"]
