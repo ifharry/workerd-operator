@@ -3,13 +3,13 @@ FROM erlang:28-slim AS builder
 
 WORKDIR /src/rpc
 COPY rpc/ ./
-RUN mkdir -p ebin && \
-    if [ -f Makefile ]; then \
-      make build; \
-    else \
-      erlc -o ebin src/*.erl && \
-      cp src/*.app.src ebin/workerd_rpc.app 2>/dev/null || true; \
-    fi
+RUN rm -rf ebin && mkdir -p ebin && \
+    erlc -Wall -Werror +debug_info -o ebin src/workerd_rpc_binding.erl && \
+    for f in src/*.erl; do \
+      [ "$f" = "src/workerd_rpc_binding.erl" ] && continue; \
+      erlc -Wall -Werror +debug_info -pa ebin -o ebin "$f"; \
+    done && \
+    cp src/workerd_rpc.app.src ebin/workerd_rpc.app
 
 FROM erlang:28-slim
 
@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 WORKDIR /app
 COPY --from=builder /src/rpc/ebin ./ebin
 COPY --from=builder /src/rpc/scripts ./scripts
-COPY --from=builder /src/rpc/Makefile ./Makefile
+RUN chmod +x ./scripts/*.sh 2>/dev/null || true
 
 ENV RPC_TCP_PORT=9090 \
     RPC_HTTP_PORT=8081 \
@@ -30,4 +30,4 @@ USER 10001:10001
 
 EXPOSE 9090 8081 4369
 
-ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./scripts/start.sh ]; then exec ./scripts/start.sh; else exec erl -noshell -pa ebin -eval 'application:ensure_all_started(workerd_rpc), receive stop -> ok end.'; fi"]
+ENTRYPOINT ["/app/scripts/start.sh"]
