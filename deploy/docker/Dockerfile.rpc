@@ -9,7 +9,8 @@ RUN rm -rf ebin && mkdir -p ebin && \
       [ "$f" = "src/workerd_rpc_binding.erl" ] && continue; \
       erlc -Wall -Werror +debug_info -pa ebin -o ebin "$f"; \
     done && \
-    cp src/workerd_rpc.app.src ebin/workerd_rpc.app
+    mods=$(for f in src/*.erl; do basename "$f" .erl; done | sort | paste -sd, -) && \
+    sed "s/%%MODULES%%/${mods}/g" src/workerd_rpc.app.src > ebin/workerd_rpc.app
 
 FROM erlang:28-slim
 
