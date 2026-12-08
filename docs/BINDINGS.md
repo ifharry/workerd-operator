@@ -1,0 +1,258 @@
+# Bindings Guide (`workerd-operator`)
+
+`workerd-operator` supports **all standard Cloudflare Workers bindings** plus **extensible Custom Bindings** backed by Kubernetes `CustomBinding` CRDs and Erlang/OTP RPC.
+
+---
+
+## 1. Environment Variables, JSON, Secrets & Binary Data
+
+```toml
+# wrangler.toml
+name = "my-worker"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+[vars]
+APP_ENV = "production"
+CONFIG = { retries = 3, features = ["edge", "rpc"] }
+```
+
+```bash
+# Secrets are stored in a Kubernetes Secret (never in ConfigMaps) and preserved across deploys
+echo "sk_live_123" | npx wrangler secret put STRIPE_KEY
+```
+
+```js
+export default {
+  async fetch(request, env) {
+    return Response.json({
+      env: env.APP_ENV,           // plain_text
+      retries: env.CONFIG.retries, // json
+      hasKey: Boolean(env.STRIPE_KEY), // secret_text
+    });
+  },
+};
+```
+
+---
+
+## 2. Workers KV (`kv_namespace`)
+
+Backed by Erlang/OTP ETS with TTL, cursor pagination, and **eventually-consistent multi-POP HLC + LWW CRDT replication**.
+
+```toml
+[[kv_namespaces]]
+binding = "MY_KV"
+id = "app-cache"
+```
+
+```js
+await env.MY_KV.put("session:42", JSON.stringify({ user: "alice" }), { expirationTtl: 300 });
+const raw = await env.MY_KV.get("session:42");
+const keys = await env.MY_KV.list({ prefix: "session:" });
+await env.MY_KV.delete("session:42");
+```
+
+---
+
+## 3. R2 Object Storage (`r2_bucket`)
+
+Backed by Erlang/OTP object storage (`workerd_rpc_r2`) with full `get`, `head`, `put`, `delete`, `list`, HTTP metadata, and custom metadata support.
+
+```toml
+[[r2_buckets]]
+binding = "UPLOADS"
+bucket_name = "user-uploads"
+```
+
+```js
+await env.UPLOADS.put("avatars/alice.txt", "hello r2", {
+  httpMetadata: { contentType: "text/plain" },
+  customMetadata: { owner: "alice" },
+});
+const obj = await env.UPLOADS.get("avatars/alice.txt");
+const text = await obj.text();
+const listed = await env.UPLOADS.list({ prefix: "avatars/" });
+await env.UPLOADS.delete("avatars/alice.txt");
+```
+
+---
+
+## 4. D1 SQL Database (`d1`)
+
+Backed by Erlang/OTP SQL engine (`workerd_rpc_d1`) supporting parameterized queries, `first()`, `all()`, `run()`, `raw()`, `batch()`, and `exec()`.
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "app-db"
+database_id = "app-db-01"
+```
+
+```js
+await env.DB.exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT)");
+await env.DB.prepare("INSERT INTO users (id, name) VALUES (?, ?)").bind(1, "Alice").run();
+const { results } = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(1).all();
+```
+
+---
+
+## 5. Durable Objects (`durable_object_namespace`)
+
+Supports native `workerd` Durable Objects AND Erlang-coordinated cluster-wide DO storage, locks, and alarms.
+
+```toml
+[[durable_objects.bindings]]
+name = "COUNTER"
+class_name = "Counter"
+```
+
+```js
+export class Counter {
+  constructor(state) { this.state = state; }
+  async fetch(request) {
+    const n = ((await this.state.storage.get("count")) || 0) + 1;
+    await this.state.storage.put("count", n);
+    return Response.json({ count: n });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const id = env.COUNTER.idFromName("global");
+    return env.COUNTER.get(id).fetch(request);
+  },
+};
+```
+
+---
+
+## 6. Queues (`queue` Producers & Consumers)
+
+```toml
+[[queues.producers]]
+binding = "JOBS"
+queue = "email-jobs"
+
+[[queues.consumers]]
+queue = "email-jobs"
+max_batch_size = 10
+```
+
+```js
+export default {
+  async fetch(request, env) {
+    await env.JOBS.send({ to: "alice@example.com", subject: "Welcome!" });
+    return new Response("queued");
+  },
+  async queue(batch, env) {
+    for (const msg of batch.messages) {
+      console.log("Processing job:", msg.body);
+      msg.ack();
+    }
+  },
+};
+```
+
+---
+
+## 7. Service Bindings (`service` with `entrypoint` & `props`)
+
+Calls another deployed Worker directly over its Kubernetes ClusterIP Service (`worker-<service>.<ns>.svc.cluster.local:8080`).
+
+```toml
+[[services]]
+binding = "AUTH_SVC"
+service = "auth-worker"
+entrypoint = "AuthAPI"
+props = { scope = "internal" }
+```
+
+```js
+const resp = await env.AUTH_SVC.fetch("http://internal/verify");
+```
+
+---
+
+## 8. Analytics Engine, Rate Limiting, Hyperdrive, Assets & Cron Triggers
+
+```toml
+# Analytics Engine
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "api_requests"
+
+# Rate Limiting
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 100, period = 60 }
+
+# Cron Triggers (dispatched by the elected Erlang POP leader!)
+[triggers]
+crons = ["*/5 * * * *"]
+```
+
+```js
+export default {
+  async fetch(request, env) {
+    const { success } = await env.RATE_LIMITER.limit({ key: request.headers.get("cf-connecting-ip") || "anon" });
+    if (!success) return new Response("Rate limit exceeded", { status: 429 });
+
+    env.METRICS.writeDataPoint({ blobs: [request.method], doubles: [1], indexes: ["req"] });
+    return new Response("ok");
+  },
+  async scheduled(controller, env, ctx) {
+    console.log("Cron tick:", controller.cron, controller.scheduledTime);
+  },
+};
+```
+
+---
+
+## 9. Custom Bindings (`CustomBinding` CRD + `[[unsafe.bindings]]`)
+
+Create ANY custom binding type backed by Erlang/OTP built-in providers (`echo`, `kv`, `pubsub`, `redis`) or your own HTTP microservice (`http_service`) in any language:
+
+### Step 1: Register the `CustomBinding` in Kubernetes (or Web UI -> Custom Bindings)
+
+```yaml
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: billing-rpc
+  namespace: workerd-system
+spec:
+  bindingType: billing_rpc
+  description: "Internal billing microservice binding"
+  provider:
+    kind: http_service
+    endpoint: "http://billing-svc.default.svc.cluster.local:8080/invoke"
+    timeoutMs: 5000
+    secretRef:
+      name: billing-api-key
+      key: token
+  methods: ["charge", "refund", "getBalance"]
+```
+
+### Step 2: Reference it in `wrangler.toml`
+
+```toml
+[[unsafe.bindings]]
+name = "BILLING"
+type = "billing_rpc"
+currency = "USD"
+```
+
+### Step 3: Call ANY method directly from your Worker
+
+```js
+export default {
+  async fetch(request, env) {
+    const balance = await env.BILLING.getBalance("cust_123");
+    return Response.json({ balance });
+  },
+};
+```
+
+No `wrangler` patches or `workerd` recompilation required — `workerd` injects a capability-isolated internal `wrapped` Proxy binding (`workerd-operator:rpc-binding`) that forwards method invocations securely through Erlang RPC!
