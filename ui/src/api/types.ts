@@ -354,11 +354,36 @@ export interface KvKeyEntry {
   deleted?: boolean;
 }
 
+export interface R2BackingConfig {
+  configured?: boolean;
+  provider: 's3' | 'filesystem' | 'memory' | string;
+  endpoint?: string;
+  region?: string;
+  backing_bucket?: string;
+  prefix?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+  path?: string;
+}
+
 export interface R2BucketInfo {
   name: string;
   creation_date?: string;
   object_count?: number;
   total_bytes?: number;
+  backing?: R2BackingConfig | null;
+}
+
+export interface StorageBackendsResponse {
+  kv: string;
+  r2: string;
+  r2_require_backing_bucket?: boolean;
+  d1: string;
+  do: string;
+  queues: string;
+  kv_redis_url?: string;
+  d1_data_dir?: string;
+  r2_data_dir?: string;
 }
 
 export interface R2ObjectEntry {

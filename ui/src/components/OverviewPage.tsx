@@ -15,6 +15,7 @@ import type {
   CustomBinding,
   HealthResponse,
   RpcStatusResponse,
+  StorageBackendsResponse,
   WorkerSummary,
 } from '../api/types';
 import { getApiToken } from '../api/client';
@@ -24,16 +25,18 @@ import { CopyButton } from './CopyButton';
 interface OverviewPageProps {
   health: HealthResponse | null;
   rpcStatus: RpcStatusResponse | null;
+  storageBackends: StorageBackendsResponse | null;
   workers: WorkerSummary[];
   bindings: CustomBinding[];
   onSelectWorker: (name: string) => void;
   onOpenDeployDrawer: () => void;
-  onNavigate: (page: 'workers' | 'bindings') => void;
+  onNavigate: (page: 'workers' | 'bindings' | 'resources') => void;
 }
 
 export function OverviewPage({
   health,
   rpcStatus,
+  storageBackends,
   workers,
   bindings,
   onSelectWorker,
@@ -267,6 +270,28 @@ type = "custom_echo"`;
                 <span className="metric-val">{rpcInfo?.tail_subscribers ?? 0}</span>
               </div>
             </div>
+
+            {storageBackends && (
+              <div style={{ marginBottom: 14 }}>
+                <div className="flex-between" style={{ marginBottom: 6 }}>
+                  <span className="text-xs text-muted">Active Storage Backends</span>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => onNavigate('resources')}
+                  >
+                    Configure R2 / Explorer <ArrowUpRight size={12} />
+                  </button>
+                </div>
+                <div className="flex-wrap">
+                  <span className="badge badge-green mono">KV: {storageBackends.kv}</span>
+                  <span className="badge badge-blue mono">R2: {storageBackends.r2}</span>
+                  <span className="badge badge-purple mono">D1: {storageBackends.d1}</span>
+                  <span className="badge badge-orange mono">DO: {storageBackends.do}</span>
+                  <span className="badge badge-slate mono">Queues: {storageBackends.queues}</span>
+                </div>
+              </div>
+            )}
 
             {connectedNodes.length > 0 && (
               <div style={{ marginBottom: 14 }}>

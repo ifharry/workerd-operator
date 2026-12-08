@@ -22,10 +22,12 @@ import type {
   PopPeerInfo,
   PopStatusResponse,
   QueueInfo,
+  R2BackingConfig,
   R2BucketInfo,
   R2ObjectEntry,
   ReplicatedWorkerVersion,
   RpcStatusResponse,
+  StorageBackendsResponse,
   TraceItem,
   UserRole,
   WorkerDetail,
@@ -56,6 +58,7 @@ interface MockState {
   // Phase 4 Multi-POP Federation
   popStatus: PopStatusResponse;
   replicatedVersions: ReplicatedWorkerVersion[];
+  storageBackends: StorageBackendsResponse;
 }
 
 const HELLO_WORKER_CODE = `export default {
@@ -544,7 +547,20 @@ function createInitialState(): MockState {
     [
       'media-assets',
       {
-        info: { name: 'media-assets', creation_date: new Date(now - 9 * 86400 * 1000).toISOString(), object_count: 3, total_bytes: 18420 },
+        info: {
+          name: 'media-assets',
+          creation_date: new Date(now - 9 * 86400 * 1000).toISOString(),
+          object_count: 3,
+          total_bytes: 18420,
+          backing: {
+            configured: true,
+            provider: 's3',
+            endpoint: 'https://s3.us-east-1.amazonaws.com',
+            region: 'us-east-1',
+            backing_bucket: 'corp-edge-media',
+            prefix: 'media-assets/',
+          },
+        },
         objects: new Map<string, R2ObjectEntry>([
           [
             'brand/logo.svg',
@@ -576,7 +592,7 @@ function createInitialState(): MockState {
               etag: '11c9a0e4f29018ba',
               content_type: 'text/plain',
               uploaded: new Date(now - 4 * 60 * 1000).toISOString(),
-              body: 'Welcome to workerd-operator R2 object storage backed by Erlang/OTP!',
+              body: 'Welcome to workerd-operator R2 object storage backed by AWS SigV4 S3!',
             },
           ],
         ]),
@@ -585,7 +601,17 @@ function createInitialState(): MockState {
     [
       'worker-backups',
       {
-        info: { name: 'worker-backups', creation_date: new Date(now - 2 * 86400 * 1000).toISOString(), object_count: 1, total_bytes: 2048 },
+        info: {
+          name: 'worker-backups',
+          creation_date: new Date(now - 2 * 86400 * 1000).toISOString(),
+          object_count: 1,
+          total_bytes: 2048,
+          backing: {
+            configured: true,
+            provider: 'filesystem',
+            path: '/data/r2/worker-backups',
+          },
+        },
         objects: new Map<string, R2ObjectEntry>([
           [
             'snapshots/2026-12-08.json',
@@ -599,6 +625,19 @@ function createInitialState(): MockState {
             },
           ],
         ]),
+      },
+    ],
+    [
+      'user-uploads',
+      {
+        info: {
+          name: 'user-uploads',
+          creation_date: new Date(now - 20 * 60 * 1000).toISOString(),
+          object_count: 0,
+          total_bytes: 0,
+          backing: null,
+        },
+        objects: new Map<string, R2ObjectEntry>(),
       },
     ],
   ]);
@@ -757,6 +796,18 @@ function createInitialState(): MockState {
     },
   ];
 
+  const storageBackends: StorageBackendsResponse = {
+    kv: 'redis',
+    r2: 's3',
+    r2_require_backing_bucket: true,
+    d1: 'sqlite',
+    do: 'redis',
+    queues: 'redis',
+    kv_redis_url: 'redis://redis-master.cache.svc.cluster.local:6379',
+    d1_data_dir: '/data/d1',
+    r2_data_dir: '/data/r2',
+  };
+
   return {
     workers,
     secrets,
@@ -776,6 +827,7 @@ function createInitialState(): MockState {
     analytics,
     popStatus,
     replicatedVersions,
+    storageBackends,
   };
 }
 
@@ -882,6 +934,7 @@ export const mockApi = {
       authMe,
       popStatus: { ...s.popStatus, lease_expires_at_ms: Date.now() + 13200 },
       replicatedVersions: [...s.replicatedVersions],
+      storageBackends: { ...s.storageBackends },
     };
   },
 
@@ -1316,7 +1369,27 @@ export const mockApi = {
     const d1Dbs: D1DatabaseInfo[] = Array.from(s.d1Databases.values()).map((d) => d.info);
     const firstD1 = d1Dbs[0]?.uuid || '';
     const d1SampleRows = firstD1 ? [...(s.d1Databases.get(firstD1)?.rows ?? [])] : [];
-    return { kvNamespaces, firstKvId, kvKeys, d1Dbs, firstD1, d1SampleRows };
+    const r2Buckets: R2BucketInfo[] = Array.from(s.r2Buckets.values()).map((b) => {
+      let total = 0;
+      b.objects.forEach((o) => (total += o.size));
+      return { ...b.info, object_count: b.objects.size, total_bytes: total };
+    });
+    const firstBucket = r2Buckets[0]?.name || '';
+    const r2Objects: R2ObjectEntry[] = firstBucket
+      ? Array.from(s.r2Buckets.get(firstBucket)!.objects.values())
+      : [];
+    return {
+      kvNamespaces,
+      firstKvId,
+      kvKeys,
+      d1Dbs,
+      firstD1,
+      d1SampleRows,
+      r2Buckets,
+      firstBucket,
+      r2Objects,
+      storageBackends: { ...s.storageBackends },
+    };
   },
 
   async submitOAuthConsent(requestId: string, action: 'approve' | 'deny'): Promise<{ redirect_url: string }> {
@@ -1380,12 +1453,38 @@ export const mockApi = {
     return b ? Array.from(b.objects.values()) : [];
   },
 
+  async getStorageBackends(): Promise<StorageBackendsResponse> {
+    return { ...getState().storageBackends };
+  },
+
+  async getR2Backing(bucket: string): Promise<R2BackingConfig | null> {
+    return getState().r2Buckets.get(bucket)?.info.backing ?? null;
+  },
+
+  async configureR2Backing(bucket: string, cfg: R2BackingConfig): Promise<R2BackingConfig> {
+    await delay(100);
+    const s = getState();
+    let b = s.r2Buckets.get(bucket);
+    if (!b) {
+      b = { info: { name: bucket, creation_date: new Date().toISOString() }, objects: new Map() };
+      s.r2Buckets.set(bucket, b);
+    }
+    const saved: R2BackingConfig = { ...cfg, configured: true };
+    b.info.backing = saved;
+    return saved;
+  },
+
   async putR2Object(bucket: string, key: string, body: string, contentType = 'text/plain'): Promise<void> {
     const s = getState();
     let b = s.r2Buckets.get(bucket);
     if (!b) {
       b = { info: { name: bucket, creation_date: new Date().toISOString() }, objects: new Map() };
       s.r2Buckets.set(bucket, b);
+    }
+    if (s.storageBackends.r2_require_backing_bucket && !b.info.backing) {
+      throw new Error(
+        `R2 bucket '${bucket}' has no backing bucket configured; attach an S3/MinIO/filesystem backing bucket via WorkerdCluster CRD, Helm, or the Web UI`
+      );
     }
     b.objects.set(key, {
       key,

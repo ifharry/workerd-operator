@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Box,
   Database,
   Eye,
   HardDrive,
+  Link2,
   ListChecks,
   Play,
   Plus,
@@ -12,6 +14,7 @@ import {
   Send,
   Table2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api, isDemoMode } from '../api/client';
 import { mockApi } from '../api/mock';
@@ -23,22 +26,54 @@ import type {
   KvKeyEntry,
   KvNamespaceInfo,
   QueueInfo,
+  R2BackingConfig,
   R2BucketInfo,
   R2ObjectEntry,
+  StorageBackendsResponse,
 } from '../api/types';
 import { formatBytes, formatRelativeTime, formatTimeHms } from '../utils/format';
 import { CopyButton } from './CopyButton';
 
 interface ResourcesPageProps {
+  storageBackends?: StorageBackendsResponse | null;
   onNotify: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
 type ResourceTab = 'kv' | 'r2' | 'd1' | 'do' | 'queues' | 'analytics';
 
-export function ResourcesPage({ onNotify }: ResourcesPageProps) {
+function parseInitialTab(): ResourceTab {
+  if (typeof window === 'undefined') return 'kv';
+  const hash = window.location.hash;
+  if (hash.includes('?')) {
+    const q = new URLSearchParams(hash.split('?')[1]);
+    const t = q.get('tab');
+    if (t === 'kv' || t === 'r2' || t === 'd1' || t === 'do' || t === 'queues' || t === 'analytics') {
+      return t;
+    }
+  }
+  return 'kv';
+}
+
+function formatBackingSummary(backing: R2BackingConfig | null | undefined): string {
+  if (!backing || !backing.provider) return 'Unconfigured — Attach Backing Bucket';
+  if (backing.provider === 's3') {
+    const b = backing.backing_bucket || 'bucket';
+    const p = backing.prefix ? `/${backing.prefix.replace(/^\/+/, '')}` : '';
+    return `S3: s3://${b}${p}`;
+  }
+  if (backing.provider === 'filesystem') {
+    return `PVC: ${backing.path || '/data/r2'}`;
+  }
+  return 'Memory (Dev Only)';
+}
+
+export function ResourcesPage({ storageBackends: propBackends, onNotify }: ResourcesPageProps) {
   const demoSnap = isDemoMode() ? mockApi.getDemoResourcesSnapshot() : null;
-  const [tab, setTab] = useState<ResourceTab>('kv');
+  const [tab, setTab] = useState<ResourceTab>(() => parseInitialTab());
   const [loading, setLoading] = useState(false);
+  const [backends, setBackends] = useState<StorageBackendsResponse | null>(
+    () => propBackends ?? demoSnap?.storageBackends ?? null
+  );
 
   // KV state
   const [kvNamespaces, setKvNamespaces] = useState<KvNamespaceInfo[]>(() => demoSnap?.kvNamespaces ?? []);
@@ -49,13 +84,25 @@ export function ResourcesPage({ onNotify }: ResourcesPageProps) {
   const [newKvTtl, setNewKvTtl] = useState('');
 
   // R2 state
-  const [r2Buckets, setR2Buckets] = useState<R2BucketInfo[]>([]);
-  const [selectedBucket, setSelectedBucket] = useState('');
-  const [r2Objects, setR2Objects] = useState<R2ObjectEntry[]>([]);
+  const [r2Buckets, setR2Buckets] = useState<R2BucketInfo[]>(() => demoSnap?.r2Buckets ?? []);
+  const [selectedBucket, setSelectedBucket] = useState(() => demoSnap?.firstBucket ?? '');
+  const [r2Objects, setR2Objects] = useState<R2ObjectEntry[]>(() => demoSnap?.r2Objects ?? []);
   const [inspectedObj, setInspectedObj] = useState<R2ObjectEntry | null>(null);
   const [newObjKey, setNewObjKey] = useState('');
   const [newObjType, setNewObjType] = useState('application/json');
   const [newObjBody, setNewObjBody] = useState('');
+
+  // R2 Attach Backing Bucket Modal state
+  const [backingModalOpen, setBackingModalOpen] = useState(false);
+  const [backingProvider, setBackingProvider] = useState<'s3' | 'filesystem' | 'memory'>('s3');
+  const [backingEndpoint, setBackingEndpoint] = useState('https://s3.us-east-1.amazonaws.com');
+  const [backingRegion, setBackingRegion] = useState('us-east-1');
+  const [backingBucketName, setBackingBucketName] = useState('my-corp-r2-bucket');
+  const [backingPrefix, setBackingPrefix] = useState('');
+  const [backingAccessKey, setBackingAccessKey] = useState('');
+  const [backingSecretKey, setBackingSecretKey] = useState('');
+  const [backingPath, setBackingPath] = useState('/data/r2/user-uploads');
+  const [savingBacking, setSavingBacking] = useState(false);
 
   // D1 state
   const [d1Dbs, setD1Dbs] = useState<D1DatabaseInfo[]>(() => demoSnap?.d1Dbs ?? []);
@@ -116,8 +163,82 @@ export function ResourcesPage({ onNotify }: ResourcesPageProps) {
   }, [selectedKvNs, selectedBucket, selectedD1, queueTarget, selectedDataset, onNotify]);
 
   useEffect(() => {
+    if (propBackends) setBackends(propBackends);
+  }, [propBackends]);
+
+  useEffect(() => {
+    api.getStorageBackends().then(setBackends).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     void loadTab(tab);
   }, [tab]);
+
+  const activeBucketInfo = r2Buckets.find((b) => b.name === selectedBucket) ?? null;
+
+  const openAttachBackingModal = () => {
+    const existing = activeBucketInfo?.backing;
+    if (existing?.provider === 'filesystem') {
+      setBackingProvider('filesystem');
+      setBackingPath(existing.path || `/data/r2/${selectedBucket || 'bucket'}`);
+    } else if (existing?.provider === 'memory') {
+      setBackingProvider('memory');
+    } else {
+      setBackingProvider('s3');
+      setBackingEndpoint(existing?.endpoint || 'https://s3.us-east-1.amazonaws.com');
+      setBackingRegion(existing?.region || 'us-east-1');
+      setBackingBucketName(existing?.backing_bucket || `corp-${selectedBucket || 'r2'}`);
+      setBackingPrefix(existing?.prefix || `${selectedBucket || 'bucket'}/`);
+      setBackingPath(`/data/r2/${selectedBucket || 'bucket'}`);
+    }
+    setBackingAccessKey('');
+    setBackingSecretKey('');
+    setBackingModalOpen(true);
+  };
+
+  const handleSaveBacking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBucket) return;
+    setSavingBacking(true);
+    try {
+      const cfg: R2BackingConfig =
+        backingProvider === 's3'
+          ? {
+              provider: 's3',
+              endpoint: backingEndpoint.trim(),
+              region: backingRegion.trim() || 'us-east-1',
+              backing_bucket: backingBucketName.trim(),
+              prefix: backingPrefix.trim(),
+              access_key_id: backingAccessKey.trim() || undefined,
+              secret_access_key: backingSecretKey.trim() || undefined,
+            }
+          : backingProvider === 'filesystem'
+            ? {
+                provider: 'filesystem',
+                path: backingPath.trim() || `/data/r2/${selectedBucket}`,
+              }
+            : { provider: 'memory' };
+
+      const saved = await api.configureR2Backing(selectedBucket, cfg);
+      setR2Buckets((prev) =>
+        prev.map((b) => (b.name === selectedBucket ? { ...b, backing: saved } : b))
+      );
+      setBackingModalOpen(false);
+      onNotify(
+        'success',
+        `Backing bucket attached to "${selectedBucket}"`,
+        formatBackingSummary(saved)
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Failed to attach backing bucket',
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      setSavingBacking(false);
+    }
+  };
 
   const handleSelectKvNs = async (nsId: string) => {
     setSelectedKvNs(nsId);
@@ -242,9 +363,20 @@ export function ResourcesPage({ onNotify }: ResourcesPageProps) {
               Inspect and interact with Erlang/OTP-backed KV (HLC CRDT), R2, D1 SQL, Durable Objects, Queues, and Analytics Engine
             </p>
           </div>
-          <button type="button" className="btn btn-sm" onClick={() => void loadTab(tab)}>
-            <RefreshCw size={13} /> Refresh
-          </button>
+          <div className="flex-row" style={{ flexWrap: 'wrap' }}>
+            {backends && (
+              <div className="flex-wrap">
+                <span className="badge badge-green mono">KV: {backends.kv}</span>
+                <span className="badge badge-blue mono">R2: {backends.r2}</span>
+                <span className="badge badge-purple mono">D1: {backends.d1}</span>
+                <span className="badge badge-orange mono">DO: {backends.do}</span>
+                <span className="badge badge-slate mono">Queues: {backends.queues}</span>
+              </div>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => void loadTab(tab)}>
+              <RefreshCw size={13} /> Refresh
+            </button>
+          </div>
         </div>
 
         <div style={{ padding: '0 20px' }}>
@@ -407,26 +539,103 @@ export function ResourcesPage({ onNotify }: ResourcesPageProps) {
 
       {/* TAB 2: R2 STORAGE */}
       {tab === 'r2' && (
-        <div className="grid-sidebar-split">
+        <div
+          className="grid-sidebar-split"
+          style={{ gridTemplateColumns: 'minmax(0, 1.55fr) minmax(340px, 1fr)' }}
+        >
           <div className="card">
-            <div className="card-header">
-              <div className="flex-row">
+            <div className="card-header" style={{ flexWrap: 'wrap' }}>
+              <div className="flex-row" style={{ flexWrap: 'wrap' }}>
                 <span className="card-title">R2 Bucket</span>
                 <select
                   className="select mono"
-                  style={{ width: 220, padding: '5px 10px' }}
+                  style={{ width: 210, padding: '5px 10px' }}
                   value={selectedBucket}
                   onChange={(e) => void handleSelectBucket(e.target.value)}
                 >
                   {r2Buckets.map((b) => (
                     <option key={b.name} value={b.name}>
-                      {b.name} ({b.object_count ?? 0} objs)
+                      {b.name} ({b.backing ? b.backing.provider.toUpperCase() : 'UNCONFIGURED'})
                     </option>
                   ))}
                   {r2Buckets.length === 0 && <option value="">No R2 buckets</option>}
                 </select>
+                {activeBucketInfo && (
+                  <span
+                    className={`badge mono ${
+                      activeBucketInfo.backing ? 'badge-blue' : 'badge-amber'
+                    }`}
+                  >
+                    {!activeBucketInfo.backing && <AlertTriangle size={11} />}
+                    {formatBackingSummary(activeBucketInfo.backing)}
+                  </span>
+                )}
               </div>
+
+              <button
+                type="button"
+                className={`btn btn-sm ${activeBucketInfo && !activeBucketInfo.backing ? 'btn-primary' : ''}`}
+                disabled={!selectedBucket}
+                onClick={openAttachBackingModal}
+              >
+                <Link2 size={13} />
+                {activeBucketInfo?.backing ? 'Configure Backing' : 'Attach Backing Bucket'}
+              </button>
             </div>
+
+            {/* Per-bucket backing overview pills */}
+            {r2Buckets.length > 0 && (
+              <div
+                style={{
+                  padding: '10px 18px',
+                  borderBottom: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  background: 'rgba(11,17,29,0.45)',
+                }}
+              >
+                {r2Buckets.map((b) => {
+                  const active = b.name === selectedBucket;
+                  const configured = Boolean(b.backing?.provider);
+                  return (
+                    <button
+                      key={b.name}
+                      type="button"
+                      className={`method-chip ${active ? 'active' : ''}`}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px' }}
+                      onClick={() => void handleSelectBucket(b.name)}
+                    >
+                      <span className={`dot ${configured ? 'dot-green' : 'dot-amber'}`} />
+                      <strong>{b.name}</strong>
+                      <span className="text-muted">
+                        {configured ? formatBackingSummary(b.backing) : 'Unconfigured'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeBucketInfo && !activeBucketInfo.backing && (
+              <div style={{ padding: '14px 18px 0' }}>
+                <div className="banner-warn">
+                  <div className="flex-row">
+                    <AlertTriangle size={16} />
+                    <span>
+                      R2 bucket <code className="mono">{activeBucketInfo.name}</code> has no backing bucket configured. Attach an S3/MinIO bucket or Kubernetes PVC filesystem path to enable reads &amp; writes.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={openAttachBackingModal}
+                  >
+                    <Link2 size={13} /> Attach Backing Bucket
+                  </button>
+                </div>
+              </div>
+            )}
 
             {r2Objects.length === 0 ? (
               <div className="empty-state">No objects in this bucket yet.</div>
@@ -797,6 +1006,157 @@ export function ResourcesPage({ onNotify }: ResourcesPageProps) {
               </table>
             </div>
           )}
+        </div>
+      )}
+      {/* R2 Attach Backing Bucket Modal */}
+      {backingModalOpen && selectedBucket && (
+        <div className="modal-center" onClick={() => !savingBacking && setBackingModalOpen(false)}>
+          <div
+            className="modal-box"
+            style={{ width: 'min(580px, 96vw)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header">
+              <div>
+                <h3 className="card-title">
+                  <Link2 size={15} color="#f6821f" />
+                  Attach Backing Bucket — <code className="mono">{selectedBucket}</code>
+                </h3>
+                <p className="card-subtitle">
+                  Connect an S3-compatible bucket (AWS S3, MinIO, GCS, R2), Kubernetes PVC path, or dev memory backend
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setBackingModalOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <form
+              className="card-body"
+              onSubmit={handleSaveBacking}
+              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+            >
+              <div className="field">
+                <label className="field-label">Backing Storage Provider</label>
+                <select
+                  className="select mono"
+                  value={backingProvider}
+                  onChange={(e) => setBackingProvider(e.target.value as 's3' | 'filesystem' | 'memory')}
+                >
+                  <option value="s3">s3 — AWS S3 / MinIO / GCS / R2 (SigV4)</option>
+                  <option value="filesystem">filesystem — Kubernetes PVC Directory</option>
+                  <option value="memory">memory — In-Memory ETS (Dev / Test Only)</option>
+                </select>
+              </div>
+
+              {backingProvider === 's3' && (
+                <>
+                  <div className="form-row">
+                    <div className="field">
+                      <label className="field-label">S3 Endpoint URL</label>
+                      <input
+                        className="input mono"
+                        value={backingEndpoint}
+                        onChange={(e) => setBackingEndpoint(e.target.value)}
+                        placeholder="https://s3.us-east-1.amazonaws.com"
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">Region</label>
+                      <input
+                        className="input mono"
+                        value={backingRegion}
+                        onChange={(e) => setBackingRegion(e.target.value)}
+                        placeholder="us-east-1"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <div className="field">
+                      <label className="field-label">Backing Bucket Name</label>
+                      <input
+                        className="input mono"
+                        value={backingBucketName}
+                        onChange={(e) => setBackingBucketName(e.target.value)}
+                        placeholder="my-corp-bucket"
+                        required
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">Key Prefix (optional)</label>
+                      <input
+                        className="input mono"
+                        value={backingPrefix}
+                        onChange={(e) => setBackingPrefix(e.target.value)}
+                        placeholder="r2/media-assets/"
+                      />
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    <div className="field">
+                      <label className="field-label">Access Key ID</label>
+                      <input
+                        className="input mono"
+                        value={backingAccessKey}
+                        onChange={(e) => setBackingAccessKey(e.target.value)}
+                        placeholder="AKIA..."
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">Secret Access Key</label>
+                      <input
+                        type="password"
+                        className="input mono"
+                        value={backingSecretKey}
+                        onChange={(e) => setBackingSecretKey(e.target.value)}
+                        placeholder="••••••••••••"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {backingProvider === 'filesystem' && (
+                <div className="field">
+                  <label className="field-label">PVC Mount Directory Path</label>
+                  <input
+                    className="input mono"
+                    value={backingPath}
+                    onChange={(e) => setBackingPath(e.target.value)}
+                    placeholder="/data/r2/user-uploads"
+                    required
+                  />
+                </div>
+              )}
+
+              {backingProvider === 'memory' && (
+                <div className="text-xs text-secondary">
+                  Objects will be stored in ephemeral Erlang ETS memory. Use S3 or Filesystem PVC for persistent production buckets.
+                </div>
+              )}
+
+              <div className="flex-row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={savingBacking}
+                  onClick={() => setBackingModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={savingBacking}>
+                  <Link2 size={14} />
+                  {savingBacking ? 'Attaching...' : 'Attach Backing Bucket'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </>

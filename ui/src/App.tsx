@@ -36,6 +36,7 @@ import type {
   PopStatusResponse,
   ReplicatedWorkerVersion,
   RpcStatusResponse,
+  StorageBackendsResponse,
   ToastMessage,
   WorkerSummary,
 } from './api/types';
@@ -76,7 +77,7 @@ function parseRoute(): {
     if (name) return { page: 'workers', worker: name };
   }
   if (rawHash === 'workers') return { page: 'workers' };
-  if (rawHash === 'resources') return { page: 'resources' };
+  if (rawHash === 'resources' || rawHash.startsWith('resources?')) return { page: 'resources' };
   if (rawHash === 'bindings') return { page: 'bindings' };
   if (rawHash === 'pops') return { page: 'pops' };
   return { page: 'overview' };
@@ -101,6 +102,9 @@ export function App() {
   const [popStatus, setPopStatus] = useState<PopStatusResponse | null>(() => initialDemoSnap?.popStatus ?? null);
   const [replicatedVersions, setReplicatedVersions] = useState<ReplicatedWorkerVersion[]>(
     () => initialDemoSnap?.replicatedVersions ?? []
+  );
+  const [storageBackends, setStorageBackends] = useState<StorageBackendsResponse | null>(
+    () => initialDemoSnap?.storageBackends ?? null
   );
 
   // Phase 4 Auth state
@@ -147,13 +151,14 @@ export function App() {
       setApiError(null);
       try {
         await refreshAuth();
-        const [h, rpc, wks, bds, pop, vers] = await Promise.all([
+        const [h, rpc, wks, bds, pop, vers, sBackends] = await Promise.all([
           api.getHealth(),
           api.getRpcStatus().catch(() => null),
           api.listWorkers(),
           api.listBindings(),
           api.getPopStatus().catch(() => null),
           api.getPopVersions().catch(() => []),
+          api.getStorageBackends().catch(() => null),
         ]);
         setHealth(h);
         setRpcStatus(rpc);
@@ -161,6 +166,7 @@ export function App() {
         setBindings(bds);
         setPopStatus(pop);
         setReplicatedVersions(vers);
+        setStorageBackends(sBackends);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to reach workerd-api';
         setApiError(msg);
@@ -567,6 +573,7 @@ export function App() {
             <OverviewPage
               health={health}
               rpcStatus={rpcStatus}
+              storageBackends={storageBackends}
               workers={workers}
               bindings={bindings}
               onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
@@ -603,7 +610,9 @@ export function App() {
             />
           )}
 
-          {page === 'resources' && <ResourcesPage onNotify={notify} />}
+          {page === 'resources' && (
+            <ResourcesPage storageBackends={storageBackends} onNotify={notify} />
+          )}
 
           {page === 'bindings' && (
             <BindingsPage

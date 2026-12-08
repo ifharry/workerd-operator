@@ -22,10 +22,12 @@ import type {
   PersonalAccessToken,
   PopStatusResponse,
   QueueInfo,
+  R2BackingConfig,
   R2BucketInfo,
   R2ObjectEntry,
   ReplicatedWorkerVersion,
   RpcStatusResponse,
+  StorageBackendsResponse,
   TraceItem,
   UserRole,
   WorkerDetail,
@@ -468,6 +470,58 @@ export const api = {
       `/api/v1/resources/kv/${encodeURIComponent(nsId)}/values/${encodeURIComponent(key)}`,
       { method: 'DELETE' }
     );
+  },
+
+  async getStorageBackends(): Promise<StorageBackendsResponse> {
+    if (demoMode) return mockApi.getStorageBackends();
+    const raw = await requestJson<Record<string, unknown>>('/api/v1/storage/backends');
+    const pick = (k: string, fallback: string) => {
+      const v = raw[k];
+      if (typeof v === 'string') return v;
+      if (v && typeof v === 'object' && typeof (v as Record<string, unknown>).backend === 'string') {
+        return (v as Record<string, unknown>).backend as string;
+      }
+      return fallback;
+    };
+    const r2Obj = raw.r2 && typeof raw.r2 === 'object' ? (raw.r2 as Record<string, unknown>) : null;
+    return {
+      kv: pick('kv', 'ets'),
+      r2: pick('r2', 's3'),
+      r2_require_backing_bucket:
+        typeof raw.r2_require_backing_bucket === 'boolean'
+          ? raw.r2_require_backing_bucket
+          : typeof r2Obj?.require_backing_bucket === 'boolean'
+            ? (r2Obj.require_backing_bucket as boolean)
+            : undefined,
+      d1: pick('d1', 'sqlite'),
+      do: pick('do', pick('durable_objects', 'ets')),
+      queues: pick('queues', pick('queue', 'ets')),
+    };
+  },
+
+  async getR2Backing(bucket: string): Promise<R2BackingConfig | null> {
+    if (demoMode) return mockApi.getR2Backing(bucket);
+    try {
+      const res = await requestJson<{ backing?: R2BackingConfig | null } | R2BackingConfig>(
+        `/api/v1/resources/r2/${encodeURIComponent(bucket)}/backing`
+      );
+      if ('backing' in res) return res.backing ?? null;
+      return 'provider' in res && res.provider ? res : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async configureR2Backing(bucket: string, cfg: R2BackingConfig): Promise<R2BackingConfig> {
+    if (demoMode) return mockApi.configureR2Backing(bucket, cfg);
+    const res = await requestJson<{ backing?: R2BackingConfig } | R2BackingConfig>(
+      `/api/v1/resources/r2/${encodeURIComponent(bucket)}/backing`,
+      {
+        method: 'POST',
+        body: JSON.stringify(cfg),
+      }
+    );
+    return 'backing' in res && res.backing ? res.backing : (res as R2BackingConfig);
   },
 
   async listR2Buckets(): Promise<R2BucketInfo[]> {

@@ -29,10 +29,10 @@ The `workerd-operator` Web UI is a lightweight React + TypeScript + Vite single-
   - **Live Logs (SSE)**: Real-time stream on `/api/v1/workers/:name/logs/stream` + history `/api/v1/workers/:name/logs` with pause/resume, clear, search, and level badges.
   - **Code**: Multi-module viewer/editor with `.js`/`.mjs` upload and **Save & Redeploy**.
 
-### 4. Native Resources Explorer
-Dedicated 6-tab explorer under **Native Resources** (`/api/v1/resources/*`):
+### 4. Native Resources Explorer & Pluggable Storage Backends
+Dedicated 6-tab explorer under **Native Resources** (`/api/v1/resources/*` & `/api/v1/storage/backends`) displaying live storage backend badges (`KV: ETS | Redis`, `R2: S3 | Filesystem`, `D1: SQLite`, `DO: ETS | Redis`, `Queues: ETS | Redis`) on both Overview and Native Resources:
 - **KV Namespaces**: Browse namespaces & keys with **HLC CRDT sync versions** (`wall_ms · logical`) and **Origin POP** badges, put new keys with optional TTL, and delete keys (propagating CRDT tombstones).
-- **R2 Storage**: Browse buckets & objects (size, content-type, uploaded time), inspect object contents, upload text/JSON objects, and delete objects.
+- **R2 Storage & Backing Buckets**: Browse buckets & objects (size, content-type, uploaded time), inspect each bucket's live backing provider (`S3: s3://bucket/prefix`, `PVC: /data/r2/...`, or `Unconfigured — Attach Backing Bucket` warning), attach/reconfigure an S3/MinIO (AWS SigV4), Kubernetes PVC filesystem, or dev memory backing bucket via `POST /api/v1/resources/r2/:bucket/backing`, and upload/inspect/delete objects.
 - **D1 SQL Console**: Interactive SQL console with query presets (`sqlite_master`, `SELECT`, `INSERT`), tabular query results, row counts, and execution latency (`ms`).
 - **Durable Objects**: Inspect registered DO namespaces, class/script names, storage backend (`SQLite` / `In-Memory` / `RPC`), and active object IDs.
 - **Queues**: View queue depth, producers, consumers, and delivered counts + send test JSON messages.
