@@ -30,6 +30,10 @@ handle_request(_, _AuthOverride) ->
 cluster_status() ->
     Nodes = [atom_to_binary(N, utf8) || N <- workerd_rpc_registry:cluster_nodes()],
     Peers = [atom_to_binary(N, utf8) || N <- lists:sort(nodes())],
+    Leader = case whereis(workerd_rpc_leader) of
+        undefined -> #{};
+        _ -> workerd_rpc_leader:status()
+    end,
     #{
         <<"node">> => workerd_rpc_config:node_bin(),
         <<"nodes">> => Nodes,
@@ -39,7 +43,10 @@ cluster_status() ->
         <<"processes">> => erlang:system_info(process_count),
         <<"registered_bindings">> => workerd_rpc_registry:binding_count(),
         <<"active_routes">> => workerd_rpc_registry:route_count(),
-        <<"tail_subscribers">> => workerd_rpc_tail:subscriber_count()
+        <<"tail_subscribers">> => workerd_rpc_tail:subscriber_count(),
+        <<"pop_id">> => maps:get(<<"pop_id">>, workerd_rpc_federation:pop_info(), workerd_rpc_config:pop_id()),
+        <<"local_leader">> => maps:get(<<"local_leader">>, Leader, workerd_rpc_config:node_bin()),
+        <<"global_leader_pop">> => maps:get(<<"global_leader_pop">>, Leader, workerd_rpc_config:pop_id())
     }.
 
 %%%===================================================================
@@ -236,6 +243,334 @@ dispatch(<<"kv.list">>, Params) ->
         C -> Base#{<<"cursor">> => C}
     end,
     {ok, Result};
+
+%% --- Phase 4: Multi-POP, Leader Election & Worker Versions ---
+
+dispatch(<<"pop.status">>, _Params) ->
+    {ok, workerd_rpc_federation:status()};
+
+dispatch(<<"pop.configure">>, Params) ->
+    {ok, workerd_rpc_federation:configure(Params)};
+
+dispatch(<<"pop.peers">>, _Params) ->
+    {ok, #{<<"peers">> => workerd_rpc_federation:peers()}};
+
+dispatch(<<"pop.peer_add">>, Params) ->
+    {ok, workerd_rpc_federation:add_peer(Params)};
+
+dispatch(<<"pop.peer_remove">>, Params) ->
+    PeerId = maps:get(<<"id">>, Params, <<>>),
+    {ok, workerd_rpc_federation:remove_peer(PeerId)};
+
+dispatch(<<"pop.sync">>, _Params) ->
+    {ok, workerd_rpc_federation:sync_now()};
+
+dispatch(<<"leader.status">>, _Params) ->
+    {ok, workerd_rpc_leader:status()};
+
+dispatch(<<"leader.step_down">>, _Params) ->
+    {ok, workerd_rpc_leader:step_down()};
+
+dispatch(<<"version.publish">>, Params) ->
+    {ok, Ver} = workerd_rpc_federation:version_publish(Params),
+    {ok, #{<<"published">> => true, <<"version">> => Ver}};
+
+dispatch(M, _Params) when M =:= <<"version.list">>; M =:= <<"version.list_replicated">> ->
+    {ok, #{<<"versions">> => workerd_rpc_federation:version_list()}};
+
+dispatch(<<"version.get">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    Script = maps:get(<<"script_name">>, Params, maps:get(<<"worker">>, Params, <<>>)),
+    case workerd_rpc_federation:version_get(Ns, Script) of
+        {ok, Ver} -> {ok, #{<<"found">> => true, <<"version">> => Ver}};
+        {error, not_found} -> {ok, #{<<"found">> => false, <<"version">> => null}}
+    end;
+
+%% --- Phase 4: Durable Objects ---
+
+dispatch(<<"do.storage_get">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    case maps:get(<<"keys">>, Params, undefined) of
+        Keys when is_list(Keys) ->
+            {ok, Map} = workerd_rpc_do:storage_get(Ns, ObjId, Keys),
+            {ok, #{<<"values">> => Map}};
+        _ ->
+            Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Params, <<>>)),
+            case workerd_rpc_do:storage_get(Ns, ObjId, Key) of
+                {ok, Val} -> {ok, #{<<"found">> => true, <<"value">> => Val}};
+                {error, not_found} -> {ok, #{<<"found">> => false, <<"value">> => null}}
+            end
+    end;
+
+dispatch(<<"do.storage_put">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    Entries = case maps:get(<<"entries">>, Params, undefined) of
+        M when is_map(M) -> M;
+        _ -> #{maps:get(<<"key">>, Params, <<>>) => maps:get(<<"value">>, Params, null)}
+    end,
+    ok = workerd_rpc_do:storage_put(Ns, ObjId, Entries),
+    {ok, #{<<"ok">> => true}};
+
+dispatch(<<"do.storage_delete">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    case maps:get(<<"all">>, Params, false) of
+        true ->
+            {ok, N} = workerd_rpc_do:storage_delete_all(Ns, ObjId),
+            {ok, #{<<"deleted">> => N}};
+        _ ->
+            Keys = case maps:get(<<"keys">>, Params, undefined) of
+                L when is_list(L) -> L;
+                _ -> [maps:get(<<"key">>, Params, <<>>)]
+            end,
+            {ok, N} = workerd_rpc_do:storage_delete(Ns, ObjId, Keys),
+            {ok, #{<<"deleted">> => N}}
+    end;
+
+dispatch(<<"do.storage_list">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    {ok, Entries} = workerd_rpc_do:storage_list(Ns, ObjId, Params),
+    {ok, #{<<"entries">> => Entries}};
+
+dispatch(<<"do.storage_transaction">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    Ops = maps:get(<<"ops">>, Params, []),
+    {ok, Results} = workerd_rpc_do:storage_transaction(Ns, ObjId, Ops),
+    {ok, #{<<"ok">> => true, <<"results">> => Results}};
+
+dispatch(<<"do.alarm_set">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    Sched = maps:get(<<"scheduled_ms">>, Params, erlang:system_time(millisecond)),
+    Target = maps:get(<<"target_url">>, Params, <<>>),
+    ok = workerd_rpc_do:alarm_set(Ns, ObjId, Sched, Target),
+    {ok, #{<<"ok">> => true}};
+
+dispatch(<<"do.alarm_get">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    {ok, Alarm} = workerd_rpc_do:alarm_get(Ns, ObjId),
+    {ok, #{<<"scheduled_ms">> => Alarm}};
+
+dispatch(<<"do.alarm_delete">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    ok = workerd_rpc_do:alarm_delete(Ns, ObjId),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"do.lock_acquire">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    Owner = maps:get(<<"owner">>, Params, workerd_rpc_config:node_bin()),
+    Ttl = maps:get(<<"ttl_ms">>, Params, 10000),
+    case workerd_rpc_do:lock_acquire(Ns, ObjId, Owner, Ttl) of
+        {ok, Res} -> {ok, Res};
+        {error, locked, CurOwner, Exp} ->
+            {ok, #{<<"acquired">> => false, <<"owner">> => CurOwner, <<"expires_at_ms">> => Exp}}
+    end;
+
+dispatch(<<"do.lock_release">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    ObjId = maps:get(<<"object_id">>, Params, <<>>),
+    Token = maps:get(<<"token">>, Params, <<>>),
+    {ok, Released} = workerd_rpc_do:lock_release(Ns, ObjId, Token),
+    {ok, #{<<"released">> => Released}};
+
+%% --- Phase 4: R2 Object Storage ---
+
+dispatch(<<"r2.bucket_create">>, Params) ->
+    {ok, Meta} = workerd_rpc_r2:bucket_create(maps:get(<<"bucket">>, Params, <<"default">>)),
+    {ok, #{<<"bucket">> => Meta}};
+
+dispatch(<<"r2.bucket_delete">>, Params) ->
+    ok = workerd_rpc_r2:bucket_delete(maps:get(<<"bucket">>, Params, <<"default">>)),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"r2.bucket_list">>, _Params) ->
+    {ok, #{<<"buckets">> => workerd_rpc_r2:bucket_list()}};
+
+dispatch(<<"r2.put">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
+    Key = maps:get(<<"key">>, Params, <<>>),
+    Body = case maps:get(<<"body_b64">>, Params, undefined) of
+        undefined -> workerd_rpc_config:to_binary(maps:get(<<"body">>, Params, <<>>));
+        B64 -> base64:decode(workerd_rpc_config:to_binary(B64))
+    end,
+    {ok, Meta} = workerd_rpc_r2:put_object(Bucket, Key, Body, Params),
+    {ok, Meta};
+
+dispatch(<<"r2.get">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
+    Key = maps:get(<<"key">>, Params, <<>>),
+    case workerd_rpc_r2:get_object(Bucket, Key) of
+        {ok, #{body := Body} = Obj} ->
+            {ok, #{
+                <<"found">> => true,
+                <<"key">> => maps:get(key, Obj),
+                <<"size">> => maps:get(size, Obj),
+                <<"etag">> => maps:get(etag, Obj),
+                <<"http_metadata">> => maps:get(http_metadata, Obj),
+                <<"custom_metadata">> => maps:get(custom_metadata, Obj),
+                <<"body_b64">> => base64:encode(Body)
+            }};
+        {error, not_found} ->
+            {ok, #{<<"found">> => false}}
+    end;
+
+dispatch(<<"r2.head">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
+    Key = maps:get(<<"key">>, Params, <<>>),
+    case workerd_rpc_r2:head_object(Bucket, Key) of
+        {ok, Obj} ->
+            {ok, #{
+                <<"found">> => true,
+                <<"key">> => maps:get(key, Obj),
+                <<"size">> => maps:get(size, Obj),
+                <<"etag">> => maps:get(etag, Obj),
+                <<"http_metadata">> => maps:get(http_metadata, Obj),
+                <<"custom_metadata">> => maps:get(custom_metadata, Obj)
+            }};
+        {error, not_found} ->
+            {ok, #{<<"found">> => false}}
+    end;
+
+dispatch(<<"r2.delete">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
+    Keys = case maps:get(<<"keys">>, Params, undefined) of
+        L when is_list(L) -> L;
+        _ -> [maps:get(<<"key">>, Params, <<>>)]
+    end,
+    ok = workerd_rpc_r2:delete_objects(Bucket, Keys),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"r2.list">>, Params) ->
+    Bucket = maps:get(<<"bucket">>, Params, <<"default">>),
+    {ok, workerd_rpc_r2:list_objects(Bucket, Params)};
+
+%% --- Phase 4: D1 SQL Database ---
+
+dispatch(<<"d1.create">>, Params) ->
+    {ok, Meta} = workerd_rpc_d1:db_create(maps:get(<<"database">>, Params, maps:get(<<"name">>, Params, <<"default">>))),
+    {ok, #{<<"database">> => Meta}};
+
+dispatch(<<"d1.delete">>, Params) ->
+    ok = workerd_rpc_d1:db_delete(maps:get(<<"database">>, Params, maps:get(<<"name">>, Params, <<"default">>))),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"d1.list">>, _Params) ->
+    {ok, #{<<"databases">> => workerd_rpc_d1:db_list()}};
+
+dispatch(<<"d1.query">>, Params) ->
+    Db = maps:get(<<"database">>, Params, <<"default">>),
+    Sql = maps:get(<<"sql">>, Params, <<>>),
+    BindParams = case maps:get(<<"params">>, Params, []) of
+        L when is_list(L) -> L;
+        _ -> []
+    end,
+    workerd_rpc_d1:query(Db, Sql, BindParams);
+
+dispatch(<<"d1.batch">>, Params) ->
+    Db = maps:get(<<"database">>, Params, <<"default">>),
+    Stmts = maps:get(<<"statements">>, Params, []),
+    workerd_rpc_d1:batch(Db, Stmts);
+
+dispatch(<<"d1.exec">>, Params) ->
+    Db = maps:get(<<"database">>, Params, <<"default">>),
+    Sql = maps:get(<<"sql">>, Params, <<>>),
+    workerd_rpc_d1:exec(Db, Sql);
+
+%% --- Phase 4: Queue, Analytics, RateLimit, Hyperdrive, Cron ---
+
+dispatch(<<"queue.send">>, Params) ->
+    Q = maps:get(<<"queue">>, Params, <<"default">>),
+    Msg = maps:get(<<"message">>, Params, maps:get(<<"body">>, Params, #{})),
+    {ok, N} = workerd_rpc_queue:enqueue(Q, Msg),
+    {ok, #{<<"ok">> => true, <<"accepted">> => N}};
+
+dispatch(<<"queue.send_batch">>, Params) ->
+    Q = maps:get(<<"queue">>, Params, <<"default">>),
+    Msgs = maps:get(<<"messages">>, Params, []),
+    {ok, N} = workerd_rpc_queue:enqueue_batch(Q, Msgs),
+    {ok, #{<<"ok">> => true, <<"accepted">> => N}};
+
+dispatch(<<"queue.register_consumer">>, Params) ->
+    Q = maps:get(<<"queue">>, Params, <<"default">>),
+    {ok, Consumer} = workerd_rpc_queue:register_consumer(Q, Params),
+    {ok, #{<<"registered">> => true, <<"consumer">> => Consumer}};
+
+dispatch(<<"queue.stats">>, Params) ->
+    Q = maps:get(<<"queue">>, Params, <<"default">>),
+    {ok, workerd_rpc_queue:stats(Q)};
+
+dispatch(<<"queue.list">>, Params) ->
+    Q = maps:get(<<"queue">>, Params, <<"default">>),
+    Limit = maps:get(<<"limit">>, Params, 100),
+    {ok, #{<<"messages">> => workerd_rpc_registry:queue_list(Q, Limit)}};
+
+dispatch(<<"analytics.write">>, Params) ->
+    Ds = maps:get(<<"dataset">>, Params, <<"default">>),
+    workerd_rpc_analytics:write_data_point(Ds, Params);
+
+dispatch(<<"analytics.query">>, Params) ->
+    Ds = maps:get(<<"dataset">>, Params, <<"default">>),
+    workerd_rpc_analytics:query(Ds, Params);
+
+dispatch(<<"analytics.datasets">>, _Params) ->
+    {ok, #{<<"datasets">> => workerd_rpc_analytics:datasets()}};
+
+dispatch(<<"ratelimit.check">>, Params) ->
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    Key = maps:get(<<"key">>, Params, <<"default">>),
+    Limit = maps:get(<<"limit">>, Params, 60),
+    Period = maps:get(<<"period">>, Params, 60),
+    workerd_rpc_ratelimit:check(Ns, Key, Limit, Period);
+
+dispatch(<<"hyperdrive.upsert">>, Params) ->
+    Id = maps:get(<<"id">>, Params, <<"default">>),
+    {ok, Cfg} = workerd_rpc_hyperdrive:upsert(Id, Params),
+    {ok, #{<<"hyperdrive">> => Cfg}};
+
+dispatch(<<"hyperdrive.get">>, Params) ->
+    Id = maps:get(<<"id">>, Params, <<"default">>),
+    case workerd_rpc_hyperdrive:get(Id) of
+        {ok, Cfg} -> {ok, #{<<"found">> => true, <<"hyperdrive">> => Cfg}};
+        {error, not_found} -> {ok, #{<<"found">> => false, <<"hyperdrive">> => null}}
+    end;
+
+dispatch(<<"hyperdrive.delete">>, Params) ->
+    ok = workerd_rpc_hyperdrive:delete(maps:get(<<"id">>, Params, <<"default">>)),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"hyperdrive.list">>, _Params) ->
+    {ok, #{<<"hyperdrives">> => workerd_rpc_hyperdrive:list()}};
+
+dispatch(<<"cron.upsert">>, Params) ->
+    Worker = maps:get(<<"worker">>, Params, <<>>),
+    Ns = maps:get(<<"namespace">>, Params, <<"default">>),
+    Crons = maps:get(<<"crons">>, Params, []),
+    Target = maps:get(<<"target_url">>, Params, <<>>),
+    case Worker of
+        <<>> -> {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            {ok, Spec} = workerd_rpc_cron:upsert(Worker, Ns, Crons, Target),
+            {ok, #{<<"upserted">> => true, <<"schedule">> => Spec}}
+    end;
+
+dispatch(<<"cron.delete">>, Params) ->
+    ok = workerd_rpc_cron:delete(maps:get(<<"worker">>, Params, <<>>)),
+    {ok, #{<<"deleted">> => true}};
+
+dispatch(<<"cron.list">>, _Params) ->
+    {ok, #{<<"schedules">> => workerd_rpc_cron:list()}};
+
+dispatch(<<"cron.trigger">>, Params) ->
+    Worker = maps:get(<<"worker">>, Params, <<>>),
+    Cron = maps:get(<<"cron">>, Params, <<"* * * * *">>),
+    workerd_rpc_cron:trigger(Worker, Cron);
 
 dispatch(<<>>, _Params) ->
     {error, <<"invalid_request">>, <<"method is required">>};

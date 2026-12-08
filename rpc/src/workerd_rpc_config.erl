@@ -11,6 +11,18 @@
     peers/0,
     headless_service/0,
     node_prefix/0,
+    %% Phase 4 POP & Federation config
+    pop_id/0,
+    pop_region/0,
+    pop_priority/0,
+    pop_public_url/0,
+    federation_enabled/0,
+    federation_token/0,
+    check_federation_auth/1,
+    federation_peers/0,
+    federation_sync_interval_ms/0,
+    federation_lease_ttl_ms/0,
+    %% Runtime & JSON helpers
     otp_release/0,
     node_bin/0,
     record_start_time/0,
@@ -39,24 +51,7 @@ auth_token() ->
     end.
 
 check_auth(Provided) ->
-    case auth_token() of
-        <<>> ->
-            ok;
-        Expected ->
-            case Provided of
-                undefined ->
-                    {error, unauthorized};
-                Token when is_binary(Token) ->
-                    case constant_time_eq(Token, Expected) of
-                        true -> ok;
-                        false -> {error, unauthorized}
-                    end;
-                Token when is_list(Token) ->
-                    check_auth(list_to_binary(Token));
-                _ ->
-                    {error, unauthorized}
-            end
-    end.
+    check_secret(auth_token(), Provided).
 
 tail_ring_size() ->
     get_int_env("RPC_TAIL_RING_SIZE", tail_ring_size, 200).
@@ -95,6 +90,100 @@ node_prefix() ->
         Prefix ->
             string:trim(Prefix)
     end.
+
+%%%===================================================================
+%%% Phase 4 POP & Federation Configuration
+%%%===================================================================
+
+pop_id() ->
+    case first_non_empty_env(["POP_ID"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, pop_id, <<"pop-local">>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+pop_region() ->
+    case first_non_empty_env(["POP_REGION"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, pop_region, <<"local">>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+pop_priority() ->
+    get_int_env("POP_PRIORITY", pop_priority, 100).
+
+pop_public_url() ->
+    case first_non_empty_env(["POP_PUBLIC_URL", "PUBLIC_BASE_URL"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, pop_public_url, <<>>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+federation_enabled() ->
+    case first_non_empty_env(["FEDERATION_ENABLED"]) of
+        "true" -> true;
+        "1" -> true;
+        "false" -> false;
+        "0" -> false;
+        _ ->
+            case application:get_env(workerd_rpc, federation_enabled, undefined) of
+                true -> true;
+                false -> false;
+                _ -> federation_peers() =/= []
+            end
+    end.
+
+federation_token() ->
+    case first_non_empty_env(["FEDERATION_TOKEN", "FEDERATION_SECRET"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, federation_token, <<>>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+check_federation_auth(Provided) ->
+    check_secret(federation_token(), Provided).
+
+federation_peers() ->
+    case first_non_empty_env(["FEDERATION_PEERS"]) of
+        undefined ->
+            [normalize_peer(P) || P <- application:get_env(workerd_rpc, federation_peers, [])];
+        Raw ->
+            parse_federation_peers(list_to_binary(Raw))
+    end.
+
+federation_sync_interval_ms() ->
+    case first_non_empty_env(["FEDERATION_SYNC_INTERVAL_MS"]) of
+        undefined ->
+            case first_non_empty_env(["FEDERATION_SYNC_INTERVAL_SEC"]) of
+                undefined ->
+                    application:get_env(workerd_rpc, federation_sync_interval_ms, 5000);
+                Sec ->
+                    max(200, to_integer(Sec, 5) * 1000)
+            end;
+        Ms ->
+            max(100, to_integer(Ms, 5000))
+    end.
+
+federation_lease_ttl_ms() ->
+    case first_non_empty_env(["FEDERATION_LEASE_TTL_MS"]) of
+        undefined ->
+            case first_non_empty_env(["FEDERATION_LEASE_TTL_SEC"]) of
+                undefined ->
+                    application:get_env(workerd_rpc, federation_lease_ttl_ms, 15000);
+                Sec ->
+                    max(500, to_integer(Sec, 15) * 1000)
+            end;
+        Ms ->
+            max(300, to_integer(Ms, 15000))
+    end.
+
+%%%===================================================================
+%%% Runtime & JSON Helpers
+%%%===================================================================
 
 otp_release() ->
     list_to_binary(erlang:system_info(otp_release)).
@@ -147,7 +236,26 @@ to_integer(_, Default) ->
 ensure_map(M) when is_map(M) -> M;
 ensure_map(_) -> #{}.
 
-%% Internal helpers
+%%%===================================================================
+%%% Internal Helpers
+%%%===================================================================
+
+check_secret(<<>>, _Provided) ->
+    ok;
+check_secret(Expected, Provided) ->
+    case Provided of
+        undefined ->
+            {error, unauthorized};
+        Token when is_binary(Token) ->
+            case constant_time_eq(Token, Expected) of
+                true -> ok;
+                false -> {error, unauthorized}
+            end;
+        Token when is_list(Token) ->
+            check_secret(Expected, list_to_binary(Token));
+        _ ->
+            {error, unauthorized}
+    end.
 
 first_non_empty_env([]) ->
     undefined;
@@ -167,6 +275,49 @@ get_int_env(OsKey, AppKey, Default) ->
         Val ->
             to_integer(Val, Default)
     end.
+
+parse_federation_peers(RawBin) ->
+    Trimmed = string:trim(RawBin),
+    case Trimmed of
+        <<>> ->
+            [];
+        <<"[", _/binary>> ->
+            case json_decode(Trimmed) of
+                {ok, List} when is_list(List) ->
+                    [normalize_peer(P) || P <- List];
+                _ ->
+                    []
+            end;
+        _ ->
+            Parts = [string:trim(P) || P <- binary:split(Trimmed, <<",">>, [global])],
+            [parse_peer_spec(P) || P <- Parts, P =/= <<>>]
+    end.
+
+parse_peer_spec(Spec) ->
+    case binary:split(Spec, <<"=">>) of
+        [IdPart, Endpoint] ->
+            {Id, Region} = case binary:split(IdPart, <<"@">>) of
+                [I, R] -> {I, R};
+                [I] -> {I, <<"unknown">>}
+            end,
+            normalize_peer(#{<<"id">> => Id, <<"region">> => Region, <<"endpoint">> => Endpoint});
+        [Endpoint] ->
+            normalize_peer(#{<<"id">> => Endpoint, <<"endpoint">> => Endpoint})
+    end.
+
+normalize_peer(P) when is_map(P) ->
+    Endpoint = to_binary(maps:get(<<"endpoint">>, P, maps:get(endpoint, P, <<>>))),
+    Id = to_binary(maps:get(<<"id">>, P, maps:get(id, P, Endpoint))),
+    Region = to_binary(maps:get(<<"region">>, P, maps:get(region, P, <<"unknown">>))),
+    Priority = to_integer(maps:get(<<"priority">>, P, maps:get(priority, P, 100)), 100),
+    #{
+        <<"id">> => Id,
+        <<"region">> => Region,
+        <<"endpoint">> => string:trim(Endpoint, trailing, "/"),
+        <<"priority">> => Priority
+    };
+normalize_peer(Other) ->
+    parse_peer_spec(to_binary(Other)).
 
 constant_time_eq(A, B) when byte_size(A) =/= byte_size(B) ->
     false;
