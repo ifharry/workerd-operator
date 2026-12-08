@@ -14,9 +14,10 @@ RUN rm -rf ebin && mkdir -p ebin && \
 
 FROM erlang:28-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates sqlite3 && \
     rm -rf /var/lib/apt/lists/* && \
-    useradd -u 10001 -m workerd
+    useradd -u 10001 -m workerd && \
+    mkdir -p /data/d1 /data/r2 /data/do && chown -R 10001:10001 /data
 
 WORKDIR /app
 COPY --from=builder /src/rpc/ebin ./ebin
