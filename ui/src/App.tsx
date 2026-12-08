@@ -3,61 +3,94 @@ import {
   Activity,
   Boxes,
   CheckCircle2,
+  Crown,
+  Database,
   FlaskConical,
+  Globe,
   Info,
-  KeyRound,
   Layers,
   LayoutDashboard,
+  LogIn,
   Plus,
   RefreshCw,
+  User,
   X,
   XCircle,
   Zap,
 } from 'lucide-react';
 import {
   api,
-  getApiToken,
   initDemoModeFromUrl,
   isDemoMode,
-  setApiToken,
   setDemoMode,
 } from './api/client';
 import { mockApi } from './api/mock';
 import type {
+  AuthMeResponse,
+  AuthProvidersResponse,
+  AuthUser,
   CreateBindingRequest,
   CreateWorkerRequest,
   CustomBinding,
   HealthResponse,
+  PopStatusResponse,
+  ReplicatedWorkerVersion,
   RpcStatusResponse,
   ToastMessage,
   WorkerSummary,
 } from './api/types';
+import { AuthSettingsModal } from './components/AuthSettingsModal';
 import { BindingsPage } from './components/BindingsPage';
 import { DeployWorkerDrawer } from './components/DeployWorkerDrawer';
+import { LoginPage } from './components/LoginPage';
+import { OAuthConsentPage } from './components/OAuthConsentPage';
 import { OverviewPage } from './components/OverviewPage';
+import { PopsPage } from './components/PopsPage';
+import { ResourcesPage } from './components/ResourcesPage';
 import { WorkerDetailPage } from './components/WorkerDetailPage';
 import { WorkersPage } from './components/WorkersPage';
 
-type NavPage = 'overview' | 'workers' | 'bindings';
+type NavPage = 'overview' | 'workers' | 'resources' | 'bindings' | 'pops';
 
-function parseHashRoute(): { page: NavPage; worker?: string } {
+function parseRoute(): {
+  page: NavPage;
+  worker?: string;
+  oauthRequestId?: string;
+  loginView?: boolean;
+} {
   if (typeof window === 'undefined') return { page: 'overview' };
-  const raw = window.location.hash.replace(/^#\/?/, '');
-  if (raw.startsWith('workers/')) {
-    const name = decodeURIComponent(raw.slice('workers/'.length));
+  const pathname = window.location.pathname;
+  const search = new URLSearchParams(window.location.search);
+  const rawHash = window.location.hash.replace(/^#\/?/, '');
+
+  if (pathname === '/oauth/consent' || rawHash.startsWith('oauth/consent')) {
+    const hashQuery = rawHash.includes('?') ? new URLSearchParams(rawHash.split('?')[1]) : null;
+    const reqId = search.get('request_id') || hashQuery?.get('request_id') || 'demo-req-wrangler';
+    return { page: 'overview', oauthRequestId: reqId };
+  }
+  if (pathname === '/login' || rawHash === 'login') {
+    return { page: 'overview', loginView: true };
+  }
+  if (rawHash.startsWith('workers/')) {
+    const name = decodeURIComponent(rawHash.slice('workers/'.length));
     if (name) return { page: 'workers', worker: name };
   }
-  if (raw === 'workers') return { page: 'workers' };
-  if (raw === 'bindings') return { page: 'bindings' };
+  if (rawHash === 'workers') return { page: 'workers' };
+  if (rawHash === 'resources') return { page: 'resources' };
+  if (rawHash === 'bindings') return { page: 'bindings' };
+  if (rawHash === 'pops') return { page: 'pops' };
   return { page: 'overview' };
 }
 
 export function App() {
   const [demo, setDemo] = useState<boolean>(() => initDemoModeFromUrl());
   const initialDemoSnap = demo ? mockApi.getInitialSnapshot() : null;
-  const initialRoute = parseHashRoute();
+  const initialRoute = parseRoute();
+
   const [page, setPage] = useState<NavPage>(initialRoute.page);
   const [selectedWorker, setSelectedWorker] = useState<string | null>(initialRoute.worker ?? null);
+  const [oauthRequestId, setOauthRequestId] = useState<string | null>(initialRoute.oauthRequestId ?? null);
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(Boolean(initialRoute.loginView));
   const [workerTab, setWorkerTab] = useState<'invoke' | 'bindings' | 'logs' | 'code'>('invoke');
   const [preselectedBindingType, setPreselectedBindingType] = useState<string | null>(null);
 
@@ -65,12 +98,23 @@ export function App() {
   const [rpcStatus, setRpcStatus] = useState<RpcStatusResponse | null>(() => initialDemoSnap?.rpcStatus ?? null);
   const [workers, setWorkers] = useState<WorkerSummary[]>(() => initialDemoSnap?.workers ?? []);
   const [bindings, setBindings] = useState<CustomBinding[]>(() => initialDemoSnap?.bindings ?? []);
+  const [popStatus, setPopStatus] = useState<PopStatusResponse | null>(() => initialDemoSnap?.popStatus ?? null);
+  const [replicatedVersions, setReplicatedVersions] = useState<ReplicatedWorkerVersion[]>(
+    () => initialDemoSnap?.replicatedVersions ?? []
+  );
+
+  // Phase 4 Auth state
+  const [authProviders, setAuthProviders] = useState<AuthProvidersResponse | null>(
+    () => initialDemoSnap?.authProviders ?? null
+  );
+  const [authMe, setAuthMe] = useState<AuthMeResponse | null>(
+    () => initialDemoSnap?.authMe ?? null
+  );
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
   const [loading, setLoading] = useState(() => !initialDemoSnap);
   const [apiError, setApiError] = useState<string | null>(null);
-
   const [deployOpen, setDeployOpen] = useState(false);
-  const [tokenModalOpen, setTokenModalOpen] = useState(false);
-  const [tokenDraft, setTokenDraft] = useState(() => getApiToken());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback(
@@ -84,46 +128,74 @@ export function App() {
     []
   );
 
-  const refreshAll = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    setApiError(null);
+  const refreshAuth = useCallback(async () => {
     try {
-      const [h, rpc, wks, bds] = await Promise.all([
-        api.getHealth(),
-        api.getRpcStatus().catch(() => null),
-        api.listWorkers(),
-        api.listBindings(),
+      const [providers, me] = await Promise.all([
+        api.getAuthProviders().catch(() => null),
+        api.getAuthMe().catch(() => null),
       ]);
-      setHealth(h);
-      setRpcStatus(rpc);
-      setWorkers(wks);
-      setBindings(bds);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to reach workerd-api';
-      setApiError(msg);
-    } finally {
-      setLoading(false);
+      if (providers) setAuthProviders(providers);
+      if (me) setAuthMe(me);
+    } catch {
+      // ignore if backend does not support auth endpoints yet
     }
   }, []);
+
+  const refreshAll = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      setApiError(null);
+      try {
+        await refreshAuth();
+        const [h, rpc, wks, bds, pop, vers] = await Promise.all([
+          api.getHealth(),
+          api.getRpcStatus().catch(() => null),
+          api.listWorkers(),
+          api.listBindings(),
+          api.getPopStatus().catch(() => null),
+          api.getPopVersions().catch(() => []),
+        ]);
+        setHealth(h);
+        setRpcStatus(rpc);
+        setWorkers(wks);
+        setBindings(bds);
+        setPopStatus(pop);
+        setReplicatedVersions(vers);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach workerd-api';
+        setApiError(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [refreshAuth]
+  );
 
   useEffect(() => {
     void refreshAll();
   }, [refreshAll, demo]);
 
-  // Keep hash synchronized with navigation
+  // Keep hash synchronized with navigation (unless on /oauth/consent or /login)
   useEffect(() => {
+    if (oauthRequestId || loginModalOpen) return;
     const target =
       page === 'workers' && selectedWorker
         ? `#workers/${encodeURIComponent(selectedWorker)}`
         : `#${page}`;
     if (window.location.hash !== target) {
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${target}`);
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}${target}`
+      );
     }
-  }, [page, selectedWorker]);
+  }, [page, selectedWorker, oauthRequestId, loginModalOpen]);
 
   useEffect(() => {
     const onHashChange = () => {
-      const next = parseHashRoute();
+      const next = parseRoute();
+      setOauthRequestId(next.oauthRequestId ?? null);
+      setLoginModalOpen(Boolean(next.loginView));
       setPage(next.page);
       setSelectedWorker(next.worker ?? null);
     };
@@ -138,8 +210,22 @@ export function App() {
     notify(
       'info',
       next ? 'Demo Mode enabled' : 'Connected to Live API',
-      next ? 'Using realistic in-browser mock cluster data.' : 'Fetching live data from /api/v1/*.'
+      next
+        ? 'Using realistic in-browser 3-POP cluster, SSO & native resource data.'
+        : 'Fetching live data from /api/v1/*.'
     );
+  };
+
+  const handleUserLoggedIn = (user: AuthUser) => {
+    setAuthMe({
+      authenticated: true,
+      auth_enabled: Boolean(authProviders?.auth_enabled),
+      auth_mode: authProviders?.auth_mode,
+      user,
+    });
+    setLoginModalOpen(false);
+    notify('success', `Signed in as ${user.display_name || user.username}`, `Role: ${user.role}`);
+    void refreshAll(true);
   };
 
   const handleSelectWorker = (
@@ -153,7 +239,11 @@ export function App() {
 
   const handleDeployWorker = async (req: CreateWorkerRequest) => {
     const saved = await api.saveWorker(req);
-    notify('success', `Worker "${saved.name}" deployed`, `Endpoint: ${saved.public_url || `/w/${saved.name}`}`);
+    notify(
+      'success',
+      `Worker "${saved.name}" deployed`,
+      `Endpoint: ${saved.public_url || `/w/${saved.name}`}`
+    );
     await refreshAll(true);
     handleSelectWorker(saved.name, 'invoke');
   };
@@ -181,16 +271,75 @@ export function App() {
     await refreshAll(true);
   };
 
+  // Dedicated full-screen Wrangler OAuth Consent view (/oauth/consent?request_id=...)
+  if (oauthRequestId) {
+    return (
+      <OAuthConsentPage
+        requestId={oauthRequestId}
+        providers={authProviders}
+        currentUser={authMe?.user ?? null}
+        onUserLoggedIn={handleUserLoggedIn}
+        onExitDemo={() => {
+          setOauthRequestId(null);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#overview`);
+        }}
+      />
+    );
+  }
+
+  // Automatic full-screen Login Gate when auth_mode === 'required' and unauthenticated
+  const authRequired =
+    (authProviders?.auth_mode === 'required' || authMe?.auth_mode === 'required') &&
+    authMe !== null &&
+    !authMe.authenticated;
+
+  if (authRequired) {
+    return (
+      <LoginPage
+        providers={authProviders}
+        required
+        nextUrl={window.location.pathname + window.location.search + window.location.hash}
+        onSuccess={handleUserLoggedIn}
+      />
+    );
+  }
+
+  // Dedicated full-screen Login preview when navigated to #login
+  if (loginModalOpen && window.location.hash === '#login') {
+    return (
+      <LoginPage
+        providers={authProviders}
+        required
+        nextUrl="/"
+        onSuccess={(u) => {
+          handleUserLoggedIn(u);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#overview`);
+        }}
+        onCancel={() => {
+          setLoginModalOpen(false);
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#overview`);
+        }}
+      />
+    );
+  }
+
   const rpcOnline = Boolean(rpcStatus?.connected ?? health?.rpc?.connected);
+  const currentUser = authMe?.user ?? null;
+  const popId = popStatus?.pop_id || health?.pop?.pop_id;
+  const isGlobalLeader = Boolean(popStatus?.is_global_leader ?? health?.pop?.is_global_leader);
 
   const pageTitle =
     page === 'overview'
       ? 'Cluster Overview'
-      : page === 'bindings'
-        ? 'Custom Bindings & Erlang RPC'
-        : selectedWorker
-          ? `Workers / ${selectedWorker}`
-          : 'Workers';
+      : page === 'resources'
+        ? 'Native Resources Explorer'
+        : page === 'bindings'
+          ? 'Custom Bindings & Erlang RPC'
+          : page === 'pops'
+            ? 'POPs & Global Federation'
+            : selectedWorker
+              ? `Workers / ${selectedWorker}`
+              : 'Workers';
 
   return (
     <div className="app-shell">
@@ -236,6 +385,18 @@ export function App() {
 
           <button
             type="button"
+            className={`nav-item ${page === 'resources' ? 'active' : ''}`}
+            onClick={() => {
+              setPage('resources');
+              setSelectedWorker(null);
+            }}
+          >
+            <Database size={16} />
+            <span className="nav-label">Native Resources</span>
+          </button>
+
+          <button
+            type="button"
             className={`nav-item ${page === 'bindings' ? 'active' : ''}`}
             onClick={() => {
               setPage('bindings');
@@ -246,6 +407,21 @@ export function App() {
             <Layers size={16} />
             <span className="nav-label">Custom Bindings</span>
             <span className="nav-badge">{bindings.length}</span>
+          </button>
+
+          <div className="nav-section-label">Global Edge</div>
+
+          <button
+            type="button"
+            className={`nav-item ${page === 'pops' ? 'active' : ''}`}
+            onClick={() => {
+              setPage('pops');
+              setSelectedWorker(null);
+            }}
+          >
+            <Globe size={16} />
+            <span className="nav-label">POPs &amp; Federation</span>
+            <span className="nav-badge">{1 + (popStatus?.peers?.length ?? 0)}</span>
           </button>
         </nav>
 
@@ -269,10 +445,23 @@ export function App() {
               <span className="flex-row" style={{ gap: 5 }}>
                 <span className={`dot ${rpcOnline ? 'dot-green dot-pulse' : 'dot-red'}`} />
                 <span className="mono" style={{ fontSize: 11.5 }}>
-                  {rpcOnline ? `OTP ${rpcStatus?.status?.otp_release || health?.rpc?.otp_release || '29'}` : 'Down'}
+                  {rpcOnline
+                    ? `OTP ${rpcStatus?.status?.otp_release || health?.rpc?.otp_release || '29'}`
+                    : 'Down'}
                 </span>
               </span>
             </div>
+            {popId && (
+              <div className="status-mini-row">
+                <span className="text-muted">POP</span>
+                <span className="flex-row" style={{ gap: 4 }}>
+                  {isGlobalLeader && <Crown size={11} color="#f59e0b" />}
+                  <span className="mono" style={{ fontSize: 11.5 }}>
+                    {popId}
+                  </span>
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </aside>
@@ -282,6 +471,21 @@ export function App() {
         <header className="topbar">
           <div className="topbar-left">
             <h1 className="topbar-title">{pageTitle}</h1>
+            {popId && (
+              <button
+                type="button"
+                className={`badge mono ${isGlobalLeader ? 'badge-amber' : 'badge-blue'}`}
+                style={{ cursor: 'pointer' }}
+                title="View Multi-POP Federation & Leader Election"
+                onClick={() => {
+                  setPage('pops');
+                  setSelectedWorker(null);
+                }}
+              >
+                {isGlobalLeader ? <Crown size={11} /> : <Globe size={11} />}
+                {popId} • {isGlobalLeader ? 'Leader' : 'Follower'}
+              </button>
+            )}
             {demo && (
               <span className="badge badge-orange">
                 <FlaskConical size={12} /> Demo Mode
@@ -300,18 +504,28 @@ export function App() {
               {demo ? 'Exit Demo' : 'Demo Data'}
             </button>
 
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setTokenDraft(getApiToken());
-                setTokenModalOpen(true);
-              }}
-              title="Configure optional API Bearer token"
-            >
-              <KeyRound size={13} />
-              {getApiToken() ? 'Token Set' : 'Auth'}
-            </button>
+            {currentUser ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setAuthModalOpen(true)}
+                title="Account, Personal API Tokens & SSO Settings"
+              >
+                <User size={13} color="#38bdf8" />
+                <span>{currentUser.username}</span>
+                <span className="badge badge-orange mono" style={{ padding: '0 6px', fontSize: 10 }}>
+                  {currentUser.role}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setLoginModalOpen(true)}
+              >
+                <LogIn size={13} /> Sign In
+              </button>
+            )}
 
             <button
               type="button"
@@ -338,8 +552,9 @@ export function App() {
               <div className="flex-row">
                 <Activity size={16} />
                 <span>
-                  Unable to reach <code className="mono">/api/v1/health</code> ({apiError}). Make sure{' '}
-                  <code className="mono">workerd-api</code> is running on <code className="mono">:8787</code>, or switch to Demo Mode to explore the UI.
+                  Unable to reach <code className="mono">/api/v1/health</code> ({apiError}). Make
+                  sure <code className="mono">workerd-api</code> is running on{' '}
+                  <code className="mono">:8787</code>, or switch to Demo Mode to explore the UI.
                 </span>
               </div>
               <button type="button" className="btn btn-sm btn-primary" onClick={handleToggleDemo}>
@@ -388,6 +603,8 @@ export function App() {
             />
           )}
 
+          {page === 'resources' && <ResourcesPage onNotify={notify} />}
+
           {page === 'bindings' && (
             <BindingsPage
               bindings={bindings}
@@ -395,6 +612,16 @@ export function App() {
               preselectedBindingType={preselectedBindingType}
               onSaveBinding={handleSaveBinding}
               onDeleteBinding={handleDeleteBinding}
+              onNotify={notify}
+            />
+          )}
+
+          {page === 'pops' && (
+            <PopsPage
+              popStatus={popStatus}
+              replicatedVersions={replicatedVersions}
+              onRefresh={() => refreshAll(true)}
+              onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
               onNotify={notify}
             />
           )}
@@ -409,69 +636,32 @@ export function App() {
         onDeploy={handleDeployWorker}
       />
 
-      {/* API Token Modal */}
-      {tokenModalOpen && (
-        <div className="modal-center" onClick={() => setTokenModalOpen(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header">
-              <h3 className="card-title">
-                <KeyRound size={15} color="#f6821f" />
-                API Authentication Token
-              </h3>
-              <button
-                type="button"
-                className="btn btn-xs btn-ghost"
-                onClick={() => setTokenModalOpen(false)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <form
-              className="card-body"
-              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                setApiToken(tokenDraft);
-                setTokenModalOpen(false);
-                notify('success', tokenDraft.trim() ? 'API token saved' : 'API token cleared');
-                void refreshAll(true);
-              }}
-            >
-              <p className="text-sm text-secondary" style={{ margin: 0 }}>
-                Optional Bearer token sent in <code className="mono">Authorization: Bearer ...</code> to{' '}
-                <code className="mono">/api/v1/*</code> and populated in the Wrangler Quickstart snippet.
-              </p>
-              <div className="field">
-                <label className="field-label">Bearer Token</label>
-                <input
-                  type="password"
-                  className="input mono"
-                  value={tokenDraft}
-                  onChange={(e) => setTokenDraft(e.target.value)}
-                  placeholder="dev-token"
-                />
-              </div>
-              <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setTokenDraft('');
-                    setApiToken('');
-                    setTokenModalOpen(false);
-                    notify('info', 'API token cleared');
-                  }}
-                >
-                  Clear
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Save Token
-                </button>
-              </div>
-            </form>
+      {/* Optional Login Modal */}
+      {loginModalOpen && (
+        <div className="modal-center" onClick={() => setLoginModalOpen(false)}>
+          <div onClick={(e) => e.stopPropagation()}>
+            <LoginPage
+              providers={authProviders}
+              onSuccess={handleUserLoggedIn}
+              onCancel={() => setLoginModalOpen(false)}
+            />
           </div>
         </div>
       )}
+
+      {/* User Profile, PATs & Local Users Admin Modal */}
+      <AuthSettingsModal
+        open={authModalOpen}
+        user={currentUser}
+        providers={authProviders}
+        onClose={() => setAuthModalOpen(false)}
+        onLoggedOut={() => {
+          setAuthMe((prev) => (prev ? { ...prev, authenticated: false, user: null } : null));
+          void refreshAll(true);
+        }}
+        onOpenLogin={() => setLoginModalOpen(true)}
+        onNotify={notify}
+      />
 
       {/* Toasts */}
       {toasts.length > 0 && (

@@ -33,17 +33,69 @@ export function shortVersion(versionId: string | undefined): string {
   return versionId.length > 10 ? versionId.slice(0, 8) : versionId;
 }
 
+export interface NativeBindingMeta {
+  type: string;
+  label: string;
+  category: 'compute' | 'storage' | 'config' | 'network';
+  badgeClass: string;
+  description: string;
+}
+
+export const NATIVE_BINDING_CATALOG: NativeBindingMeta[] = [
+  { type: 'plain_text', label: 'Plain Text Var', category: 'config', badgeClass: 'badge-slate', description: 'In-isolate string environment variable' },
+  { type: 'secret_text', label: 'Secret', category: 'config', badgeClass: 'badge-amber', description: 'Encrypted value from Kubernetes Secret' },
+  { type: 'json', label: 'JSON Value', category: 'config', badgeClass: 'badge-slate', description: 'In-isolate parsed JSON object' },
+  { type: 'kv_namespace', label: 'KV Namespace', category: 'storage', badgeClass: 'badge-green', description: 'Eventually-consistent HLC CRDT key-value store' },
+  { type: 'durable_object_namespace', label: 'Durable Object', category: 'compute', badgeClass: 'badge-orange', description: 'Strongly-consistent stateful actor & alarms' },
+  { type: 'r2_bucket', label: 'R2 Bucket', category: 'storage', badgeClass: 'badge-blue', description: 'Object storage bucket (Erlang / S3 backend)' },
+  { type: 'd1', label: 'D1 Database', category: 'storage', badgeClass: 'badge-blue', description: 'Serverless SQLite-compatible SQL database' },
+  { type: 'queue', label: 'Queue Producer', category: 'network', badgeClass: 'badge-purple', description: 'Async message queue producer / consumer' },
+  { type: 'service', label: 'Service Binding', category: 'network', badgeClass: 'badge-blue', description: 'Direct Worker-to-Worker RPC (entrypoint + props)' },
+  { type: 'analytics_engine', label: 'Analytics Engine', category: 'storage', badgeClass: 'badge-green', description: 'High-cardinality time-series writeDataPoint()' },
+  { type: 'hyperdrive', label: 'Hyperdrive', category: 'network', badgeClass: 'badge-amber', description: 'Pooled external SQL connection string' },
+  { type: 'ratelimit', label: 'Rate Limit', category: 'network', badgeClass: 'badge-red', description: 'Sliding/fixed-window rate limiter via Erlang RPC' },
+  { type: 'assets', label: 'Static Assets', category: 'storage', badgeClass: 'badge-slate', description: 'Static file fetcher mounted at /etc/workerd/assets' },
+  { type: 'crypto_key', label: 'CryptoKey', category: 'config', badgeClass: 'badge-amber', description: 'In-isolate WebCrypto key material' },
+  { type: 'wasm_module', label: 'Wasm Module', category: 'compute', badgeClass: 'badge-purple', description: 'Embedded WebAssembly module' },
+  { type: 'data_blob', label: 'Data Blob', category: 'config', badgeClass: 'badge-slate', description: 'In-isolate binary ArrayBuffer blob' },
+  { type: 'text_blob', label: 'Text Blob', category: 'config', badgeClass: 'badge-slate', description: 'In-isolate static text module' },
+];
+
 export function isStandardBindingType(type: string): boolean {
   return [
     'plain_text',
     'secret_text',
     'json',
+    'data',
+    'data_blob',
+    'text_blob',
+    'wasm_module',
+    'crypto_key',
     'kv_namespace',
     'service',
     'queue',
     'r2_bucket',
+    'd1',
     'durable_object_namespace',
+    'analytics_engine',
+    'hyperdrive',
+    'ratelimit',
+    'assets',
   ].includes(type);
+}
+
+export function getBindingBadgeClass(type: string): string {
+  const found = NATIVE_BINDING_CATALOG.find((m) => m.type === type);
+  if (found) return found.badgeClass;
+  if (type === 'data') return 'badge-slate';
+  return 'badge-purple';
+}
+
+export function formatBytes(bytes: number | undefined): string {
+  if (bytes == null || Number.isNaN(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function copyToClipboard(text: string): Promise<boolean> {
@@ -183,12 +235,35 @@ export function buildCurlCommand(
 }
 
 export function summarizeBindingConfig(b: WorkerBinding): string {
-  if (b.type === 'plain_text') return b.text ?? '';
+  if (b.type === 'plain_text' || b.type === 'text_blob') return b.text ?? b.part ?? '';
   if (b.type === 'secret_text') return '•••••••• (K8s Secret)';
   if (b.type === 'json') return b.json ?? '{}';
-  if (b.type === 'kv_namespace') return `ns: ${b.namespaceId || b.namespace_id || 'default'}`;
-  if (b.type === 'service') return `${b.service || 'worker'}${b.entrypoint ? `:${b.entrypoint}` : ''}`;
-  if (b.type === 'queue') return `queue: ${b.queue_name || 'default'}`;
+  if (b.type === 'data' || b.type === 'data_blob') return b.part ? `part: ${b.part}` : `base64 (${(b.data ?? '').length} chars)`;
+  if (b.type === 'wasm_module') return b.part ? `wasm: ${b.part}` : 'embedded wasm';
+  if (b.type === 'crypto_key') return `format: ${b.cryptoKey?.format || 'raw'} (${(b.cryptoKey?.usages ?? []).join(', ') || 'sign'})`;
+  if (b.type === 'kv_namespace') return `namespace: ${b.namespaceId || b.namespace_id || 'default'}`;
+  if (b.type === 'durable_object_namespace') {
+    const cls = b.className || b.class_name || 'DurableObject';
+    const script = b.scriptName || b.script_name;
+    const sql = b.enableSql ? ' [SQLite]' : '';
+    return `class: ${cls}${script ? ` (${script})` : ''}${sql}`;
+  }
+  if (b.type === 'r2_bucket') return `bucket: ${b.bucketName || b.bucket_name || 'default'}${b.jurisdiction ? ` (${b.jurisdiction})` : ''}`;
+  if (b.type === 'd1') return `db: ${b.databaseName || b.database_name || b.databaseId || b.database_id || 'default'}`;
+  if (b.type === 'service') {
+    const ep = b.entrypoint ? `#${b.entrypoint}` : '';
+    const props = b.props && Object.keys(b.props).length > 0 ? ` props=${JSON.stringify(b.props)}` : '';
+    return `${b.service || 'worker'}${ep}${props}`;
+  }
+  if (b.type === 'queue') return `queue: ${b.queueName || b.queue_name || 'default'}${b.deliveryDelay ? ` (+${b.deliveryDelay}s)` : ''}`;
+  if (b.type === 'analytics_engine') return `dataset: ${b.dataset || 'default'}`;
+  if (b.type === 'hyperdrive') return `id: ${b.id || 'default'}${b.config?.database ? ` (${String(b.config.database)})` : ''}`;
+  if (b.type === 'ratelimit') {
+    const lim = b.simple?.limit ?? 100;
+    const per = b.simple?.period ?? 60;
+    return `ns: ${b.namespaceId || b.namespace_id || 'rl'} (${lim} req / ${per}s)`;
+  }
+  if (b.type === 'assets') return `dir: ${b.directory || '/etc/workerd/assets'}`;
   if (b.config && Object.keys(b.config).length > 0) {
     return JSON.stringify(b.config);
   }

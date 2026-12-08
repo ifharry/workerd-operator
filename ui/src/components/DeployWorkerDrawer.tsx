@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Layers, Plus, Rocket, Trash2, X } from 'lucide-react';
+import { Clock, Database, Layers, Plus, Rocket, Trash2, X } from 'lucide-react';
 import type { CreateWorkerRequest, CustomBinding, WorkerBinding } from '../api/types';
+import { NATIVE_BINDING_CATALOG } from '../utils/format';
 import { CodeEditor } from './CodeEditor';
 
 interface DeployWorkerDrawerProps {
@@ -12,7 +13,7 @@ interface DeployWorkerDrawerProps {
 
 const TEMPLATES: Record<string, { label: string; code: string }> = {
   custom: {
-    label: 'Hello + Custom Bindings',
+    label: 'Hello + KV + Custom',
     code: `export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -34,6 +35,22 @@ const TEMPLATES: Record<string, { label: string; code: string }> = {
   },
 };`,
   },
+  fullNative: {
+    label: 'Full Native (KV/D1/R2)',
+    code: `export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const kvVal = env.APP_KV ? await env.APP_KV.get("feature:banner") : null;
+    const dbRes = env.ORDERS_DB
+      ? await env.ORDERS_DB.prepare("SELECT id, customer, status FROM orders LIMIT 5").all()
+      : { results: [] };
+    return Response.json({ path: url.pathname, kvVal, orders: dbRes.results });
+  },
+  async scheduled(controller, env, ctx) {
+    console.log("Cron fired:", controller.cron);
+  },
+};`,
+  },
   minimal: {
     label: 'Minimal Fetch',
     code: `export default {
@@ -47,28 +64,15 @@ const TEMPLATES: Record<string, { label: string; code: string }> = {
   },
 };`,
   },
-  router: {
-    label: 'JSON REST API',
-    code: `export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "POST" && url.pathname === "/echo") {
-      const body = await request.json().catch(() => ({}));
-      return Response.json({ echoed: body, timestamp: Date.now() }, { status: 201 });
-    }
-    return Response.json({
-      service: "edge-api",
-      routes: ["GET /", "POST /echo"],
-    });
-  },
-};`,
-  },
 };
 
-interface PlainVarRow {
+interface NativeBindingDraft {
   id: string;
+  type: string;
   name: string;
-  value: string;
+  primary: string;
+  secondary: string;
+  extraJson: string;
 }
 
 interface AttachedCustomBinding {
@@ -76,6 +80,143 @@ interface AttachedCustomBinding {
   varName: string;
   bindingType: string;
   configText: string;
+}
+
+function defaultDraftForType(type: string): Omit<NativeBindingDraft, 'id'> {
+  switch (type) {
+    case 'plain_text':
+      return { type, name: 'GREETING', primary: 'Hello from workerd-operator!', secondary: '', extraJson: '' };
+    case 'json':
+      return { type, name: 'APP_CONFIG', primary: '{"featureX":true}', secondary: '', extraJson: '' };
+    case 'kv_namespace':
+      return { type, name: 'APP_KV', primary: 'app-kv-prod', secondary: '', extraJson: '' };
+    case 'durable_object_namespace':
+      return { type, name: 'CHAT_ROOM', primary: 'ChatRoom', secondary: '', extraJson: '{"enableSql":true}' };
+    case 'r2_bucket':
+      return { type, name: 'MEDIA_BUCKET', primary: 'media-assets', secondary: '', extraJson: '' };
+    case 'd1':
+      return { type, name: 'ORDERS_DB', primary: 'd1-orders-prod', secondary: 'orders-db', extraJson: '' };
+    case 'queue':
+      return { type, name: 'EMAIL_QUEUE', primary: 'email-jobs', secondary: '', extraJson: '' };
+    case 'service':
+      return { type, name: 'AUTH_SVC', primary: 'edge-auth-gateway', secondary: 'default', extraJson: '{"tier":"edge"}' };
+    case 'analytics_engine':
+      return { type, name: 'METRICS', primary: 'edge_requests', secondary: '', extraJson: '' };
+    case 'hyperdrive':
+      return { type, name: 'PG_POOL', primary: 'hd-analytics-pg', secondary: '', extraJson: '{"database":"analytics","host":"pg.db.svc","port":5432}' };
+    case 'ratelimit':
+      return { type, name: 'API_LIMITER', primary: 'rl-api', secondary: '100/60', extraJson: '' };
+    case 'assets':
+      return { type, name: 'ASSETS', primary: '/etc/workerd/assets', secondary: '', extraJson: '' };
+    case 'crypto_key':
+      return { type, name: 'HMAC_KEY', primary: 'raw', secondary: 'sign,verify', extraJson: '{"name":"HMAC","hash":"SHA-256"}' };
+    case 'wasm_module':
+      return { type, name: 'WASM_MOD', primary: 'module.wasm', secondary: '', extraJson: '' };
+    case 'data_blob':
+      return { type, name: 'STATIC_BIN', primary: 'aGVsbG8=', secondary: '', extraJson: '' };
+    case 'text_blob':
+      return { type, name: 'STATIC_TXT', primary: 'hello text blob', secondary: '', extraJson: '' };
+    default:
+      return { type, name: 'VAR', primary: '', secondary: '', extraJson: '' };
+  }
+}
+
+function primaryPlaceholder(type: string): string {
+  switch (type) {
+    case 'plain_text': return 'String value';
+    case 'json': return '{"key": "value"}';
+    case 'kv_namespace': return 'Namespace ID (e.g. app-kv-prod)';
+    case 'durable_object_namespace': return 'Class name (e.g. ChatRoom)';
+    case 'r2_bucket': return 'Bucket name (e.g. media-assets)';
+    case 'd1': return 'Database ID (e.g. d1-orders-prod)';
+    case 'queue': return 'Queue name (e.g. email-jobs)';
+    case 'service': return 'Target Worker name';
+    case 'analytics_engine': return 'Dataset name (e.g. edge_requests)';
+    case 'hyperdrive': return 'Hyperdrive ID';
+    case 'ratelimit': return 'RateLimit namespace ID';
+    case 'assets': return 'Assets directory';
+    case 'crypto_key': return 'Key format (raw / jwk)';
+    case 'wasm_module': return 'Module part name';
+    case 'data_blob': return 'Base64 data';
+    case 'text_blob': return 'Text content';
+    default: return 'Value';
+  }
+}
+
+function draftToWorkerBinding(d: NativeBindingDraft): WorkerBinding {
+  const name = d.name.trim();
+  const parsedExtra = (() => {
+    if (!d.extraJson.trim()) return undefined;
+    try {
+      return JSON.parse(d.extraJson) as Record<string, unknown>;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  switch (d.type) {
+    case 'plain_text':
+      return { name, type: 'plain_text', text: d.primary };
+    case 'text_blob':
+      return { name, type: 'text_blob', text: d.primary };
+    case 'json':
+      return { name, type: 'json', json: d.primary || '{}' };
+    case 'kv_namespace':
+      return { name, type: 'kv_namespace', namespaceId: d.primary || 'default' };
+    case 'durable_object_namespace':
+      return {
+        name,
+        type: 'durable_object_namespace',
+        className: d.primary || 'DurableObject',
+        scriptName: d.secondary || undefined,
+        enableSql: Boolean(parsedExtra?.enableSql),
+      };
+    case 'r2_bucket':
+      return { name, type: 'r2_bucket', bucketName: d.primary || 'default', jurisdiction: d.secondary || undefined };
+    case 'd1':
+      return { name, type: 'd1', databaseId: d.primary || 'default', databaseName: d.secondary || d.primary || 'default' };
+    case 'queue':
+      return { name, type: 'queue', queueName: d.primary || 'default' };
+    case 'service':
+      return {
+        name,
+        type: 'service',
+        service: d.primary || 'other-worker',
+        entrypoint: d.secondary || undefined,
+        props: parsedExtra,
+      };
+    case 'analytics_engine':
+      return { name, type: 'analytics_engine', dataset: d.primary || 'default' };
+    case 'hyperdrive':
+      return { name, type: 'hyperdrive', id: d.primary || 'default', config: parsedExtra };
+    case 'ratelimit': {
+      const [lim, per] = (d.secondary || '100/60').split('/').map((n) => Number(n.trim()));
+      return {
+        name,
+        type: 'ratelimit',
+        namespaceId: d.primary || 'rl',
+        simple: { limit: lim || 100, period: per || 60 },
+      };
+    }
+    case 'assets':
+      return { name, type: 'assets', directory: d.primary || '/etc/workerd/assets' };
+    case 'crypto_key':
+      return {
+        name,
+        type: 'crypto_key',
+        cryptoKey: {
+          format: d.primary || 'raw',
+          usages: (d.secondary || 'sign').split(',').map((u) => u.trim()).filter(Boolean),
+          algorithm: parsedExtra,
+        },
+      };
+    case 'wasm_module':
+      return { name, type: 'wasm_module', part: d.primary || 'module.wasm' };
+    case 'data_blob':
+      return { name, type: 'data_blob', data: d.primary };
+    default:
+      return { name, type: d.type, text: d.primary };
+  }
 }
 
 export function DeployWorkerDrawer({
@@ -88,9 +229,11 @@ export function DeployWorkerDrawer({
   const [mainModule, setMainModule] = useState('index.js');
   const [compatibilityDate, setCompatibilityDate] = useState('2026-10-01');
   const [replicas, setReplicas] = useState(1);
+  const [cronsText, setCronsText] = useState('');
   const [code, setCode] = useState(TEMPLATES.custom.code);
-  const [plainVars, setPlainVars] = useState<PlainVarRow[]>([
-    { id: 'v1', name: 'GREETING', value: 'Hello from workerd-operator!' },
+  const [nativeBindingType, setNativeBindingType] = useState('kv_namespace');
+  const [nativeDrafts, setNativeDrafts] = useState<NativeBindingDraft[]>([
+    { id: 'nb-1', ...defaultDraftForType('plain_text') },
   ]);
   const [customBindings, setCustomBindings] = useState<AttachedCustomBinding[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -98,8 +241,11 @@ export function DeployWorkerDrawer({
 
   if (!open) return null;
 
-  const addVar = () => {
-    setPlainVars((prev) => [...prev, { id: `v-${Date.now()}`, name: '', value: '' }]);
+  const addNativeBinding = (typeToAdd: string) => {
+    setNativeDrafts((prev) => [
+      ...prev,
+      { id: `nb-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, ...defaultDraftForType(typeToAdd) },
+    ]);
   };
 
   const addCustomBinding = (cb?: CustomBinding) => {
@@ -135,14 +281,9 @@ export function DeployWorkerDrawer({
     }
 
     const bindings: WorkerBinding[] = [];
-    for (const row of plainVars) {
-      if (row.name.trim()) {
-        bindings.push({
-          name: row.name.trim(),
-          type: 'plain_text',
-          text: row.value,
-        });
-      }
+    for (const draft of nativeDrafts) {
+      if (!draft.name.trim()) continue;
+      bindings.push(draftToWorkerBinding(draft));
     }
 
     for (const cb of customBindings) {
@@ -163,6 +304,11 @@ export function DeployWorkerDrawer({
       });
     }
 
+    const crons = cronsText
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+
     setSubmitting(true);
     try {
       await onDeploy({
@@ -173,6 +319,7 @@ export function DeployWorkerDrawer({
         compatibility_date: compatibilityDate.trim() || '2026-10-01',
         replicas: Math.max(1, Number(replicas) || 1),
         bindings,
+        crons: crons.length > 0 ? crons : undefined,
       });
       onClose();
     } catch (err) {
@@ -181,6 +328,8 @@ export function DeployWorkerDrawer({
       setSubmitting(false);
     }
   };
+
+  const selectableNativeTypes = NATIVE_BINDING_CATALOG.filter((m) => m.type !== 'secret_text');
 
   return (
     <div className="overlay-backdrop" onClick={() => !submitting && onClose()}>
@@ -192,7 +341,7 @@ export function DeployWorkerDrawer({
               Deploy / Upload Worker
             </h2>
             <p className="card-subtitle">
-              Create or update a Cloudflare Worker directly on your Kubernetes cluster
+              Deploy a Cloudflare Worker with all native bindings, Cron Triggers, &amp; Erlang Custom Bindings
             </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
@@ -202,7 +351,14 @@ export function DeployWorkerDrawer({
 
         <div className="drawer-body">
           {error && (
-            <div className="banner-warn" style={{ background: 'var(--rose-soft)', borderColor: 'rgba(244,63,94,0.35)', color: '#fda4af' }}>
+            <div
+              className="banner-warn"
+              style={{
+                background: 'var(--rose-soft)',
+                borderColor: 'rgba(244,63,94,0.35)',
+                color: '#fda4af',
+              }}
+            >
               <span>{error}</span>
             </div>
           )}
@@ -271,65 +427,174 @@ export function DeployWorkerDrawer({
             <CodeEditor
               value={code}
               onChange={setCode}
-              minRows={13}
+              minRows={11}
               allowFileUpload
               onFileLoaded={(filename) => {
                 setMainModule(filename);
                 if (name === 'my-edge-worker') {
-                  const base = filename.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+                  const base = filename
+                    .replace(/\.[^.]+$/, '')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9-]+/g, '-');
                   if (base) setName(base);
                 }
               }}
             />
           </div>
 
-          {/* Plain Text Environment Variables */}
+          {/* All Native Cloudflare Bindings */}
           <div className="field">
-            <div className="field-label">
-              <span>Plain Text Environment Variables (<code className="mono">plain_text</code>)</span>
-              <button type="button" className="btn btn-xs" onClick={addVar}>
-                <Plus size={12} /> Add Var
-              </button>
+            <div className="field-label" style={{ flexWrap: 'wrap' }}>
+              <span className="flex-row">
+                <Database size={13} color="#38bdf8" />
+                Native Cloudflare Bindings (KV, DO, R2, D1, Queue, Service, RateLimit, Assets, ...)
+              </span>
+              <div className="flex-row" style={{ gap: 6 }}>
+                <select
+                  className="select mono"
+                  style={{ width: 195, padding: '3px 8px', fontSize: 11.5 }}
+                  value={nativeBindingType}
+                  onChange={(e) => setNativeBindingType(e.target.value)}
+                >
+                  {selectableNativeTypes.map((m) => (
+                    <option key={m.type} value={m.type}>
+                      {m.label} ({m.type})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => addNativeBinding(nativeBindingType)}
+                >
+                  <Plus size={12} /> Add
+                </button>
+              </div>
             </div>
-            {plainVars.length === 0 ? (
-              <div className="text-xs text-muted">No plain text variables configured.</div>
+
+            {nativeDrafts.length === 0 ? (
+              <div className="text-xs text-muted">No native bindings added yet.</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {plainVars.map((row) => (
-                  <div key={row.id} className="flex-row">
-                    <input
-                      className="input mono"
-                      style={{ flex: 0.9 }}
-                      placeholder="VAR_NAME"
-                      value={row.name}
-                      onChange={(e) =>
-                        setPlainVars((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r))
-                        )
-                      }
-                    />
-                    <input
-                      className="input"
-                      style={{ flex: 1.4 }}
-                      placeholder="value"
-                      value={row.value}
-                      onChange={(e) =>
-                        setPlainVars((prev) =>
-                          prev.map((r) => (r.id === row.id ? { ...r, value: e.target.value } : r))
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() => setPlainVars((prev) => prev.filter((r) => r.id !== row.id))}
+                {nativeDrafts.map((row) => {
+                  const needsSecondary = ['durable_object_namespace', 'd1', 'service', 'ratelimit', 'r2_bucket', 'crypto_key'].includes(row.type);
+                  const needsExtra = ['service', 'hyperdrive', 'durable_object_namespace', 'crypto_key'].includes(row.type);
+                  return (
+                    <div
+                      key={row.id}
+                      style={{
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 8,
+                        padding: 9,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
                     >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex-row">
+                        <span className="badge badge-blue mono" style={{ flexShrink: 0 }}>
+                          {row.type}
+                        </span>
+                        <input
+                          className="input mono"
+                          style={{ flex: 0.7 }}
+                          placeholder="ENV_NAME"
+                          value={row.name}
+                          onChange={(e) =>
+                            setNativeDrafts((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r))
+                            )
+                          }
+                        />
+                        <input
+                          className="input mono"
+                          style={{ flex: 1.2 }}
+                          placeholder={primaryPlaceholder(row.type)}
+                          value={row.primary}
+                          onChange={(e) =>
+                            setNativeDrafts((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, primary: e.target.value } : r))
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={() => setNativeDrafts((prev) => prev.filter((r) => r.id !== row.id))}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                      {(needsSecondary || needsExtra) && (
+                        <div className="form-row" style={{ gap: 6 }}>
+                          {needsSecondary && (
+                            <input
+                              className="input mono"
+                              style={{ fontSize: 11.5, padding: '5px 9px' }}
+                              placeholder={
+                                row.type === 'service'
+                                  ? 'Entrypoint (optional)'
+                                  : row.type === 'ratelimit'
+                                    ? 'limit/period (e.g. 100/60)'
+                                    : row.type === 'd1'
+                                      ? 'Database name'
+                                      : row.type === 'durable_object_namespace'
+                                        ? 'Target script (optional)'
+                                        : 'Secondary option'
+                              }
+                              value={row.secondary}
+                              onChange={(e) =>
+                                setNativeDrafts((prev) =>
+                                  prev.map((r) =>
+                                    r.id === row.id ? { ...r, secondary: e.target.value } : r
+                                  )
+                                )
+                              }
+                            />
+                          )}
+                          {needsExtra && (
+                            <input
+                              className="input mono"
+                              style={{ fontSize: 11.5, padding: '5px 9px' }}
+                              placeholder={
+                                row.type === 'service'
+                                  ? 'Props JSON (e.g. {"tier":"pro"})'
+                                  : 'Extra JSON config'
+                              }
+                              value={row.extraJson}
+                              onChange={(e) =>
+                                setNativeDrafts((prev) =>
+                                  prev.map((r) =>
+                                    r.id === row.id ? { ...r, extraJson: e.target.value } : r
+                                  )
+                                )
+                              }
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
+          </div>
+
+          {/* Cron Triggers */}
+          <div className="field">
+            <label className="field-label">
+              <span className="flex-row">
+                <Clock size={13} color="#f59e0b" />
+                Cron Triggers (optional, comma-separated 5-field expressions)
+              </span>
+            </label>
+            <input
+              className="input mono"
+              value={cronsText}
+              onChange={(e) => setCronsText(e.target.value)}
+              placeholder="*/5 * * * *, 0 * * * *"
+            />
           </div>
 
           {/* Attach Custom Bindings */}
@@ -364,7 +629,8 @@ export function DeployWorkerDrawer({
 
             {customBindings.length === 0 ? (
               <div className="text-xs text-muted">
-                No Custom Bindings attached yet. Click any binding chip above to expose it on <code className="mono">env.&lt;NAME&gt;</code>.
+                No Custom Bindings attached yet. Click any binding chip above to expose it on{' '}
+                <code className="mono">env.&lt;NAME&gt;</code>.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

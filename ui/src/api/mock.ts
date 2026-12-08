@@ -1,14 +1,33 @@
 import type {
+  AnalyticsDataPoint,
+  AuthMeResponse,
+  AuthProvidersResponse,
+  AuthUser,
   BindingTestRequest,
   BindingTestResponse,
   CreateBindingRequest,
+  CreateTokenResponse,
   CreateWorkerRequest,
   CustomBinding,
+  D1DatabaseInfo,
+  D1QueryResult,
+  DurableObjectNamespaceInfo,
   HealthResponse,
   InvokeWorkerRequest,
   InvokeWorkerResponse,
+  KvKeyEntry,
+  KvNamespaceInfo,
+  OAuthConsentRequestInfo,
+  PersonalAccessToken,
+  PopPeerInfo,
+  PopStatusResponse,
+  QueueInfo,
+  R2BucketInfo,
+  R2ObjectEntry,
+  ReplicatedWorkerVersion,
   RpcStatusResponse,
   TraceItem,
+  UserRole,
   WorkerDetail,
   WorkerSummary,
 } from './types';
@@ -23,6 +42,20 @@ interface MockState {
   kvStore: Map<string, unknown>;
   pubsubTopics: Map<string, Array<{ seq: number; timestamp_ms: number; worker: string; payload: unknown }>>;
   hitCounter: number;
+  // Phase 4 Auth
+  currentUser: AuthUser | null;
+  users: AuthUser[];
+  tokens: PersonalAccessToken[];
+  // Phase 4 Native Resources
+  kvNamespaces: Map<string, { info: KvNamespaceInfo; entries: Map<string, KvKeyEntry> }>;
+  r2Buckets: Map<string, { info: R2BucketInfo; objects: Map<string, R2ObjectEntry> }>;
+  d1Databases: Map<string, { info: D1DatabaseInfo; rows: Record<string, unknown>[] }>;
+  doNamespaces: DurableObjectNamespaceInfo[];
+  queues: Map<string, QueueInfo>;
+  analytics: Map<string, AnalyticsDataPoint[]>;
+  // Phase 4 Multi-POP Federation
+  popStatus: PopStatusResponse;
+  replicatedVersions: ReplicatedWorkerVersion[];
 }
 
 const HELLO_WORKER_CODE = `export default {
@@ -34,18 +67,21 @@ const HELLO_WORKER_CODE = `export default {
       return Response.json({ ok: true, worker: "hello-custom-binding" });
     }
 
-    // Invoke Erlang-backed custom bindings via workerd wrapped Proxy bindings
+    // Native KV (HLC CRDT replicated across POPs) + Erlang Custom Bindings
+    const cached = await env.APP_KV.get("feature:banner");
     const hits = await env.STATE.incr("hits", 1);
     const echo = await env.ECHO.echo("hello", { path: url.pathname, hits });
-    const sum = await env.ECHO.add(hits, 41);
 
     return Response.json({
       greeting: env.GREETING,
+      banner: cached,
       hasSecret: Boolean(env.API_SECRET),
       hits,
-      sum,
       echo,
     });
+  },
+  async scheduled(controller, env, ctx) {
+    console.info("[hello-custom-binding] cron tick:", controller.cron);
   },
 };`;
 
@@ -53,9 +89,15 @@ const AUTH_WORKER_CODE = `export default {
   async fetch(request, env) {
     const token = request.headers.get("authorization") || "";
     const url = new URL(request.url);
-    console.info("[edge-auth-gateway] validating request", url.pathname);
+    const { success } = await env.API_LIMITER.limit({ key: request.headers.get("cf-connecting-ip") || "anon" });
+    if (!success) return Response.json({ error: "rate_limited" }, { status: 429 });
 
     const session = await env.REDIS_CACHE.get(\`session:\${token.slice(7, 19) || "anon"}\`);
+    env.METRICS.writeDataPoint({
+      blobs: [url.pathname, request.method],
+      doubles: [1, 2.4],
+      indexes: ["edge-auth-gateway"],
+    });
     return Response.json({
       authenticated: Boolean(token.startsWith("Bearer ")),
       region: env.EDGE_REGION,
@@ -65,24 +107,35 @@ const AUTH_WORKER_CODE = `export default {
   },
 };`;
 
+const STOREFRONT_WORKER_CODE = `export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/assets/")) {
+      return env.ASSETS.fetch(request);
+    }
+    const { results } = await env.ORDERS_DB.prepare(
+      "SELECT id, customer, status, total_cents FROM orders ORDER BY id DESC LIMIT 5"
+    ).all();
+    const logo = await env.MEDIA_BUCKET.head("brand/logo.svg");
+    return Response.json({ orders: results, logoSize: logo?.size ?? 0 });
+  },
+};`;
+
 const WEBHOOK_WORKER_CODE = `export default {
   async fetch(request, env) {
     if (request.method !== "POST") {
       return Response.json({ service: "webhook-fanout", hint: "Send POST with JSON event" });
     }
     const payload = await request.json().catch(() => ({ raw: true }));
+    await env.EMAIL_QUEUE.send({ type: "webhook.received", payload });
     const pub = await env.EVENTS.publish("webhooks.inbound", payload);
-    console.log("[webhook-fanout] published event seq=" + pub.seq);
     return Response.json({ accepted: true, ...pub }, { status: 202 });
   },
-};`;
-
-const PRICING_WORKER_CODE = `export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const sku = url.searchParams.get("sku") || "edge-pro";
-    const quote = await env.BILLING_API.getQuote(sku, { currency: "USD" });
-    return Response.json({ sku, quote, tier: env.DEFAULT_TIER });
+  async queue(batch, env) {
+    for (const msg of batch.messages) {
+      console.log("[webhook-fanout] consumed queued message:", msg.id);
+      msg.ack();
+    }
   },
 };`;
 
@@ -106,9 +159,12 @@ function createInitialState(): MockState {
         active_version_id: 'a7c0659e-b091-48be-9f92-e6431e4ba565',
         service_url: 'http://worker-hello-custom-binding.default.svc.cluster.local:8080',
         public_url: `${origin}/w/hello-custom-binding`,
+        origin_pop: 'pop-iad',
+        crons: ['*/5 * * * *'],
         bindings: [
           { name: 'GREETING', type: 'plain_text', text: 'Hello from workerd-operator on Kubernetes!' },
           { name: 'API_SECRET', type: 'secret_text' },
+          { name: 'APP_KV', type: 'kv_namespace', namespaceId: 'app-kv-prod' },
           { name: 'ECHO', type: 'custom_echo', config: { label: 'k8s-demo' } },
           { name: 'STATE', type: 'custom_kv', config: { prefix: 'hello-demo:' } },
         ],
@@ -117,8 +173,8 @@ function createInitialState(): MockState {
         message: 'Deployment ready (2/2 replicas)',
         modules: [{ name: 'index.js', type: 'esm', content: HELLO_WORKER_CODE }],
         versions: [
-          { id: 'a7c0659e-b091-48be-9f92-e6431e4ba565', number: 4, created_on: new Date(now - 6 * 60 * 1000).toISOString() },
-          { id: '4f18d21a-7c4e-41e0-98a4-12904ac8b001', number: 3, created_on: new Date(now - 84 * 60 * 1000).toISOString() },
+          { id: 'a7c0659e-b091-48be-9f92-e6431e4ba565', number: 4, origin_pop: 'pop-iad', created_on: new Date(now - 6 * 60 * 1000).toISOString() },
+          { id: '4f18d21a-7c4e-41e0-98a4-12904ac8b001', number: 3, origin_pop: 'pop-lhr', created_on: new Date(now - 84 * 60 * 1000).toISOString() },
         ],
         deployments: [
           {
@@ -145,26 +201,47 @@ function createInitialState(): MockState {
         active_version_id: 'e31b890f-9a21-4d33-bc19-0018a912cd41',
         service_url: 'http://worker-edge-auth-gateway.default.svc.cluster.local:8080',
         public_url: `${origin}/w/edge-auth-gateway`,
+        origin_pop: 'pop-iad',
         bindings: [
           { name: 'EDGE_REGION', type: 'plain_text', text: 'us-east-k8s-1' },
           { name: 'JWT_SECRET', type: 'secret_text' },
+          { name: 'API_LIMITER', type: 'ratelimit', namespaceId: 'rl-auth', simple: { limit: 120, period: 60 } },
+          { name: 'METRICS', type: 'analytics_engine', dataset: 'edge_requests' },
+          { name: 'CHAT_ROOM', type: 'durable_object_namespace', className: 'RateLimiterDO', enableSql: true },
           { name: 'REDIS_CACHE', type: 'custom_redis', config: { keyPrefix: 'auth:' } },
         ],
         secret_names: ['JWT_SECRET'],
-        updated_at: new Date(now - 38 * 60 * 1000).toISOString(),
+        updated_at: new Date(now - 28 * 60 * 1000).toISOString(),
         message: 'Deployment ready (3/3 replicas)',
         modules: [{ name: 'worker.mjs', type: 'esm', content: AUTH_WORKER_CODE }],
-        versions: [
-          { id: 'e31b890f-9a21-4d33-bc19-0018a912cd41', number: 9, created_on: new Date(now - 38 * 60 * 1000).toISOString() },
+      },
+    ],
+    [
+      'edge-storefront',
+      {
+        name: 'edge-storefront',
+        namespace: 'default',
+        format: 'esm',
+        main_module: 'index.js',
+        compatibility_date: '2026-10-01',
+        phase: 'Ready',
+        replicas: 2,
+        ready_replicas: 2,
+        active_version_id: '77b12c9a-310e-4d19-b530-91a30f8e1201',
+        service_url: 'http://worker-edge-storefront.default.svc.cluster.local:8080',
+        public_url: `${origin}/w/edge-storefront`,
+        origin_pop: 'pop-lhr',
+        bindings: [
+          { name: 'ORDERS_DB', type: 'd1', databaseId: 'd1-orders-prod', databaseName: 'orders-db' },
+          { name: 'MEDIA_BUCKET', type: 'r2_bucket', bucketName: 'media-assets' },
+          { name: 'AUTH_SVC', type: 'service', service: 'edge-auth-gateway', entrypoint: 'AuthEntrypoint', props: { tier: 'storefront' } },
+          { name: 'ASSETS', type: 'assets', directory: '/etc/workerd/assets' },
+          { name: 'PG_POOL', type: 'hyperdrive', id: 'hd-analytics-pg', config: { database: 'analytics', host: 'pg.db.svc', port: 5432 } },
         ],
-        deployments: [
-          {
-            id: 'dep-8812-e31b',
-            created_on: new Date(now - 38 * 60 * 1000).toISOString(),
-            source: 'wrangler',
-            versions: [{ version_id: 'e31b890f-9a21-4d33-bc19-0018a912cd41', percentage: 100 }],
-          },
-        ],
+        secret_names: [],
+        updated_at: new Date(now - 52 * 60 * 1000).toISOString(),
+        message: 'Deployment ready (replicated from pop-lhr)',
+        modules: [{ name: 'index.js', type: 'esm', content: STOREFRONT_WORKER_CODE }],
       },
     ],
     [
@@ -181,7 +258,9 @@ function createInitialState(): MockState {
         active_version_id: '9c044fa1-552e-4f10-8102-772b0f3e1911',
         service_url: 'http://worker-webhook-fanout.default.svc.cluster.local:8080',
         public_url: `${origin}/w/webhook-fanout`,
+        origin_pop: 'pop-nrt',
         bindings: [
+          { name: 'EMAIL_QUEUE', type: 'queue', queueName: 'email-jobs' },
           { name: 'EVENTS', type: 'custom_pubsub', config: { namespace: 'webhooks' } },
           { name: 'WEBHOOK_HMAC', type: 'secret_text' },
         ],
@@ -191,37 +270,13 @@ function createInitialState(): MockState {
         modules: [{ name: 'index.js', type: 'esm', content: WEBHOOK_WORKER_CODE }],
       },
     ],
-    [
-      'pricing-api',
-      {
-        name: 'pricing-api',
-        namespace: 'default',
-        format: 'esm',
-        main_module: 'index.js',
-        compatibility_date: '2026-10-01',
-        phase: 'Deploying',
-        replicas: 2,
-        ready_replicas: 1,
-        active_version_id: '22f71c80-39da-4e81-a1c8-64be11904f2a',
-        service_url: 'http://worker-pricing-api.default.svc.cluster.local:8080',
-        public_url: `${origin}/w/pricing-api`,
-        bindings: [
-          { name: 'DEFAULT_TIER', type: 'plain_text', text: 'enterprise' },
-          { name: 'BILLING_API', type: 'custom_billing_http', config: { mode: 'rpc' } },
-        ],
-        secret_names: [],
-        updated_at: new Date(now - 42 * 1000).toISOString(),
-        message: 'Rolling update: 1/2 pods ready',
-        modules: [{ name: 'index.js', type: 'esm', content: PRICING_WORKER_CODE }],
-      },
-    ],
   ]);
 
   const secrets = new Map<string, Map<string, string>>([
     ['hello-custom-binding', new Map([['API_SECRET', 'sk_live_demo_123'], ['SIGNING_KEY', 'hmac_k8s_992']])],
     ['edge-auth-gateway', new Map([['JWT_SECRET', 'jwt_super_secret']])],
+    ['edge-storefront', new Map()],
     ['webhook-fanout', new Map([['WEBHOOK_HMAC', 'whsec_demo_441']])],
-    ['pricing-api', new Map()],
   ]);
 
   const bindings = new Map<string, CustomBinding>([
@@ -240,7 +295,6 @@ function createInitialState(): MockState {
         registered: true,
         builtin: true,
         phase: 'Ready',
-        message: 'Built-in Erlang provider active',
       },
     ],
     [
@@ -258,7 +312,6 @@ function createInitialState(): MockState {
         registered: true,
         builtin: true,
         phase: 'Ready',
-        message: 'ETS table online',
       },
     ],
     [
@@ -276,7 +329,6 @@ function createInitialState(): MockState {
         registered: true,
         builtin: true,
         phase: 'Ready',
-        message: 'Erlang pg group online',
       },
     ],
     [
@@ -294,7 +346,6 @@ function createInitialState(): MockState {
         registered: true,
         builtin: false,
         phase: 'Ready',
-        message: 'Synced to Erlang RPC',
       },
     ],
     [
@@ -313,7 +364,6 @@ function createInitialState(): MockState {
         registered: true,
         builtin: false,
         phase: 'Ready',
-        message: 'Synced to Erlang RPC',
       },
     ],
   ]);
@@ -326,10 +376,7 @@ function createInitialState(): MockState {
           scriptName: 'hello-custom-binding',
           outcome: 'ok',
           eventTimestamp: now - 54000,
-          event: {
-            request: { method: 'GET', url: `${origin}/w/hello-custom-binding/` },
-            response: { status: 200 },
-          },
+          event: { request: { method: 'GET', url: `${origin}/w/hello-custom-binding/` }, response: { status: 200 } },
           logs: [
             { level: 'log', message: ['[hello-custom-binding] GET /'], timestamp: now - 53990 },
             { level: 'info', message: ['RPC env.STATE.incr("hits", 1) -> 41 (0.8ms)'], timestamp: now - 53985 },
@@ -339,46 +386,9 @@ function createInitialState(): MockState {
         {
           scriptName: 'hello-custom-binding',
           outcome: 'ok',
-          eventTimestamp: now - 21000,
-          event: {
-            request: { method: 'GET', url: `${origin}/w/hello-custom-binding/health` },
-            response: { status: 200 },
-          },
-          logs: [
-            { level: 'log', message: ['[hello-custom-binding] GET /health'], timestamp: now - 20994 },
-          ],
-          exceptions: [],
-        },
-        {
-          scriptName: 'hello-custom-binding',
-          outcome: 'ok',
-          eventTimestamp: now - 7000,
-          event: {
-            request: { method: 'POST', url: `${origin}/w/hello-custom-binding/echo` },
-            response: { status: 200 },
-          },
-          logs: [
-            { level: 'log', message: ['[hello-custom-binding] POST /echo'], timestamp: now - 6992 },
-            { level: 'warn', message: ['Slow client header x-debug=true enabled'], timestamp: now - 6988 },
-          ],
-          exceptions: [],
-        },
-      ],
-    ],
-    [
-      'edge-auth-gateway',
-      [
-        {
-          scriptName: 'edge-auth-gateway',
-          outcome: 'ok',
-          eventTimestamp: now - 14000,
-          event: {
-            request: { method: 'GET', url: `${origin}/w/edge-auth-gateway/v1/me` },
-            response: { status: 200 },
-          },
-          logs: [
-            { level: 'info', message: ['[edge-auth-gateway] validating request', '/v1/me'], timestamp: now - 13995 },
-          ],
+          eventTimestamp: now - 12000,
+          event: { request: { method: 'GET', url: `${origin}/w/hello-custom-binding/health` }, response: { status: 200 } },
+          logs: [{ level: 'log', message: ['[hello-custom-binding] GET /health'], timestamp: now - 11994 }],
           exceptions: [],
         },
       ],
@@ -388,25 +398,385 @@ function createInitialState(): MockState {
   const kvStore = new Map<string, unknown>([
     ['demo:hits', 42],
     ['demo:greeting', 'hello from Erlang ETS'],
-    ['hello-demo:hits', 42],
   ]);
 
   const pubsubTopics = new Map([
     [
       'webhooks.inbound',
-      [
-        { seq: 1, timestamp_ms: now - 120000, worker: 'webhook-fanout', payload: { event: 'deploy.succeeded', worker: 'hello-custom-binding' } },
-      ],
+      [{ seq: 1, timestamp_ms: now - 120000, worker: 'webhook-fanout', payload: { event: 'deploy.succeeded' } }],
+    ],
+  ]);
+
+  // Phase 4 Auth state
+  const adminUser: AuthUser = {
+    id: 'usr-admin-01',
+    username: 'admin',
+    email: 'admin@workerd.local',
+    display_name: 'Platform Admin',
+    role: 'admin',
+    provider: 'oidc',
+    groups: ['workerd-admins', 'platform-eng'],
+    created_at: new Date(now - 14 * 86400 * 1000).toISOString(),
+  };
+
+  const users: AuthUser[] = [
+    adminUser,
+    {
+      id: 'usr-dev-02',
+      username: 'alice',
+      email: 'alice@acme.io',
+      display_name: 'Alice Chen',
+      role: 'developer',
+      provider: 'local',
+      groups: ['workerd-devs'],
+      created_at: new Date(now - 5 * 86400 * 1000).toISOString(),
+    },
+    {
+      id: 'usr-view-03',
+      username: 'sre-bot',
+      email: 'sre-viewer@acme.io',
+      display_name: 'SRE Observer',
+      role: 'viewer',
+      provider: 'saml',
+      groups: ['sre-readonly'],
+      created_at: new Date(now - 2 * 86400 * 1000).toISOString(),
+    },
+  ];
+
+  const tokens: PersonalAccessToken[] = [
+    {
+      id: 'pat-01',
+      name: 'github-actions-deploy',
+      prefix: 'wkd_pat_8a9f',
+      role: 'developer',
+      created_at: new Date(now - 10 * 86400 * 1000).toISOString(),
+      expires_at: new Date(now + 80 * 86400 * 1000).toISOString(),
+      last_used_at: new Date(now - 18 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'pat-02',
+      name: 'wrangler-cli-laptop',
+      prefix: 'wkd_pat_3c12',
+      role: 'admin',
+      created_at: new Date(now - 3 * 86400 * 1000).toISOString(),
+      expires_at: new Date(now + 27 * 86400 * 1000).toISOString(),
+      last_used_at: new Date(now - 4 * 60 * 1000).toISOString(),
+    },
+  ];
+
+  // Phase 4 Native Resources state
+  const kvNamespaces = new Map<string, { info: KvNamespaceInfo; entries: Map<string, KvKeyEntry> }>([
+    [
+      'app-kv-prod',
+      {
+        info: { id: 'app-kv-prod', title: 'APP_KV (Global CRDT)', key_count: 4 },
+        entries: new Map<string, KvKeyEntry>([
+          [
+            'feature:banner',
+            {
+              name: 'feature:banner',
+              value: JSON.stringify({ enabled: true, text: 'Multi-POP Edge Federation Live' }),
+              origin_pop: 'pop-iad',
+              hlc: { wall_ms: now - 120000, logical: 2, pop_id: 'pop-iad' },
+            },
+          ],
+          [
+            'config:rate-limit',
+            {
+              name: 'config:rate-limit',
+              value: '{"rpm": 1200, "burst": 200}',
+              origin_pop: 'pop-lhr',
+              hlc: { wall_ms: now - 48000, logical: 0, pop_id: 'pop-lhr' },
+            },
+          ],
+          [
+            'pricing:currency-eur',
+            {
+              name: 'pricing:currency-eur',
+              value: '0.924',
+              origin_pop: 'pop-lhr',
+              hlc: { wall_ms: now - 19000, logical: 1, pop_id: 'pop-lhr' },
+            },
+          ],
+          [
+            'edge:canary-cohort',
+            {
+              name: 'edge:canary-cohort',
+              value: 'apac-beta-2026',
+              origin_pop: 'pop-nrt',
+              hlc: { wall_ms: now - 6500, logical: 0, pop_id: 'pop-nrt' },
+            },
+          ],
+        ]),
+      },
     ],
     [
-      'orders.created',
+      'sessions-kv',
+      {
+        info: { id: 'sessions-kv', title: 'SESSIONS_KV', key_count: 2 },
+        entries: new Map<string, KvKeyEntry>([
+          [
+            'sess:9f21a0',
+            {
+              name: 'sess:9f21a0',
+              value: '{"user":"alice@acme.io","role":"developer"}',
+              expiration: Math.floor(now / 1000) + 3600,
+              origin_pop: 'pop-iad',
+              hlc: { wall_ms: now - 90000, logical: 0, pop_id: 'pop-iad' },
+            },
+          ],
+          [
+            'sess:4c88b2',
+            {
+              name: 'sess:4c88b2',
+              value: '{"user":"bob@acme.io","role":"viewer"}',
+              expiration: Math.floor(now / 1000) + 1800,
+              origin_pop: 'pop-nrt',
+              hlc: { wall_ms: now - 31000, logical: 3, pop_id: 'pop-nrt' },
+            },
+          ],
+        ]),
+      },
+    ],
+  ]);
+
+  const r2Buckets = new Map<string, { info: R2BucketInfo; objects: Map<string, R2ObjectEntry> }>([
+    [
+      'media-assets',
+      {
+        info: { name: 'media-assets', creation_date: new Date(now - 9 * 86400 * 1000).toISOString(), object_count: 3, total_bytes: 18420 },
+        objects: new Map<string, R2ObjectEntry>([
+          [
+            'brand/logo.svg',
+            {
+              key: 'brand/logo.svg',
+              size: 1420,
+              etag: 'd41d8cd98f00b204',
+              content_type: 'image/svg+xml',
+              uploaded: new Date(now - 3600 * 1000).toISOString(),
+              body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#f6821f" d="M17.5 5L8 18h7l-1.5 9L24 14h-7z"/></svg>',
+            },
+          ],
+          [
+            'manifests/catalog.json',
+            {
+              key: 'manifests/catalog.json',
+              size: 4820,
+              etag: '88fa10bc91a20e31',
+              content_type: 'application/json',
+              uploaded: new Date(now - 18 * 60 * 1000).toISOString(),
+              body: JSON.stringify({ version: '2026.12', skus: ['edge-pro', 'edge-enterprise', 'kv-global'] }, null, 2),
+            },
+          ],
+          [
+            'docs/welcome.txt',
+            {
+              key: 'docs/welcome.txt',
+              size: 12180,
+              etag: '11c9a0e4f29018ba',
+              content_type: 'text/plain',
+              uploaded: new Date(now - 4 * 60 * 1000).toISOString(),
+              body: 'Welcome to workerd-operator R2 object storage backed by Erlang/OTP!',
+            },
+          ],
+        ]),
+      },
+    ],
+    [
+      'worker-backups',
+      {
+        info: { name: 'worker-backups', creation_date: new Date(now - 2 * 86400 * 1000).toISOString(), object_count: 1, total_bytes: 2048 },
+        objects: new Map<string, R2ObjectEntry>([
+          [
+            'snapshots/2026-12-08.json',
+            {
+              key: 'snapshots/2026-12-08.json',
+              size: 2048,
+              etag: '551e9a81cc103f29',
+              content_type: 'application/json',
+              uploaded: new Date(now - 90 * 60 * 1000).toISOString(),
+              body: JSON.stringify({ snapshot: '2026-12-08', pops: ['pop-iad', 'pop-lhr', 'pop-nrt'] }, null, 2),
+            },
+          ],
+        ]),
+      },
+    ],
+  ]);
+
+  const d1Databases = new Map<string, { info: D1DatabaseInfo; rows: Record<string, unknown>[] }>([
+    [
+      'd1-orders-prod',
+      {
+        info: { uuid: 'd1-orders-prod', name: 'orders-db', version: 'production', tables: ['orders', 'customers'] },
+        rows: [
+          { id: 1042, customer: 'acme-corp', region: 'us-east', status: 'paid', total_cents: 24900 },
+          { id: 1043, customer: 'nordic-cloud', region: 'eu-west', status: 'paid', total_cents: 89000 },
+          { id: 1044, customer: 'tokyo-labs', region: 'ap-northeast', status: 'processing', total_cents: 15900 },
+          { id: 1045, customer: 'vertex-ai', region: 'us-east', status: 'paid', total_cents: 49900 },
+        ],
+      },
+    ],
+    [
+      'd1-users-prod',
+      {
+        info: { uuid: 'd1-users-prod', name: 'users-db', version: 'production', tables: ['accounts', 'audit_log'] },
+        rows: [
+          { id: 1, email: 'admin@workerd.local', plan: 'enterprise', active: 1 },
+          { id: 2, email: 'alice@acme.io', plan: 'pro', active: 1 },
+        ],
+      },
+    ],
+  ]);
+
+  const doNamespaces: DurableObjectNamespaceInfo[] = [
+    {
+      id: 'do-ratelimiter',
+      name: 'API_LIMITER_DO',
+      class_name: 'RateLimiterDO',
+      script_name: 'edge-auth-gateway',
+      backend: 'sqlite',
+      active_objects: 14,
+      object_ids: ['tenant:acme-corp', 'tenant:nordic-cloud', 'ip:203.0.113.42'],
+    },
+    {
+      id: 'do-chatroom',
+      name: 'CHAT_ROOM',
+      class_name: 'ChatRoom',
+      script_name: 'realtime-collab',
+      backend: 'rpc',
+      active_objects: 6,
+      object_ids: ['room:general', 'room:incident-42', 'room:deploy-feed'],
+    },
+  ];
+
+  const queues = new Map<string, QueueInfo>([
+    ['email-jobs', { name: 'email-jobs', producers: ['webhook-fanout', 'edge-storefront'], consumers: ['webhook-fanout'], depth: 3, delivered: 1428, dead_letter: 0 }],
+    ['audit-events', { name: 'audit-events', producers: ['edge-auth-gateway'], consumers: ['audit-sink'], depth: 12, delivered: 8912, dead_letter: 1 }],
+  ]);
+
+  const analytics = new Map<string, AnalyticsDataPoint[]>([
+    [
+      'edge_requests',
       [
-        { seq: 1, timestamp_ms: now - 45000, worker: 'checkout-worker', payload: { orderId: 'ord_9018', total: 129.0 } },
+        { dataset: 'edge_requests', timestamp_ms: now - 4000, indexes: ['edge-auth-gateway'], blobs: ['/v1/me', 'GET', 'pop-iad'], doubles: [200, 1.4] },
+        { dataset: 'edge_requests', timestamp_ms: now - 9500, indexes: ['edge-storefront'], blobs: ['/checkout', 'POST', 'pop-lhr'], doubles: [201, 4.8] },
+        { dataset: 'edge_requests', timestamp_ms: now - 16000, indexes: ['hello-custom-binding'], blobs: ['/', 'GET', 'pop-nrt'], doubles: [200, 0.9] },
+        { dataset: 'edge_requests', timestamp_ms: now - 24000, indexes: ['edge-auth-gateway'], blobs: ['/v1/token', 'POST', 'pop-iad'], doubles: [429, 0.5] },
       ],
     ],
   ]);
 
-  return { workers, secrets, bindings, logs, kvStore, pubsubTopics, hitCounter: 42 };
+  // Phase 4 Multi-POP Federation state (3 POPs)
+  const popStatus: PopStatusResponse = {
+    pop_id: 'pop-iad',
+    region: 'us-east',
+    priority: 100,
+    public_url: origin,
+    federation_enabled: true,
+    local_leader: 'workerd_rpc@workerd-rpc-0.workerd-system.svc.cluster.local',
+    is_local_leader: true,
+    local_term: 3,
+    global_leader_pop: 'pop-iad',
+    is_global_leader: true,
+    global_term: 7,
+    lease_expires_at_ms: now + 14500,
+    peers: [
+      {
+        id: 'pop-lhr',
+        region: 'eu-west',
+        endpoint: 'https://pop-lhr-rpc.edge.example.com:8081',
+        priority: 90,
+        status: 'healthy',
+        latency_ms: 74,
+        last_seen_ms: now - 1200,
+        is_global_leader: false,
+        kv_digest: 'sha256:9f2a8c1e',
+        kv_lag_ms: 82,
+        replicated_versions: 4,
+      },
+      {
+        id: 'pop-nrt',
+        region: 'ap-northeast',
+        endpoint: 'https://pop-nrt-rpc.edge.example.com:8081',
+        priority: 80,
+        status: 'healthy',
+        latency_ms: 148,
+        last_seen_ms: now - 1800,
+        is_global_leader: false,
+        kv_digest: 'sha256:9f2a8c1e',
+        kv_lag_ms: 156,
+        replicated_versions: 4,
+      },
+    ],
+    kv_stats: {
+      entries: 6,
+      tombstones: 1,
+      sync_count: 148,
+      digest: 'sha256:9f2a8c1e',
+      last_sync_ms: now - 2100,
+    },
+    version_count: 4,
+  };
+
+  const replicatedVersions: ReplicatedWorkerVersion[] = [
+    {
+      script_name: 'hello-custom-binding',
+      namespace: 'default',
+      version_id: 'a7c0659e-b091-48be-9f92-e6431e4ba565',
+      format: 'esm',
+      origin_pop: 'pop-iad',
+      hlc: { wall_ms: now - 6 * 60 * 1000, logical: 1, pop_id: 'pop-iad' },
+      replicas: 2,
+    },
+    {
+      script_name: 'edge-auth-gateway',
+      namespace: 'default',
+      version_id: 'e31b890f-9a21-4d33-bc19-0018a912cd41',
+      format: 'esm',
+      origin_pop: 'pop-iad',
+      hlc: { wall_ms: now - 28 * 60 * 1000, logical: 0, pop_id: 'pop-iad' },
+      replicas: 3,
+    },
+    {
+      script_name: 'edge-storefront',
+      namespace: 'default',
+      version_id: '77b12c9a-310e-4d19-b530-91a30f8e1201',
+      format: 'esm',
+      origin_pop: 'pop-lhr',
+      hlc: { wall_ms: now - 52 * 60 * 1000, logical: 2, pop_id: 'pop-lhr' },
+      replicas: 2,
+    },
+    {
+      script_name: 'webhook-fanout',
+      namespace: 'default',
+      version_id: '9c044fa1-552e-4f10-8102-772b0f3e1911',
+      format: 'esm',
+      origin_pop: 'pop-nrt',
+      hlc: { wall_ms: now - 2 * 3600 * 1000, logical: 0, pop_id: 'pop-nrt' },
+      replicas: 1,
+    },
+  ];
+
+  return {
+    workers,
+    secrets,
+    bindings,
+    logs,
+    kvStore,
+    pubsubTopics,
+    hitCounter: 42,
+    currentUser: adminUser,
+    users,
+    tokens,
+    kvNamespaces,
+    r2Buckets,
+    d1Databases,
+    doNamespaces,
+    queues,
+    analytics,
+    popStatus,
+    replicatedVersions,
+  };
 }
 
 let state: MockState | null = null;
@@ -438,7 +808,7 @@ export const mockApi = {
         node: 'workerd_rpc@workerd-rpc-0.workerd-system.svc.cluster.local',
         otp_release: '29',
         uptime_ms: Date.now() - START_TIME,
-        processes: 112 + s.workers.size * 3,
+        processes: 128 + s.workers.size * 3,
         registered_bindings: s.bindings.size,
         active_routes: s.workers.size,
         tail_subscribers: 2,
@@ -449,6 +819,14 @@ export const mockApi = {
         subdomain: 'workerd-local',
         public_base_url: origin,
         public_domain: 'workers.k8s.local',
+        auth_url: `${origin}/oauth2/auth`,
+        token_url: `${origin}/oauth2/token`,
+        revoke_url: `${origin}/oauth2/revoke`,
+      },
+      pop: {
+        pop_id: s.popStatus.pop_id,
+        region: s.popStatus.region,
+        is_global_leader: s.popStatus.is_global_leader,
       },
     };
     const rpcStatus: RpcStatusResponse = {
@@ -457,7 +835,7 @@ export const mockApi = {
         node: 'workerd_rpc@workerd-rpc-0.workerd-system.svc.cluster.local',
         otp_release: '29',
         uptime_ms: Date.now() - START_TIME,
-        processes: 112 + s.workers.size * 3,
+        processes: 128 + s.workers.size * 3,
         registered_bindings: s.bindings.size,
         active_routes: routes.length,
         tail_subscribers: 2,
@@ -472,7 +850,39 @@ export const mockApi = {
       ({ modules: _m, versions: _v, deployments: _d, ...summary }) => summary
     );
     const bindings: CustomBinding[] = Array.from(s.bindings.values());
-    return { health, rpcStatus, workers, bindings };
+    const authProviders: AuthProvidersResponse = {
+      auth_enabled: true,
+      auth_mode: 'optional',
+      local: true,
+      oidc: { enabled: true, name: 'Okta SSO', login_url: '/auth/oidc/login' },
+      saml: {
+        enabled: true,
+        name: 'Okta SAML 2.0',
+        login_url: '/auth/saml/login',
+        metadata_url: '/auth/saml/metadata',
+      },
+      wrangler_oauth: {
+        auth_url: `${origin}/oauth2/auth`,
+        token_url: `${origin}/oauth2/token`,
+        revoke_url: `${origin}/oauth2/revoke`,
+      },
+    };
+    const authMe: AuthMeResponse = {
+      authenticated: Boolean(s.currentUser),
+      auth_enabled: true,
+      auth_mode: 'optional',
+      user: s.currentUser,
+    };
+    return {
+      health,
+      rpcStatus,
+      workers,
+      bindings,
+      authProviders,
+      authMe,
+      popStatus: { ...s.popStatus, lease_expires_at_ms: Date.now() + 13200 },
+      replicatedVersions: [...s.replicatedVersions],
+    };
   },
 
   async getHealth(): Promise<HealthResponse> {
@@ -504,15 +914,16 @@ export const mockApi = {
   },
 
   async saveWorker(req: CreateWorkerRequest): Promise<WorkerDetail> {
-    await delay(180);
+    await delay(140);
     const s = getState();
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787';
     const existing = s.workers.get(req.name);
     const versionId = crypto.randomUUID ? crypto.randomUUID() : `ver-${Date.now().toString(16)}`;
     const mainModule = req.main_module || existing?.main_module || 'index.js';
-    const modules = req.modules && req.modules.length > 0
-      ? req.modules
-      : [{ name: mainModule, type: req.format || 'esm', content: req.code }];
+    const modules =
+      req.modules && req.modules.length > 0
+        ? req.modules
+        : [{ name: mainModule, type: req.format || 'esm', content: req.code }];
 
     const secMap = s.secrets.get(req.name) ?? new Map<string, string>();
     s.secrets.set(req.name, secMap);
@@ -530,13 +941,15 @@ export const mockApi = {
       active_version_id: versionId,
       service_url: `http://worker-${req.name}.default.svc.cluster.local:8080`,
       public_url: `${origin}/w/${req.name}`,
+      origin_pop: s.popStatus.pop_id,
       bindings: req.bindings ?? existing?.bindings ?? [],
+      crons: req.crons ?? existing?.crons ?? [],
       secret_names: Array.from(secMap.keys()),
       updated_at: new Date().toISOString(),
       message: 'Deployment ready',
       modules,
       versions: [
-        { id: versionId, number: (existing?.versions?.length ?? 0) + 1, created_on: new Date().toISOString() },
+        { id: versionId, number: (existing?.versions?.length ?? 0) + 1, origin_pop: s.popStatus.pop_id, created_on: new Date().toISOString() },
         ...(existing?.versions ?? []),
       ],
       deployments: [
@@ -552,11 +965,25 @@ export const mockApi = {
 
     s.workers.set(req.name, updated);
     if (!s.logs.has(req.name)) s.logs.set(req.name, []);
+    // Replicate version across POPs
+    s.replicatedVersions = [
+      {
+        script_name: updated.name,
+        namespace: updated.namespace,
+        version_id: versionId,
+        format: updated.format,
+        origin_pop: s.popStatus.pop_id,
+        hlc: { wall_ms: Date.now(), logical: 0, pop_id: s.popStatus.pop_id },
+        replicas: updated.replicas,
+      },
+      ...s.replicatedVersions.filter((v) => v.script_name !== updated.name),
+    ];
+    s.popStatus.version_count = s.replicatedVersions.length;
     return updated;
   },
 
   async deleteWorker(name: string): Promise<void> {
-    await delay(120);
+    await delay(100);
     const s = getState();
     s.workers.delete(name);
     s.secrets.delete(name);
@@ -565,7 +992,7 @@ export const mockApi = {
 
   async invokeWorker(name: string, req: InvokeWorkerRequest): Promise<InvokeWorkerResponse> {
     const start = performance.now();
-    await delay(45 + Math.floor(Math.random() * 55));
+    await delay(35 + Math.floor(Math.random() * 45));
     const s = getState();
     const w = s.workers.get(name);
     if (!w) {
@@ -579,38 +1006,18 @@ export const mockApi = {
 
     s.hitCounter += 1;
     const path = req.path.startsWith('/') ? req.path : `/${req.path}`;
-    let status = 200;
-    let payload: unknown;
-
-    if (path === '/health') {
-      payload = { ok: true, worker: name, version: w.active_version_id.slice(0, 8) };
-    } else if (name === 'hello-custom-binding') {
-      payload = {
-        greeting: 'Hello from workerd-operator on Kubernetes!',
-        hasSecret: (s.secrets.get(name)?.size ?? 0) > 0,
-        hits: s.hitCounter,
-        sum: s.hitCounter + 41,
-        echo: {
-          args: ['hello', { path, hits: s.hitCounter }],
-          worker: name,
-          binding: 'ECHO',
-          config: { label: 'k8s-demo' },
-        },
-      };
-    } else if (name === 'webhook-fanout' && req.method.toUpperCase() === 'POST') {
-      status = 202;
-      payload = { accepted: true, published: true, topic: 'webhooks.inbound', seq: s.hitCounter };
-    } else {
-      payload = {
-        worker: name,
-        method: req.method.toUpperCase(),
-        path,
-        receivedHeaders: req.headers,
-        receivedBody: req.body ? (() => { try { return JSON.parse(req.body); } catch { return req.body; } })() : null,
-        runtime: 'cloudflare/workerd:1.20261207.1',
-        rpcNode: 'workerd_rpc@workerd-rpc-0',
-      };
-    }
+    const payload =
+      path === '/health'
+        ? { ok: true, worker: name, pop: s.popStatus.pop_id }
+        : {
+            worker: name,
+            pop: s.popStatus.pop_id,
+            method: req.method.toUpperCase(),
+            path,
+            hits: s.hitCounter,
+            bindingsCount: w.bindings.length,
+            runtime: 'cloudflare/workerd:1.20261207.1',
+          };
 
     const duration_ms = Math.max(2, Math.round(performance.now() - start));
     const trace: TraceItem = {
@@ -619,12 +1026,9 @@ export const mockApi = {
       eventTimestamp: Date.now(),
       event: {
         request: { method: req.method.toUpperCase(), url: `${w.public_url}${path}`, headers: req.headers },
-        response: { status },
+        response: { status: 200 },
       },
-      logs: [
-        { level: 'log', message: [`[${name}] ${req.method.toUpperCase()} ${path}`], timestamp: Date.now() },
-        { level: 'info', message: [`Completed in ${duration_ms}ms with HTTP ${status}`], timestamp: Date.now() + 1 },
-      ],
+      logs: [{ level: 'log', message: [`[${name}] ${req.method.toUpperCase()} ${path} (${duration_ms}ms)`], timestamp: Date.now() }],
       exceptions: [],
     };
     const list = s.logs.get(name) ?? [];
@@ -632,12 +1036,11 @@ export const mockApi = {
     s.logs.set(name, list.slice(-100));
 
     return {
-      status,
+      status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
         'x-workerd-worker': name,
-        'x-workerd-version': w.active_version_id.slice(0, 8),
-        'x-rpc-latency-ms': String(Math.max(1, Math.floor(duration_ms / 4))),
+        'x-workerd-pop': s.popStatus.pop_id,
       },
       body: JSON.stringify(payload, null, 2),
       duration_ms,
@@ -650,7 +1053,6 @@ export const mockApi = {
   },
 
   async putSecret(name: string, key: string, value: string): Promise<void> {
-    await delay(90);
     const s = getState();
     const secMap = s.secrets.get(name) ?? new Map<string, string>();
     secMap.set(key, value);
@@ -665,7 +1067,6 @@ export const mockApi = {
   },
 
   async deleteSecret(name: string, key: string): Promise<void> {
-    await delay(90);
     const s = getState();
     const secMap = s.secrets.get(name);
     if (secMap) {
@@ -683,13 +1084,11 @@ export const mockApi = {
   },
 
   subscribeLogs(name: string, onEvent: (item: TraceItem) => void): () => void {
-    const paths = ['/', '/health', '/api/v1/status', '/echo?trace=1'];
-    const levels: Array<'log' | 'info' | 'warn'> = ['log', 'info', 'log', 'warn'];
+    const paths = ['/', '/health', '/api/v1/status'];
     const timer = window.setInterval(() => {
       const s = getState();
       const w = s.workers.get(name);
       const p = paths[Math.floor(Math.random() * paths.length)];
-      const lvl = levels[Math.floor(Math.random() * levels.length)];
       const item: TraceItem = {
         scriptName: name,
         outcome: 'ok',
@@ -698,17 +1097,7 @@ export const mockApi = {
           request: { method: 'GET', url: `${w?.public_url || `http://localhost:8787/w/${name}`}${p}` },
           response: { status: 200 },
         },
-        logs: [
-          {
-            level: lvl,
-            message: [
-              lvl === 'warn'
-                ? `[${name}] cache miss for ${p}, falling back to Erlang RPC`
-                : `[${name}] handled GET ${p} via workerd-rpc (1.2ms)`,
-            ],
-            timestamp: Date.now(),
-          },
-        ],
+        logs: [{ level: 'info', message: [`[${name}] handled GET ${p} in ${s.popStatus.pop_id} (1.1ms)`], timestamp: Date.now() }],
         exceptions: [],
       };
       const existing = s.logs.get(name) ?? [];
@@ -724,7 +1113,7 @@ export const mockApi = {
   },
 
   async saveBinding(req: CreateBindingRequest): Promise<CustomBinding> {
-    await delay(140);
+    await delay(100);
     const s = getState();
     const existing = s.bindings.get(req.name);
     const created: CustomBinding = {
@@ -742,26 +1131,23 @@ export const mockApi = {
       registered: true,
       builtin: existing?.builtin ?? false,
       phase: 'Ready',
-      message: 'Synced to Erlang RPC',
     };
     s.bindings.set(created.name, created);
     return created;
   },
 
   async deleteBinding(name: string): Promise<void> {
-    await delay(100);
     getState().bindings.delete(name);
   },
 
   async testBinding(bindingTypeOrName: string, req: BindingTestRequest): Promise<BindingTestResponse> {
     const start = performance.now();
-    await delay(18 + Math.floor(Math.random() * 24));
+    await delay(18);
     const s = getState();
     const binding =
       Array.from(s.bindings.values()).find(
         (b) => b.binding_type === bindingTypeOrName || b.name === bindingTypeOrName
       ) ?? null;
-
     if (!binding) {
       return {
         ok: false,
@@ -769,86 +1155,366 @@ export const mockApi = {
         duration_ms: Math.max(1, Math.round(performance.now() - start)),
       };
     }
-
     const args = Array.isArray(req.args) ? req.args : [];
     const method = req.method;
     let result: unknown;
-
     if (binding.provider_kind === 'echo') {
-      if (method === 'ping') {
-        result = { pong: true, node: 'workerd_rpc@workerd-rpc-0', timestamp_ms: Date.now() };
-      } else if (method === 'add') {
-        result = Number(args[0] ?? 0) + Number(args[1] ?? 0);
-      } else if (method === 'info') {
-        result = {
-          worker: req.worker || 'ui-tester',
-          binding_name: req.binding_name || binding.binding_type.toUpperCase(),
-          binding_type: binding.binding_type,
-          config: { ...(binding.default_config || {}), ...(req.config || {}) },
-          otp_release: '29',
-        };
-      } else {
-        result = {
-          args,
-          worker: req.worker || 'ui-tester',
-          binding: req.binding_name || binding.binding_type.toUpperCase(),
-          config: { ...(binding.default_config || {}), ...(req.config || {}) },
-        };
-      }
+      if (method === 'ping') result = { pong: true, node: s.popStatus.local_leader, pop: s.popStatus.pop_id, timestamp_ms: Date.now() };
+      else if (method === 'add') result = Number(args[0] ?? 0) + Number(args[1] ?? 0);
+      else result = { args, worker: req.worker || 'ui-tester', binding: binding.binding_type, config: req.config || {} };
     } else if (binding.provider_kind === 'kv' || binding.provider_kind === 'redis') {
       const key = String(args[0] ?? 'demo:key');
-      if (method === 'get') {
-        result = s.kvStore.has(key) ? s.kvStore.get(key) : null;
-      } else if (method === 'put' || method === 'set') {
-        s.kvStore.set(key, args[1] ?? '');
-        result = true;
-      } else if (method === 'delete' || method === 'del') {
-        s.kvStore.delete(key);
-        result = true;
-      } else if (method === 'incr') {
-        const delta = Number(args[1] ?? 1);
-        const cur = Number(s.kvStore.get(key) ?? 0);
-        const next = cur + delta;
-        s.kvStore.set(key, next);
-        result = next;
-      } else if (method === 'list') {
-        const prefix = String(args[0] ?? '');
-        result = Array.from(s.kvStore.keys()).filter((k) => k.startsWith(prefix));
-      } else {
-        result = { ok: true, command: method, args };
-      }
+      if (method === 'get') result = s.kvStore.has(key) ? s.kvStore.get(key) : null;
+      else if (method === 'put' || method === 'set') { s.kvStore.set(key, args[1] ?? ''); result = true; }
+      else if (method === 'delete' || method === 'del') { s.kvStore.delete(key); result = true; }
+      else if (method === 'incr') { const next = Number(s.kvStore.get(key) ?? 0) + Number(args[1] ?? 1); s.kvStore.set(key, next); result = next; }
+      else result = Array.from(s.kvStore.keys());
     } else if (binding.provider_kind === 'pubsub') {
-      if (method === 'topics') {
-        result = Array.from(s.pubsubTopics.keys());
-      } else if (method === 'publish') {
+      if (method === 'topics') result = Array.from(s.pubsubTopics.keys());
+      else if (method === 'publish') {
         const topic = String(args[0] ?? 'events');
         const list = s.pubsubTopics.get(topic) ?? [];
         const seq = list.length + 1;
-        list.push({ seq, timestamp_ms: Date.now(), worker: req.worker || 'ui-tester', payload: args[1] ?? {} });
+        list.push({ seq, timestamp_ms: Date.now(), worker: 'ui-tester', payload: args[1] ?? {} });
         s.pubsubTopics.set(topic, list);
         result = { published: true, topic, seq };
-      } else if (method === 'history') {
-        const topic = String(args[0] ?? 'orders.created');
-        result = s.pubsubTopics.get(topic) ?? [];
-      } else {
-        result = { ok: true, method, args };
-      }
+      } else result = s.pubsubTopics.get(String(args[0] ?? 'webhooks.inbound')) ?? [];
     } else {
-      result = {
-        dispatched: true,
-        provider: binding.provider_kind,
-        endpoint: binding.endpoint || 'erlang-internal',
-        method,
-        args,
-        config: { ...(binding.default_config || {}), ...(req.config || {}) },
-        timestamp_ms: Date.now(),
-      };
+      result = { dispatched: true, provider: binding.provider_kind, method, args, timestamp_ms: Date.now() };
     }
+    return { ok: true, result, duration_ms: Math.max(1, Math.round(performance.now() - start)) };
+  },
 
-    return {
-      ok: true,
-      result,
-      duration_ms: Math.max(1, Math.round(performance.now() - start)),
+  /* ==================== Phase 4 Auth ==================== */
+  async getAuthProviders(): Promise<AuthProvidersResponse> {
+    return this.getInitialSnapshot().authProviders;
+  },
+
+  async getAuthMe(): Promise<AuthMeResponse> {
+    return this.getInitialSnapshot().authMe;
+  },
+
+  async login(username: string, password: string): Promise<AuthUser> {
+    await delay(120);
+    if (!username.trim() || !password) throw new Error('Username and password are required');
+    const s = getState();
+    const existing = s.users.find((u) => u.username === username.trim() || u.email === username.trim());
+    const user: AuthUser = existing ?? {
+      id: `usr-${Date.now()}`,
+      username: username.trim(),
+      email: `${username.trim()}@workerd.local`,
+      display_name: username.trim(),
+      role: 'admin',
+      provider: 'local',
+      groups: ['workerd-admins'],
     };
+    s.currentUser = user;
+    return user;
+  },
+
+  async logout(): Promise<void> {
+    getState().currentUser = null;
+  },
+
+  async listUsers(): Promise<AuthUser[]> {
+    return [...getState().users];
+  },
+
+  async createUser(req: { username: string; email: string; display_name: string; password: string; role: UserRole }): Promise<AuthUser> {
+    const s = getState();
+    const created: AuthUser = {
+      id: `usr-${Date.now().toString(36)}`,
+      username: req.username,
+      email: req.email,
+      display_name: req.display_name || req.username,
+      role: req.role,
+      provider: 'local',
+      groups: req.role === 'admin' ? ['workerd-admins'] : ['workerd-devs'],
+      created_at: new Date().toISOString(),
+    };
+    s.users = [...s.users, created];
+    return created;
+  },
+
+  async updateUser(id: string, patch: { role?: UserRole; display_name?: string; password?: string }): Promise<AuthUser> {
+    const s = getState();
+    let updated: AuthUser | null = null;
+    s.users = s.users.map((u) => {
+      if (u.id !== id) return u;
+      updated = { ...u, role: patch.role ?? u.role, display_name: patch.display_name ?? u.display_name };
+      return updated;
+    });
+    if (!updated) throw new Error('User not found');
+    return updated;
+  },
+
+  async deleteUser(id: string): Promise<void> {
+    const s = getState();
+    s.users = s.users.filter((u) => u.id !== id);
+  },
+
+  async listTokens(): Promise<PersonalAccessToken[]> {
+    return [...getState().tokens];
+  },
+
+  async createToken(name: string, expiresInDays = 90): Promise<CreateTokenResponse> {
+    const s = getState();
+    const rand = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    const secret = `wkd_pat_${rand.slice(0, 28)}`;
+    const token: PersonalAccessToken = {
+      id: `pat-${Date.now().toString(36)}`,
+      name,
+      prefix: secret.slice(0, 12),
+      role: s.currentUser?.role || 'admin',
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + expiresInDays * 86400 * 1000).toISOString(),
+    };
+    s.tokens = [token, ...s.tokens];
+    return { token, secret };
+  },
+
+  async deleteToken(id: string): Promise<void> {
+    const s = getState();
+    s.tokens = s.tokens.filter((t) => t.id !== id);
+  },
+
+  getOAuthConsentSync(requestId: string): OAuthConsentRequestInfo {
+    const s = getState();
+    return {
+      request_id: requestId || 'demo-req-wrangler',
+      client_id: '54d11594-84e4-41aa-b438-e81b8fa78ee7',
+      client_name: 'Wrangler CLI',
+      scopes: [
+        'account:read',
+        'user:read',
+        'workers:write',
+        'workers_kv:write',
+        'workers_r2:write',
+        'd1:write',
+        'workers_tail:read',
+      ],
+      redirect_uri: 'http://localhost:8976/oauth/callback',
+      state: 'demo-pkce-state',
+      user: s.currentUser,
+    };
+  },
+
+  async getOAuthConsent(requestId: string): Promise<OAuthConsentRequestInfo> {
+    return this.getOAuthConsentSync(requestId);
+  },
+
+  getDemoResourcesSnapshot() {
+    const s = getState();
+    const kvNamespaces: KvNamespaceInfo[] = Array.from(s.kvNamespaces.values()).map((ns) => ({
+      ...ns.info,
+      key_count: ns.entries.size,
+    }));
+    const firstKvId = kvNamespaces[0]?.id || '';
+    const kvKeys: KvKeyEntry[] = firstKvId
+      ? Array.from(s.kvNamespaces.get(firstKvId)!.entries.values())
+      : [];
+    const d1Dbs: D1DatabaseInfo[] = Array.from(s.d1Databases.values()).map((d) => d.info);
+    const firstD1 = d1Dbs[0]?.uuid || '';
+    const d1SampleRows = firstD1 ? [...(s.d1Databases.get(firstD1)?.rows ?? [])] : [];
+    return { kvNamespaces, firstKvId, kvKeys, d1Dbs, firstD1, d1SampleRows };
+  },
+
+  async submitOAuthConsent(requestId: string, action: 'approve' | 'deny'): Promise<{ redirect_url: string }> {
+    await delay(120);
+    if (action === 'deny') {
+      return { redirect_url: `http://localhost:8976/oauth/callback?error=access_denied&state=${encodeURIComponent(requestId)}` };
+    }
+    return { redirect_url: `http://localhost:8976/oauth/callback?code=wkd_code_demo_${Date.now().toString(36)}&state=${encodeURIComponent(requestId)}` };
+  },
+
+  /* ==================== Phase 4 Native Resources ==================== */
+  async listKvNamespaces(): Promise<KvNamespaceInfo[]> {
+    return Array.from(getState().kvNamespaces.values()).map((ns) => ({
+      ...ns.info,
+      key_count: ns.entries.size,
+    }));
+  },
+
+  async listKvKeys(nsId: string): Promise<KvKeyEntry[]> {
+    const ns = getState().kvNamespaces.get(nsId);
+    return ns ? Array.from(ns.entries.values()) : [];
+  },
+
+  async putKvValue(nsId: string, key: string, value: string, ttlSec?: number): Promise<void> {
+    const s = getState();
+    let ns = s.kvNamespaces.get(nsId);
+    if (!ns) {
+      ns = { info: { id: nsId, title: nsId }, entries: new Map() };
+      s.kvNamespaces.set(nsId, ns);
+    }
+    ns.entries.set(key, {
+      name: key,
+      value,
+      expiration: ttlSec ? Math.floor(Date.now() / 1000) + ttlSec : undefined,
+      origin_pop: s.popStatus.pop_id,
+      hlc: { wall_ms: Date.now(), logical: 0, pop_id: s.popStatus.pop_id },
+    });
+    s.popStatus.kv_stats.entries += 1;
+    s.popStatus.kv_stats.sync_count += 1;
+  },
+
+  async deleteKvValue(nsId: string, key: string): Promise<void> {
+    const s = getState();
+    const ns = s.kvNamespaces.get(nsId);
+    if (ns) {
+      ns.entries.delete(key);
+      s.popStatus.kv_stats.tombstones += 1;
+    }
+  },
+
+  async listR2Buckets(): Promise<R2BucketInfo[]> {
+    return Array.from(getState().r2Buckets.values()).map((b) => {
+      let total = 0;
+      b.objects.forEach((o) => (total += o.size));
+      return { ...b.info, object_count: b.objects.size, total_bytes: total };
+    });
+  },
+
+  async listR2Objects(bucket: string): Promise<R2ObjectEntry[]> {
+    const b = getState().r2Buckets.get(bucket);
+    return b ? Array.from(b.objects.values()) : [];
+  },
+
+  async putR2Object(bucket: string, key: string, body: string, contentType = 'text/plain'): Promise<void> {
+    const s = getState();
+    let b = s.r2Buckets.get(bucket);
+    if (!b) {
+      b = { info: { name: bucket, creation_date: new Date().toISOString() }, objects: new Map() };
+      s.r2Buckets.set(bucket, b);
+    }
+    b.objects.set(key, {
+      key,
+      size: new Blob([body]).size,
+      etag: Math.random().toString(16).slice(2, 18),
+      content_type: contentType,
+      uploaded: new Date().toISOString(),
+      body,
+    });
+  },
+
+  async deleteR2Object(bucket: string, key: string): Promise<void> {
+    getState().r2Buckets.get(bucket)?.objects.delete(key);
+  },
+
+  async listD1Databases(): Promise<D1DatabaseInfo[]> {
+    return Array.from(getState().d1Databases.values()).map((d) => d.info);
+  },
+
+  async queryD1(dbId: string, sql: string): Promise<D1QueryResult> {
+    const start = performance.now();
+    await delay(25);
+    const db = getState().d1Databases.get(dbId);
+    if (!db) return { success: false, results: [], error: `D1 database ${dbId} not found` };
+    const trimmed = sql.trim().toLowerCase();
+    if (trimmed.startsWith('insert')) {
+      const nextId = (db.rows.length ? Number(db.rows[db.rows.length - 1].id ?? 1000) : 1000) + 1;
+      db.rows.push({ id: nextId, customer: 'web-ui-insert', region: getState().popStatus.region, status: 'paid', total_cents: 9900 });
+      return { success: true, results: [], meta: { duration_ms: Math.max(1, Math.round(performance.now() - start)), changes: 1, rows_written: 1 } };
+    }
+    if (trimmed.includes('sqlite_master')) {
+      const tbls = (db.info.tables ?? ['orders']).map((t) => ({ type: 'table', name: t, tbl_name: t }));
+      return { success: true, results: tbls, columns: ['type', 'name', 'tbl_name'], meta: { duration_ms: 1, rows_read: tbls.length } };
+    }
+    const cols = db.rows.length > 0 ? Object.keys(db.rows[0]) : [];
+    return {
+      success: true,
+      results: [...db.rows],
+      columns: cols,
+      meta: { duration_ms: Math.max(1, Math.round(performance.now() - start)), rows_read: db.rows.length, changes: 0 },
+    };
+  },
+
+  async listDoNamespaces(): Promise<DurableObjectNamespaceInfo[]> {
+    return [...getState().doNamespaces];
+  },
+
+  async listQueues(): Promise<QueueInfo[]> {
+    return Array.from(getState().queues.values());
+  },
+
+  async enqueueMessage(queueName: string, _body: unknown): Promise<void> {
+    const s = getState();
+    const q = s.queues.get(queueName);
+    if (q) {
+      q.depth += 1;
+    } else {
+      s.queues.set(queueName, { name: queueName, depth: 1, delivered: 0, producers: ['web-ui'], consumers: [] });
+    }
+  },
+
+  async listAnalyticsDatasets(): Promise<string[]> {
+    return Array.from(getState().analytics.keys());
+  },
+
+  async queryAnalytics(dataset: string): Promise<AnalyticsDataPoint[]> {
+    return [...(getState().analytics.get(dataset) ?? [])];
+  },
+
+  /* ==================== Phase 4 Multi-POP Federation ==================== */
+  async getPopStatus(): Promise<PopStatusResponse> {
+    const s = getState();
+    return { ...s.popStatus, lease_expires_at_ms: Date.now() + 13400 };
+  },
+
+  async getPopVersions(): Promise<ReplicatedWorkerVersion[]> {
+    return [...getState().replicatedVersions];
+  },
+
+  async addPopPeer(peer: { id: string; region: string; endpoint: string; priority: number }): Promise<void> {
+    const s = getState();
+    const next: PopPeerInfo = {
+      ...peer,
+      status: 'healthy',
+      latency_ms: 62,
+      last_seen_ms: Date.now(),
+      is_global_leader: false,
+      kv_digest: s.popStatus.kv_stats.digest,
+      kv_lag_ms: 48,
+      replicated_versions: s.replicatedVersions.length,
+    };
+    s.popStatus.peers = [...s.popStatus.peers.filter((p) => p.id !== peer.id), next];
+  },
+
+  async deletePopPeer(id: string): Promise<void> {
+    const s = getState();
+    s.popStatus.peers = s.popStatus.peers.filter((p) => p.id !== id);
+  },
+
+  async triggerPopSync(): Promise<{ synced_peers: number; entries_applied: number }> {
+    await delay(160);
+    const s = getState();
+    s.popStatus.kv_stats.sync_count += s.popStatus.peers.length;
+    s.popStatus.kv_stats.last_sync_ms = Date.now();
+    s.popStatus.peers = s.popStatus.peers.map((p) => ({
+      ...p,
+      last_seen_ms: Date.now(),
+      kv_lag_ms: Math.max(12, Math.floor((p.latency_ms ?? 60) * 0.9)),
+      kv_digest: s.popStatus.kv_stats.digest,
+      replicated_versions: s.replicatedVersions.length,
+    }));
+    return { synced_peers: s.popStatus.peers.length, entries_applied: s.popStatus.kv_stats.entries };
+  },
+
+  async triggerPopFailover(): Promise<PopStatusResponse> {
+    await delay(200);
+    const s = getState();
+    s.popStatus.global_term += 1;
+    const allIds = [s.popStatus.pop_id, ...s.popStatus.peers.map((p) => p.id)];
+    const curIdx = allIds.indexOf(s.popStatus.global_leader_pop);
+    const nextLeader = allIds[(curIdx + 1) % allIds.length];
+    s.popStatus.global_leader_pop = nextLeader;
+    s.popStatus.is_global_leader = nextLeader === s.popStatus.pop_id;
+    s.popStatus.lease_expires_at_ms = Date.now() + 15000;
+    s.popStatus.peers = s.popStatus.peers.map((p) => ({
+      ...p,
+      is_global_leader: p.id === nextLeader,
+      last_seen_ms: Date.now(),
+    }));
+    return { ...s.popStatus };
   },
 };

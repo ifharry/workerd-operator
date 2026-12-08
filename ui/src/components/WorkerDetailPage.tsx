@@ -25,6 +25,7 @@ import {
   buildCurlCommand,
   formatRelativeTime,
   formatTimeHms,
+  getBindingBadgeClass,
   isStandardBindingType,
   shortVersion,
   summarizeBindingConfig,
@@ -348,11 +349,17 @@ export function WorkerDetailPage({
                     {worker.phase} ({worker.ready_replicas}/{worker.replicas})
                   </span>
                   <span className="badge badge-slate mono">{(worker.format || 'esm').toUpperCase()}</span>
+                  {worker.origin_pop && (
+                    <span className="badge badge-blue mono">origin: {worker.origin_pop}</span>
+                  )}
                 </div>
                 <div className="flex-row text-xs text-muted mono" style={{ marginTop: 4, gap: 12, flexWrap: 'wrap' }}>
                   <span>ns: {worker.namespace || 'default'}</span>
                   <span>version: {shortVersion(worker.active_version_id)}</span>
                   <span>compat: {worker.compatibility_date}</span>
+                  {worker.crons && worker.crons.length > 0 && (
+                    <span>crons: {worker.crons.join(', ')}</span>
+                  )}
                   <span>updated {formatRelativeTime(worker.updated_at)}</span>
                 </div>
               </div>
@@ -722,10 +729,10 @@ export function WorkerDetailPage({
 
               <div>
                 <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>
-                  Standard Bindings ({standardBindings.length})
+                  Native Cloudflare Bindings ({standardBindings.length})
                 </div>
                 {standardBindings.length === 0 ? (
-                  <div className="text-xs text-muted">No standard bindings configured.</div>
+                  <div className="text-xs text-muted">No native bindings configured.</div>
                 ) : (
                   <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 8 }}>
                     <table className="data-table">
@@ -733,7 +740,7 @@ export function WorkerDetailPage({
                         <tr>
                           <th>Name</th>
                           <th>Type</th>
-                          <th>Value / Target</th>
+                          <th>Target / Config</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -741,7 +748,7 @@ export function WorkerDetailPage({
                           <tr key={`${b.name}-${b.type}`}>
                             <td className="mono" style={{ fontWeight: 600 }}>{b.name}</td>
                             <td>
-                              <span className={`badge mono ${b.type === 'secret_text' ? 'badge-amber' : 'badge-slate'}`}>
+                              <span className={`badge mono ${getBindingBadgeClass(b.type)}`}>
                                 {b.type}
                               </span>
                             </td>
@@ -750,6 +757,21 @@ export function WorkerDetailPage({
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {worker.crons && worker.crons.length > 0 && (
+                  <div style={{ marginTop: 14 }}>
+                    <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 6 }}>
+                      Cron Triggers ({worker.crons.length})
+                    </div>
+                    <div className="flex-wrap">
+                      {worker.crons.map((c) => (
+                        <span key={c} className="badge badge-amber mono">
+                          {c}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
