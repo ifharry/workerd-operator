@@ -16,9 +16,10 @@ import (
 // MemoryStore is a thread-safe in-memory Store implementation for local/dev mode
 // and unit testing. When an Erlang RPC client is configured, writes are synced best-effort.
 type MemoryStore struct {
-	cfg     config.Config
-	rpc     *rpcclient.Client
-	tailHub *TailHub
+	cfg       config.Config
+	rpc       *rpcclient.Client
+	tailHub   *TailHub
+	resources *ResourceRegistry
 
 	mu           sync.RWMutex
 	subdomain    string
@@ -34,6 +35,7 @@ func NewMemoryStore(cfg config.Config, rpc *rpcclient.Client) *MemoryStore {
 		cfg:          cfg,
 		rpc:          rpc,
 		tailHub:      NewTailHub(200),
+		resources:    NewResourceRegistry(),
 		subdomain:    cfg.Subdomain,
 		workers:      make(map[string]*model.Worker),
 		secrets:      make(map[string]map[string]string),
@@ -115,6 +117,8 @@ func builtinBindings(ns string) []model.CustomBinding {
 }
 
 func (s *MemoryStore) BackendMode() string { return "memory" }
+
+func (s *MemoryStore) Resources() *ResourceRegistry { return s.resources }
 
 func (s *MemoryStore) GetSubdomain(_ context.Context) (string, error) {
 	s.mu.RLock()
@@ -281,6 +285,10 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 	existing.Modules = cloneModules(req.Modules)
 	existing.Bindings = mergedBindings
 	existing.Annotations = annotations
+	if req.Migrations != nil {
+		existing.Migrations = req.Migrations
+	}
+	existing.SourcePOP = s.cfg.POPID
 	if len(req.UnsafeMetadata) > 0 {
 		existing.UnsafeMetadata = req.UnsafeMetadata
 	}
@@ -305,7 +313,9 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 	wCopy := cloneWorker(existing, updatedSecrets)
 	s.mu.Unlock()
 
+	s.resources.TrackBindings(wCopy.Name, wCopy.Bindings)
 	s.syncRouteToRPC(ctx, wCopy)
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, wCopy, false)
 	return wCopy, &ver, &dep, nil
 }
 
@@ -375,6 +385,9 @@ func (s *MemoryStore) CreateVersion(_ context.Context, name string, req UploadRe
 	}
 	if len(req.UnsafeMetadata) > 0 {
 		w.UnsafeMetadata = req.UnsafeMetadata
+	}
+	if req.Migrations != nil {
+		w.Migrations = req.Migrations
 	}
 
 	w.Versions = append(w.Versions, ver)
@@ -467,7 +480,9 @@ func (s *MemoryStore) CreateDeployment(ctx context.Context, name string, strateg
 	wCopy := cloneWorker(w, s.secrets[name])
 	s.mu.Unlock()
 
+	s.resources.TrackBindings(wCopy.Name, wCopy.Bindings)
 	s.syncRouteToRPC(ctx, wCopy)
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, wCopy, false)
 	return &dep, nil
 }
 
@@ -515,23 +530,33 @@ func (s *MemoryStore) UpdateWorkerSubdomain(_ context.Context, name string, sub 
 	return &cp, nil
 }
 
-func (s *MemoryStore) UpdateSchedules(_ context.Context, name string, schedules []model.Schedule) ([]model.Schedule, error) {
+func (s *MemoryStore) UpdateSchedules(ctx context.Context, name string, schedules []model.Schedule) ([]model.Schedule, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	w, ok := s.workers[name]
 	if !ok {
+		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
 	now := time.Now().UTC()
 	out := make([]model.Schedule, len(schedules))
+	crons := make([]string, 0, len(schedules))
 	for i, sc := range schedules {
 		if sc.CreatedOn.IsZero() {
 			sc.CreatedOn = now
 		}
 		out[i] = sc
+		if sc.Cron != "" {
+			crons = append(crons, sc.Cron)
+		}
 	}
 	w.Schedules = out
 	w.UpdatedAt = now
+	ns := w.Namespace
+	s.mu.Unlock()
+
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.CronUpsert(ctx, name, ns, crons)
+	}
 	return out, nil
 }
 
@@ -539,8 +564,10 @@ func (s *MemoryStore) DeleteWorker(ctx context.Context, name string) error {
 	s.mu.Lock()
 	w, ok := s.workers[name]
 	ns := s.cfg.WorkersNamespace
+	var deletedCopy *model.Worker
 	if ok {
 		ns = w.Namespace
+		deletedCopy = cloneWorker(w, nil)
 		delete(s.workers, name)
 		delete(s.secrets, name)
 	}
@@ -548,6 +575,9 @@ func (s *MemoryStore) DeleteWorker(ctx context.Context, name string) error {
 
 	if s.rpc != nil && s.rpc.Configured() {
 		_ = s.rpc.RouteDelete(ctx, name, ns)
+		if deletedCopy != nil {
+			PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, deletedCopy, true)
+		}
 	}
 	return nil
 }

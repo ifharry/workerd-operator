@@ -44,6 +44,7 @@ const (
 	annDeployments   = "workerd.io/deployments"
 	annSettings      = "workerd.io/script-settings"
 	annSchedules     = "workerd.io/schedules"
+	annMigrations    = "workerd.io/migrations"
 	annUnsafeMeta    = "workerd.io/unsafe-metadata"
 	annTag           = "workerd.io/tag"
 	maxStoredHistory = 20
@@ -52,11 +53,12 @@ const (
 // K8sStore implements Store using Kubernetes dynamic client (Worker & CustomBinding CRDs)
 // plus ConfigMaps (bundles) and Secrets (worker secrets) per docs/PROTOCOL.md.
 type K8sStore struct {
-	cfg     config.Config
-	dyn     dynamic.Interface
-	clients kubernetes.Interface
-	rpc     *rpcclient.Client
-	tailHub *TailHub
+	cfg       config.Config
+	dyn       dynamic.Interface
+	clients   kubernetes.Interface
+	rpc       *rpcclient.Client
+	tailHub   *TailHub
+	resources *ResourceRegistry
 
 	mu           sync.RWMutex
 	subdomain    string
@@ -95,6 +97,7 @@ func NewK8sStoreWithClients(cfg config.Config, dyn dynamic.Interface, clients ku
 		clients:       clients,
 		rpc:           rpc,
 		tailHub:       NewTailHub(200),
+		resources:     NewResourceRegistry(),
 		subdomain:     cfg.Subdomain,
 		tailSessions:  make(map[string]model.TailSession),
 		stagedModules: make(map[string]map[string][]model.Module),
@@ -102,6 +105,8 @@ func NewK8sStoreWithClients(cfg config.Config, dyn dynamic.Interface, clients ku
 }
 
 func (s *K8sStore) BackendMode() string { return "k8s" }
+
+func (s *K8sStore) Resources() *ResourceRegistry { return s.resources }
 
 func (s *K8sStore) GetSubdomain(_ context.Context) (string, error) {
 	s.mu.RLock()
@@ -272,6 +277,10 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 	w.Bindings = mergedBindings
 	w.SecretNames = sortedKeys(updatedSecrets)
 	w.Annotations = annotations
+	if req.Migrations != nil {
+		w.Migrations = req.Migrations
+	}
+	w.SourcePOP = s.cfg.POPID
 	if len(req.UnsafeMetadata) > 0 {
 		w.UnsafeMetadata = req.UnsafeMetadata
 	}
@@ -294,6 +303,8 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 	if err := s.upsertWorkerCR(ctx, w, bundleCMName, secretName); err != nil {
 		return nil, nil, nil, err
 	}
+	s.resources.TrackBindings(w.Name, w.Bindings)
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, w, false)
 	return w, &ver, &dep, nil
 }
 
@@ -349,6 +360,9 @@ func (s *K8sStore) CreateVersion(ctx context.Context, name string, req UploadReq
 	}
 	if len(req.UnsafeMetadata) > 0 {
 		w.UnsafeMetadata = req.UnsafeMetadata
+	}
+	if req.Migrations != nil {
+		w.Migrations = req.Migrations
 	}
 
 	// Stage modules so CreateDeployment writes them into the bundle ConfigMap.
@@ -445,6 +459,11 @@ func (s *K8sStore) CreateDeployment(ctx context.Context, name string, strategy s
 	if err := s.upsertWorkerCR(ctx, w, bundleCMName, "worker-secrets-"+name); err != nil {
 		return nil, err
 	}
+	s.resources.TrackBindings(w.Name, w.Bindings)
+	if mods, err := s.readBundleConfigMap(ctx, name); err == nil && len(mods) > 0 {
+		w.Modules = mods
+	}
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, w, false)
 	return &dep, nil
 }
 
@@ -509,17 +528,30 @@ func (s *K8sStore) UpdateSchedules(ctx context.Context, name string, schedules [
 	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+name, "worker-secrets-"+name); err != nil {
 		return nil, err
 	}
+	crons := make([]string, 0, len(schedules))
+	for _, sc := range schedules {
+		if sc.Cron != "" {
+			crons = append(crons, sc.Cron)
+		}
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.CronUpsert(ctx, name, w.Namespace, crons)
+	}
 	return schedules, nil
 }
 
 func (s *K8sStore) DeleteWorker(ctx context.Context, name string) error {
 	ns := s.cfg.WorkersNamespace
+	existing, _ := s.GetWorker(ctx, name)
 	err := s.dyn.Resource(workerGVR).Namespace(ns).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete Worker CR %s: %w", name, err)
 	}
 	_ = s.clients.CoreV1().ConfigMaps(ns).Delete(ctx, "worker-bundle-"+name, metav1.DeleteOptions{})
 	_ = s.clients.CoreV1().Secrets(ns).Delete(ctx, "worker-secrets-"+name, metav1.DeleteOptions{})
+	if existing != nil {
+		PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, existing, true)
+	}
 	return nil
 }
 
@@ -903,8 +935,58 @@ func workerToUnstructured(w *model.Worker, ns, bundleCMName, secretName string) 
 			}
 		case "d1":
 			item["databaseId"] = b.DatabaseID
+			if b.DatabaseName != "" {
+				item["databaseName"] = b.DatabaseName
+			}
+		case "durable_object_namespace":
+			item["className"] = b.ClassName
+			if b.ScriptName != "" {
+				item["scriptName"] = b.ScriptName
+			}
+			if b.UniqueKey != "" {
+				item["uniqueKey"] = b.UniqueKey
+			}
+			if b.EnableSQL {
+				item["enableSql"] = true
+			}
 		case "queue":
 			item["queueName"] = b.QueueName
+			if b.DeliveryDelay != nil {
+				item["deliveryDelay"] = int64(*b.DeliveryDelay)
+			}
+		case "analytics_engine":
+			item["dataset"] = b.Dataset
+		case "hyperdrive":
+			item["id"] = b.ID
+			if len(b.Config) > 0 {
+				item["config"] = b.Config
+			}
+		case "ratelimit":
+			item["namespaceId"] = b.NamespaceID
+			if len(b.Simple) > 0 {
+				item["simple"] = b.Simple
+			}
+		case "crypto_key":
+			if len(b.CryptoKey) > 0 {
+				item["cryptoKey"] = b.CryptoKey
+			}
+		case "assets":
+			if b.Directory != "" {
+				item["directory"] = b.Directory
+			}
+			if b.AssetConfigMap != "" {
+				item["assetConfigMap"] = b.AssetConfigMap
+			}
+		case "data", "data_blob", "text_blob", "wasm_module":
+			if b.Part != "" {
+				item["part"] = b.Part
+			}
+			if b.Data != "" {
+				item["data"] = b.Data
+			}
+			if b.Text != "" {
+				item["text"] = b.Text
+			}
 		default:
 			if len(b.Config) > 0 {
 				item["config"] = b.Config
@@ -935,6 +1017,11 @@ func workerToUnstructured(w *model.Worker, ns, bundleCMName, secretName string) 
 			metaAnn[annSchedules] = string(b)
 		}
 	}
+	if w.Migrations != nil {
+		if b, err := json.Marshal(w.Migrations); err == nil {
+			metaAnn[annMigrations] = string(b)
+		}
+	}
 	if len(w.UnsafeMetadata) > 0 {
 		if b, err := json.Marshal(w.UnsafeMetadata); err == nil {
 			metaAnn[annUnsafeMeta] = string(b)
@@ -944,6 +1031,13 @@ func workerToUnstructured(w *model.Worker, ns, bundleCMName, secretName string) 
 	specAnnotations := map[string]any{}
 	for k, v := range w.Annotations {
 		specAnnotations[k] = v
+	}
+
+	crons := make([]any, 0, len(w.Schedules))
+	for _, sc := range w.Schedules {
+		if sc.Cron != "" {
+			crons = append(crons, sc.Cron)
+		}
 	}
 
 	spec := map[string]any{
@@ -966,6 +1060,12 @@ func workerToUnstructured(w *model.Worker, ns, bundleCMName, secretName string) 
 		},
 		"bindings":    crdBindings,
 		"annotations": specAnnotations,
+	}
+	if len(crons) > 0 {
+		spec["crons"] = crons
+	}
+	if w.SourcePOP != "" {
+		spec["sourcePOP"] = w.SourcePOP
 	}
 	if w.Image != "" {
 		spec["image"] = w.Image
@@ -1037,16 +1137,33 @@ func (s *K8sStore) workerFromUnstructured(u *unstructured.Unstructured) *model.W
 				continue
 			}
 			b := model.Binding{
-				Name:        strField(bm, "name"),
-				Type:        strField(bm, "type"),
-				Text:        strField(bm, "text"),
-				NamespaceID: strField(bm, "namespaceId"),
-				Service:     strField(bm, "service"),
-				Entrypoint:  strField(bm, "entrypoint"),
-				Environment: strField(bm, "environment"),
-				BucketName:  strField(bm, "bucketName"),
-				DatabaseID:  strField(bm, "databaseId"),
-				QueueName:   strField(bm, "queueName"),
+				Name:           strField(bm, "name"),
+				Type:           strField(bm, "type"),
+				Text:           strField(bm, "text"),
+				Data:           strField(bm, "data"),
+				Part:           strField(bm, "part"),
+				NamespaceID:    strField(bm, "namespaceId"),
+				Service:        strField(bm, "service"),
+				Entrypoint:     strField(bm, "entrypoint"),
+				Environment:    strField(bm, "environment"),
+				BucketName:     strField(bm, "bucketName"),
+				DatabaseID:     strField(bm, "databaseId"),
+				DatabaseName:   strField(bm, "databaseName"),
+				ClassName:      strField(bm, "className"),
+				ScriptName:     strField(bm, "scriptName"),
+				UniqueKey:      strField(bm, "uniqueKey"),
+				EnableSQL:      boolField(bm, "enableSql", false),
+				QueueName:      strField(bm, "queueName"),
+				Dataset:        strField(bm, "dataset"),
+				ID:             strField(bm, "id"),
+				Directory:      strField(bm, "directory"),
+				AssetConfigMap: strField(bm, "assetConfigMap"),
+			}
+			if ck, ok := bm["cryptoKey"].(map[string]any); ok {
+				b.CryptoKey = ck
+			}
+			if sm, ok := bm["simple"].(map[string]any); ok {
+				b.Simple = sm
 			}
 			if j := strField(bm, "json"); j != "" {
 				b.JSON = json.RawMessage(j)
@@ -1086,6 +1203,13 @@ func (s *K8sStore) workerFromUnstructured(u *unstructured.Unstructured) *model.W
 	if raw := ann[annSchedules]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &w.Schedules)
 	}
+	if raw := ann[annMigrations]; raw != "" {
+		var mig model.Migration
+		if err := json.Unmarshal([]byte(raw), &mig); err == nil {
+			w.Migrations = &mig
+		}
+	}
+	w.SourcePOP = strField(spec, "sourcePOP")
 	if raw := ann[annUnsafeMeta]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &w.UnsafeMetadata)
 	}

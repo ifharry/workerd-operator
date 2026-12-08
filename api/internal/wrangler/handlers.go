@@ -14,17 +14,31 @@ import (
 
 // --- Auth, User, Accounts, Memberships ---
 
-func (h *Handler) handleTokenVerify(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) handleTokenVerify(w http.ResponseWriter, r *http.Request) {
+	tokID := "tok-workerd"
+	if p := principalFromRequest(r); p != nil && p.TokenID != "" {
+		tokID = p.TokenID
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":     "tok-workerd",
+		"id":     tokID,
 		"status": "active",
 	}, nil)
 }
 
-func (h *Handler) handleGetUser(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	uid := "usr-workerd"
+	email := h.cfg.UserEmail
+	if p := principalFromRequest(r); p != nil {
+		if p.User.ID != "" {
+			uid = p.User.ID
+		}
+		if p.User.Email != "" {
+			email = p.User.Email
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":    "usr-workerd",
-		"email": h.cfg.UserEmail,
+		"id":    uid,
+		"email": email,
 	}, nil)
 }
 
@@ -211,7 +225,11 @@ func (h *Handler) handleListScripts(w http.ResponseWriter, r *http.Request) {
 
 // Path A: First deploy / Service Worker / Draft Worker upload
 func (h *Handler) handlePutScript(w http.ResponseWriter, r *http.Request, accountID, scriptName string) {
-	uploadReq, err := parseWorkerUpload(r, accountID, scriptName, h.cfg.UserEmail)
+	authorEmail := h.cfg.UserEmail
+	if p := principalFromRequest(r); p != nil && p.User.Email != "" {
+		authorEmail = p.User.Email
+	}
+	uploadReq, err := parseWorkerUpload(r, accountID, scriptName, authorEmail)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeScriptValidation, err.Error())
 		return
@@ -232,7 +250,11 @@ func (h *Handler) handlePutScript(w http.ResponseWriter, r *http.Request, accoun
 
 // Path B Step 1: Subsequent ESM deploy version upload
 func (h *Handler) handleCreateVersion(w http.ResponseWriter, r *http.Request, accountID, scriptName string) {
-	uploadReq, err := parseWorkerUpload(r, accountID, scriptName, h.cfg.UserEmail)
+	authorEmail := h.cfg.UserEmail
+	if p := principalFromRequest(r); p != nil && p.User.Email != "" {
+		authorEmail = p.User.Email
+	}
+	uploadReq, err := parseWorkerUpload(r, accountID, scriptName, authorEmail)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, ErrCodeScriptValidation, err.Error())
 		return

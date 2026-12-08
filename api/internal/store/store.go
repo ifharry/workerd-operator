@@ -35,6 +35,7 @@ type UploadRequest struct {
 	Modules            []model.Module
 	Annotations        map[string]string
 	UnsafeMetadata     map[string]any
+	Migrations         *model.Migration
 	Logpush            *bool
 	TailConsumers      []map[string]any
 	Observability      map[string]any
@@ -49,6 +50,7 @@ type UploadRequest struct {
 // Store is the persistence backend for workerd-api (k8s or memory).
 type Store interface {
 	BackendMode() string
+	Resources() *ResourceRegistry
 
 	// Account subdomain
 	GetSubdomain(ctx context.Context) (string, error)

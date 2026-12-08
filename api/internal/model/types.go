@@ -19,16 +19,17 @@ func (m Module) IsBinary() bool {
 	return m.Type == "wasm" || m.Type == "data"
 }
 
-// Binding represents any standard or custom binding attached to a Worker.
-// Standard types include plain_text, json, secret_text, secret_key, kv_namespace,
-// service, r2_bucket, d1, durable_object_namespace, queue, hyperdrive, ratelimit,
-// version_metadata, wasm_module, text_blob, data_blob.
+// Binding represents any standard native Cloudflare binding or custom binding attached to a Worker.
+// Standard types: plain_text, json, secret_text, secret_key, kv_namespace, service, r2_bucket,
+// d1, durable_object_namespace, queue, analytics_engine, hyperdrive, ratelimit, version_metadata,
+// wasm_module, text_blob, data_blob, data, crypto_key, assets, inherit.
 // Any other type (from [[unsafe.bindings]]) is preserved verbatim via Type + Config.
 type Binding struct {
 	Name           string          `json:"name"`
 	Type           string          `json:"type"`
 	Text           string          `json:"text,omitempty"`
 	JSON           json.RawMessage `json:"json,omitempty"`
+	Data           string          `json:"data,omitempty"` // Base64 binary data for data/data_blob/wasm_module
 	NamespaceID    string          `json:"namespace_id,omitempty"`
 	Service        string          `json:"service,omitempty"`
 	Environment    string          `json:"environment,omitempty"`
@@ -37,14 +38,21 @@ type Binding struct {
 	BucketName     string          `json:"bucket_name,omitempty"`
 	Jurisdiction   string          `json:"jurisdiction,omitempty"`
 	DatabaseID     string          `json:"database_id,omitempty"`
+	DatabaseName   string          `json:"database_name,omitempty"`
 	ClassName      string          `json:"class_name,omitempty"`
 	ScriptName     string          `json:"script_name,omitempty"`
+	UniqueKey      string          `json:"unique_key,omitempty"`
+	EnableSQL      bool            `json:"enable_sql,omitempty"`
 	QueueName      string          `json:"queue_name,omitempty"`
 	DeliveryDelay  *int            `json:"delivery_delay,omitempty"`
+	Dataset        string          `json:"dataset,omitempty"`
+	CryptoKey      map[string]any  `json:"crypto_key,omitempty"`
+	Directory      string          `json:"directory,omitempty"`
+	AssetConfigMap string          `json:"asset_config_map,omitempty"`
 	ID             string          `json:"id,omitempty"`
 	Part           string          `json:"part,omitempty"`
 	Simple         map[string]any  `json:"simple,omitempty"`
-	Config         map[string]any  `json:"config,omitempty"` // Arbitrary extra fields for custom bindings
+	Config         map[string]any  `json:"config,omitempty"` // Arbitrary extra fields for custom bindings or hyperdrive
 }
 
 // IsStandardBindingType returns true if the binding type is a built-in Cloudflare binding type.
@@ -52,9 +60,10 @@ func IsStandardBindingType(t string) bool {
 	switch t {
 	case "plain_text", "json", "secret_text", "secret_key",
 		"kv_namespace", "service", "r2_bucket", "d1",
-		"durable_object_namespace", "queue", "hyperdrive",
-		"ratelimit", "version_metadata", "wasm_module",
-		"text_blob", "data_blob", "inherit":
+		"durable_object_namespace", "queue", "analytics_engine",
+		"hyperdrive", "ratelimit", "version_metadata",
+		"wasm_module", "text_blob", "data_blob", "data",
+		"crypto_key", "assets", "inherit":
 		return true
 	default:
 		return false
@@ -100,6 +109,9 @@ func (b Binding) ToWranglerJSON() map[string]any {
 		}
 	case "d1":
 		out["database_id"] = b.DatabaseID
+		if b.DatabaseName != "" {
+			out["database_name"] = b.DatabaseName
+		}
 	case "durable_object_namespace":
 		out["class_name"] = b.ClassName
 		if b.ScriptName != "" {
@@ -108,20 +120,41 @@ func (b Binding) ToWranglerJSON() map[string]any {
 		if b.Environment != "" {
 			out["environment"] = b.Environment
 		}
+		if b.UniqueKey != "" {
+			out["unique_key"] = b.UniqueKey
+		}
 	case "queue":
 		out["queue_name"] = b.QueueName
 		if b.DeliveryDelay != nil {
 			out["delivery_delay"] = *b.DeliveryDelay
 		}
+	case "analytics_engine":
+		out["dataset"] = b.Dataset
 	case "hyperdrive":
 		out["id"] = b.ID
+		if len(b.Config) > 0 {
+			out["config"] = b.Config
+		}
 	case "ratelimit":
 		out["namespace_id"] = b.NamespaceID
 		if len(b.Simple) > 0 {
 			out["simple"] = b.Simple
 		}
-	case "wasm_module", "text_blob", "data_blob":
-		out["part"] = b.Part
+	case "crypto_key":
+		if len(b.CryptoKey) > 0 {
+			out["crypto_key"] = b.CryptoKey
+		}
+	case "assets":
+		if b.Directory != "" {
+			out["directory"] = b.Directory
+		}
+	case "wasm_module", "text_blob", "data_blob", "data":
+		if b.Part != "" {
+			out["part"] = b.Part
+		}
+		if b.Data != "" {
+			out["data"] = b.Data
+		}
 	default:
 		// Custom binding: flatten Config fields onto the top-level object as Wrangler expects.
 		for k, v := range b.Config {
@@ -132,6 +165,30 @@ func (b Binding) ToWranglerJSON() map[string]any {
 		}
 	}
 	return out
+}
+
+// Migration represents a Durable Object migration entry parsed from Wrangler upload metadata.
+type Migration struct {
+	Tag              string           `json:"tag,omitempty"`
+	NewTag           string           `json:"new_tag,omitempty"`
+	OldTag           string           `json:"old_tag,omitempty"`
+	NewClasses       []string         `json:"new_classes,omitempty"`
+	NewSQLiteClasses []string         `json:"new_sqlite_classes,omitempty"`
+	DeletedClasses   []string         `json:"deleted_classes,omitempty"`
+	RenamedClasses   []map[string]any `json:"renamed_classes,omitempty"`
+	Steps            []Migration      `json:"steps,omitempty"`
+}
+
+// QueueConsumer configures a Worker as a consumer of a Queue.
+type QueueConsumer struct {
+	ID              string `json:"id,omitempty"`
+	Queue           string `json:"queue"`
+	ScriptName      string `json:"script_name,omitempty"`
+	Type            string `json:"type,omitempty"`
+	MaxBatchSize    int    `json:"max_batch_size,omitempty"`
+	MaxBatchTimeout int    `json:"max_batch_timeout,omitempty"`
+	MaxRetries      int    `json:"max_retries,omitempty"`
+	DeadLetterQueue string `json:"dead_letter_queue,omitempty"`
 }
 
 // WorkerVersion represents an immutable uploaded version of a Worker.
@@ -212,6 +269,7 @@ type Worker struct {
 	ServiceURL         string             `json:"service_url,omitempty"`
 	PublicURL          string             `json:"public_url,omitempty"`
 	ActiveVersionID    string             `json:"active_version_id"`
+	SourcePOP          string             `json:"source_pop,omitempty"`
 	UsageModel         string             `json:"usage_model"`
 	Limits             map[string]any     `json:"limits,omitempty"`
 	Subdomain          SubdomainSettings  `json:"subdomain"`
@@ -223,6 +281,8 @@ type Worker struct {
 	Annotations        map[string]string  `json:"annotations,omitempty"`
 	UnsafeMetadata     map[string]any     `json:"unsafe_metadata,omitempty"`
 	Schedules          []Schedule         `json:"schedules,omitempty"`
+	Migrations         *Migration         `json:"migrations,omitempty"`
+	QueueConsumers     []QueueConsumer    `json:"queue_consumers,omitempty"`
 	Versions           []WorkerVersion    `json:"versions,omitempty"`
 	Deployments        []WorkerDeployment `json:"deployments,omitempty"` // Newest-first!
 	CreatedAt          time.Time          `json:"created_at"`
@@ -269,4 +329,75 @@ type TailSession struct {
 	Filters    []map[string]any `json:"filters,omitempty"`
 	ExpiresAt  time.Time        `json:"expires_at"`
 	CreatedAt  time.Time        `json:"created_at"`
+}
+
+// --- Phase 4 Native Resource Registry Models ---
+
+type KVNamespace struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
+}
+
+type R2Bucket struct {
+	Name         string           `json:"name"`
+	CreationDate time.Time        `json:"creation_date"`
+	Location     string           `json:"location,omitempty"`
+	Backing      *R2BackingConfig `json:"backing,omitempty"`
+}
+
+type D1Database struct {
+	UUID      string    `json:"uuid"`
+	Name      string    `json:"name"`
+	Version   string    `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type QueueResource struct {
+	QueueID    string          `json:"queue_id"`
+	QueueName  string          `json:"queue_name"`
+	CreatedOn  time.Time       `json:"created_on"`
+	ModifiedOn time.Time       `json:"modified_on"`
+	Producers  []string        `json:"producers"`
+	Consumers  []QueueConsumer `json:"consumers"`
+}
+
+type DONamespace struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Script     string `json:"script"`
+	Class      string `json:"class"`
+	UseSQLite  bool   `json:"use_sqlite,omitempty"`
+}
+
+// --- Phase 4 Multi-POP & Version Replication Models ---
+
+type HLC struct {
+	WallMs  int64  `json:"wall_ms"`
+	Logical int64  `json:"logical"`
+	POPID   string `json:"pop_id"`
+}
+
+type ReplicatedModule struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	ContentB64 string `json:"content_b64"`
+}
+
+type ReplicatedVersion struct {
+	ScriptName         string             `json:"script_name"`
+	Namespace          string             `json:"namespace"`
+	AccountID          string             `json:"account_id"`
+	VersionID          string             `json:"version_id"`
+	Format             string             `json:"format"`
+	MainModule         string             `json:"main_module"`
+	CompatibilityDate  string             `json:"compatibility_date"`
+	CompatibilityFlags []string           `json:"compatibility_flags"`
+	Modules            []ReplicatedModule `json:"modules"`
+	Bindings           []Binding          `json:"bindings"`
+	Replicas           int                `json:"replicas"`
+	Crons              []string           `json:"crons"`
+	OriginPOP          string             `json:"origin_pop"`
+	HLC                HLC                `json:"hlc"`
+	Deleted            bool               `json:"deleted"`
 }

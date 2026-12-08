@@ -242,6 +242,12 @@ func parseMetadataJSON(raw []byte, req *store.UploadRequest) error {
 	if v, ok := top["annotations"]; ok {
 		_ = json.Unmarshal(v, &req.Annotations)
 	}
+	if v, ok := top["migrations"]; ok {
+		var mig model.Migration
+		if err := json.Unmarshal(v, &mig); err == nil {
+			req.Migrations = &mig
+		}
+	}
 	if v, ok := top["bindings"]; ok {
 		var rawBindings []map[string]json.RawMessage
 		if err := json.Unmarshal(v, &rawBindings); err != nil {
@@ -318,6 +324,9 @@ func parseBindingMap(rb map[string]json.RawMessage) model.Binding {
 		if v, ok := rb["database_id"]; ok {
 			_ = json.Unmarshal(v, &b.DatabaseID)
 		}
+		if v, ok := rb["database_name"]; ok {
+			_ = json.Unmarshal(v, &b.DatabaseName)
+		}
 	case "durable_object_namespace":
 		if v, ok := rb["class_name"]; ok {
 			_ = json.Unmarshal(v, &b.ClassName)
@@ -327,6 +336,12 @@ func parseBindingMap(rb map[string]json.RawMessage) model.Binding {
 		}
 		if v, ok := rb["environment"]; ok {
 			_ = json.Unmarshal(v, &b.Environment)
+		}
+		if v, ok := rb["unique_key"]; ok {
+			_ = json.Unmarshal(v, &b.UniqueKey)
+		}
+		if v, ok := rb["enable_sql"]; ok {
+			_ = json.Unmarshal(v, &b.EnableSQL)
 		}
 	case "queue":
 		if v, ok := rb["queue_name"]; ok {
@@ -338,9 +353,16 @@ func parseBindingMap(rb map[string]json.RawMessage) model.Binding {
 				b.DeliveryDelay = &d
 			}
 		}
+	case "analytics_engine":
+		if v, ok := rb["dataset"]; ok {
+			_ = json.Unmarshal(v, &b.Dataset)
+		}
 	case "hyperdrive":
 		if v, ok := rb["id"]; ok {
 			_ = json.Unmarshal(v, &b.ID)
+		}
+		if v, ok := rb["config"]; ok {
+			_ = json.Unmarshal(v, &b.Config)
 		}
 	case "ratelimit":
 		if v, ok := rb["namespace_id"]; ok {
@@ -349,9 +371,25 @@ func parseBindingMap(rb map[string]json.RawMessage) model.Binding {
 		if v, ok := rb["simple"]; ok {
 			_ = json.Unmarshal(v, &b.Simple)
 		}
-	case "wasm_module", "text_blob", "data_blob":
+	case "crypto_key":
+		if v, ok := rb["crypto_key"]; ok {
+			_ = json.Unmarshal(v, &b.CryptoKey)
+		} else {
+			b.CryptoKey = extractExtraConfig(rb)
+		}
+	case "assets":
+		if v, ok := rb["directory"]; ok {
+			_ = json.Unmarshal(v, &b.Directory)
+		}
+	case "wasm_module", "text_blob", "data_blob", "data":
 		if v, ok := rb["part"]; ok {
 			_ = json.Unmarshal(v, &b.Part)
+		}
+		if v, ok := rb["data"]; ok {
+			_ = json.Unmarshal(v, &b.Data)
+		}
+		if v, ok := rb["text"]; ok {
+			_ = json.Unmarshal(v, &b.Text)
 		}
 	case "version_metadata", "inherit", "secret_key":
 		// Preserve any extra keys in Config if present.
