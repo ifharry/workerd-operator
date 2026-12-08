@@ -56,3 +56,9 @@ A living log of empirically verified discoveries, protocol quirks, and architect
 1. **Zero-dependency RFC 6455 tail WebSocket**: Implementing the WebSocket upgrade and frame codec directly in `api/internal/wrangler/tail_ws.go` cleanly handles Wrangler's unmasked (`MASK=0`) `{"debug":false}` initial frame and 10s Ping/Pong frames without fighting strict third-party WS libraries.
 2. **`wrangler tail` output modes**: `--format pretty` immediately prints the connected banner (`Connected to <worker>, waiting for logs...`), whereas `--format json` stays completely silent until the first `TailEventMessage` JSON frame arrives.
 3. **Kubernetes `ConfigMap` module keys**: Worker module paths containing slashes (e.g., `chunks/util.js`) are not valid K8s `ConfigMap` keys; both `api/` and `operator/` normalize keys via `SafeModuleKey` and record the original path map in `workerd.io/module-files` annotations.
+
+---
+
+## 6. Docker & Compose Integration Gotchas
+1. **`cloudflare/workerd` image `ENTRYPOINT` in Docker Compose**: The official `docker.io/cloudflare/workerd` image sets `ENTRYPOINT ["/usr/local/bin/workerd", "serve", "/app", "--socket-addr=http=*:8787"]`. In Kubernetes, container `command:` overrides `ENTRYPOINT`, whereas in Docker Compose `command:` appends to it — use `entrypoint:` in `docker-compose.yml`.
+2. **Erlang `.app.src` module expansion without `make`**: `erlang:28-slim` does not ship GNU `make`; when compiling `rpc/` directly via `erlc` in `Dockerfile.rpc`, expand the `%%MODULES%%` template placeholder in `workerd_rpc.app.src` into `ebin/workerd_rpc.app` explicitly.

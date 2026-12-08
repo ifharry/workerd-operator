@@ -28,7 +28,7 @@ services:
 
   workerd-demo:
     image: docker.io/cloudflare/workerd:1.20261207.1
-    command:
+    entrypoint:
       - /usr/local/bin/workerd
       - serve
       - /etc/workerd/config.capnp
