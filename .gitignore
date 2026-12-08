@@ -1,0 +1,44 @@
+# Binaries and build outputs
+bin/
+dist/
+build/
+*.exe
+*.out
+*.test
+coverage.out
+
+# Go
+vendor/
+
+# Erlang / OTP
+_build/
+*.beam
+*.dump
+erl_crash.dump
+rebar3.crashdump
+rpc/ebin/*.beam
+
+# Node / UI
+node_modules/
+ui/dist/
+ui/.vite/
+.npm/
+
+# Wrangler / workerd local test artifacts
+.wrangler/
+*.capnp.bin
+
+# Secrets & env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kubeconfig*
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
