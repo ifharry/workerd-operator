@@ -1,0 +1,27 @@
+{application, workerd_rpc, [
+    {description, "workerd-operator Erlang/OTP control and data-plane RPC hub"},
+    {vsn, "0.1.0"},
+    {registered, [
+        workerd_rpc_sup,
+        workerd_rpc_registry,
+        workerd_rpc_tail,
+        workerd_rpc_tcp,
+        workerd_rpc_http
+    ]},
+    {mod, {workerd_rpc_app, []}},
+    {applications, [
+        kernel,
+        stdlib,
+        inets,
+        ssl
+    ]},
+    {env, [
+        {tcp_port, 9090},
+        {http_port, 8081},
+        {auth_token, <<>>},
+        {tail_ring_size, 200},
+        {sse_keepalive_ms, 15000},
+        {discovery_interval_ms, 15000}
+    ]},
+    {modules, [%%MODULES%%]}
+]}.
