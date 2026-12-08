@@ -1,0 +1,504 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/ifharry/workerd-operator/operator/api/v1alpha1"
+	"github.com/ifharry/workerd-operator/operator/pkg/rpcclient"
+)
+
+type mockRPCClient struct {
+	mu               sync.Mutex
+	pingErr          error
+	upsertedWorkers  []rpcclient.UpsertRouteParams
+	deletedWorkers   []rpcclient.DeleteRouteParams
+	upsertedBindings []rpcclient.RegisterBindingParams
+	deletedBindings  []rpcclient.UnregisterBindingParams
+}
+
+func (m *mockRPCClient) Ping(ctx context.Context) (*rpcclient.PingResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pingErr != nil {
+		return nil, m.pingErr
+	}
+	return &rpcclient.PingResult{Pong: true, Node: "workerd_rpc@mock", OTPRelease: "29"}, nil
+}
+
+func (m *mockRPCClient) ClusterInfo(ctx context.Context) (*rpcclient.ClusterInfoResult, error) {
+	return &rpcclient.ClusterInfoResult{Node: "workerd_rpc@mock", OTPRelease: "29"}, nil
+}
+
+func (m *mockRPCClient) UpsertWorker(ctx context.Context, req rpcclient.UpsertRouteParams) (*rpcclient.UpsertRouteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertedWorkers = append(m.upsertedWorkers, req)
+	return &rpcclient.UpsertRouteResult{Upserted: true}, nil
+}
+
+func (m *mockRPCClient) DeleteWorker(ctx context.Context, req rpcclient.DeleteRouteParams) (*rpcclient.DeleteRouteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedWorkers = append(m.deletedWorkers, req)
+	return &rpcclient.DeleteRouteResult{Deleted: true}, nil
+}
+
+func (m *mockRPCClient) UpsertBinding(ctx context.Context, req rpcclient.RegisterBindingParams) (*rpcclient.RegisterBindingResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertedBindings = append(m.upsertedBindings, req)
+	return &rpcclient.RegisterBindingResult{Registered: true, BindingType: req.BindingType, Namespace: req.Namespace}, nil
+}
+
+func (m *mockRPCClient) DeleteBinding(ctx context.Context, req rpcclient.UnregisterBindingParams) (*rpcclient.UnregisterBindingResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedBindings = append(m.deletedBindings, req)
+	return &rpcclient.UnregisterBindingResult{Unregistered: true}, nil
+}
+
+func (m *mockRPCClient) ListBindings(ctx context.Context, namespace string) (*rpcclient.ListBindingsResult, error) {
+	return &rpcclient.ListBindingsResult{}, nil
+}
+
+func (m *mockRPCClient) InvokeBinding(ctx context.Context, req rpcclient.InvokeBindingParams) (json.RawMessage, error) {
+	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func (m *mockRPCClient) Close() error { return nil }
+
+func newTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(s); err != nil {
+		t.Fatalf("add k8s scheme: %v", err)
+	}
+	if err := v1alpha1.AddToScheme(s); err != nil {
+		t.Fatalf("add v1alpha1 scheme: %v", err)
+	}
+	return s
+}
+
+func TestCustomBindingReconcileLifecycle(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "redis-creds", Namespace: "workerd-system"},
+		Data:       map[string][]byte{"password": []byte("s3cr3t")},
+	}
+	cb := &v1alpha1.CustomBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-redis", Namespace: "workerd-system"},
+		Spec: v1alpha1.CustomBindingSpec{
+			BindingType: "custom_redis",
+			Description: "Shared Redis cache",
+			Provider: v1alpha1.CustomBindingProvider{
+				Kind:      "redis",
+				Endpoint:  "redis://redis.default.svc:6379",
+				SecretRef: &v1alpha1.SecretKeyRef{Name: "redis-creds", Key: "password"},
+				TimeoutMs: 3000,
+			},
+			Methods: []string{"get", "set"},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.CustomBinding{}, &v1alpha1.Worker{}, &v1alpha1.WorkerdCluster{}).
+		WithObjects(secret, cb).
+		Build()
+
+	mockRPC := &mockRPCClient{}
+	reconciler := &CustomBindingReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+
+	key := types.NamespacedName{Name: "custom-redis", Namespace: "workerd-system"}
+
+	// First reconcile installs finalizer.
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile #1 failed: %v", err)
+	}
+	// Second reconcile syncs to Erlang RPC and sets Ready status.
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile #2 failed: %v", err)
+	}
+
+	var updated v1alpha1.CustomBinding
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("get updated CustomBinding: %v", err)
+	}
+	if !updated.Status.Registered || updated.Status.Phase != v1alpha1.CustomBindingPhaseReady {
+		t.Fatalf("expected Registered+Ready status, got %+v", updated.Status)
+	}
+	if len(mockRPC.upsertedBindings) != 1 || mockRPC.upsertedBindings[0].Provider.Secret != "s3cr3t" {
+		t.Fatalf("expected RPC upsert with resolved secret, got %+v", mockRPC.upsertedBindings)
+	}
+
+	// Delete CR and reconcile -> must call DeleteBinding and remove finalizer.
+	if err := k8sClient.Delete(ctx, &updated); err != nil {
+		t.Fatalf("delete CustomBinding: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile delete failed: %v", err)
+	}
+	if len(mockRPC.deletedBindings) != 1 || mockRPC.deletedBindings[0].BindingType != "custom_redis" {
+		t.Fatalf("expected RPC delete for custom_redis, got %+v", mockRPC.deletedBindings)
+	}
+}
+
+func TestWorkerReconcileEndToEndAndDependentWatch(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	bundleCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "worker-bundle-hello",
+			Namespace: "default",
+			Annotations: map[string]string{
+				v1alpha1.AnnotationModuleTypes: `{"index.js":"esm","chunks/util.js":"esm"}`,
+				v1alpha1.AnnotationModuleFiles: `{"index.js":"index.js","chunks__util.js":"chunks/util.js"}`,
+			},
+		},
+		Data: map[string]string{
+			"index.js":        `import { hi } from "./chunks/util.js"; export default { async fetch(req, env) { return new Response(hi()); } }`,
+			"chunks__util.js": `export const hi = () => "hello";`,
+		},
+	}
+
+	workerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker-secrets-hello", Namespace: "default"},
+		Data:       map[string][]byte{"API_KEY": []byte("tok-secret-123")},
+	}
+
+	sharedCB := &v1alpha1.CustomBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-echo", Namespace: "workerd-system"},
+		Spec: v1alpha1.CustomBindingSpec{
+			BindingType: "custom_echo",
+			Provider: v1alpha1.CustomBindingProvider{
+				Kind:          "echo",
+				DefaultConfig: v1alpha1.MustJSON(map[string]any{"origin": "cluster"}),
+			},
+		},
+	}
+
+	replicas := int32(2)
+	worker := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "hello", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			AccountID:         "default",
+			ScriptName:        "hello",
+			Format:            v1alpha1.WorkerFormatESM,
+			MainModule:        "index.js",
+			CompatibilityDate: "2026-10-01",
+			Replicas:          &replicas,
+			ActiveVersionID:   "ver-1",
+			BundleRef:         &v1alpha1.BundleRef{ConfigMapName: "worker-bundle-hello"},
+			SecretsRef:        &v1alpha1.SecretsRef{SecretName: "worker-secrets-hello"},
+			Bindings: []v1alpha1.BindingSpec{
+				{Name: "API_KEY", Type: v1alpha1.BindingTypeSecretText},
+				{Name: "ECHO", Type: "custom_echo", Config: v1alpha1.MustJSON(map[string]any{"tag": "w1"})},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}, &v1alpha1.CustomBinding{}, &v1alpha1.WorkerdCluster{}).
+		WithObjects(bundleCM, workerSecret, sharedCB, worker).
+		Build()
+
+	mockRPC := &mockRPCClient{}
+	reconciler := &WorkerReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{RPCAuthToken: "op-token"}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+
+	key := types.NamespacedName{Name: "hello", Namespace: "default"}
+
+	// Reconcile #1 installs finalizer; #2 creates Secret, Deployment, Service, and syncs RPC route.
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile #1 failed: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile #2 failed: %v", err)
+	}
+
+	// Verify rendered config Secret.
+	var cfgSecret corev1.Secret
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "workerd-cfg-hello", Namespace: "default"}, &cfgSecret); err != nil {
+		t.Fatalf("expected workerd-cfg-hello Secret: %v", err)
+	}
+	capnpStr := string(cfgSecret.Data["config.capnp"])
+	if !strings.Contains(capnpStr, `tok-secret-123`) || !strings.Contains(capnpStr, `workerd-operator:rpc-binding`) {
+		t.Fatalf("rendered config.capnp missing secret or wrapped binding:\n%s", capnpStr)
+	}
+	if len(cfgSecret.Data["ext__rpc-binding.js"]) == 0 || len(cfgSecret.Data["ext__health-worker.js"]) == 0 {
+		t.Fatalf("expected extension files in workerd-cfg-hello Secret, got keys: %v", cfgSecret.Data)
+	}
+
+	// Verify Deployment security context, probes, env, and projected volume.
+	var dep appsv1.Deployment
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-hello", Namespace: "default"}, &dep); err != nil {
+		t.Fatalf("expected worker-hello Deployment: %v", err)
+	}
+	if *dep.Spec.Replicas != 2 {
+		t.Fatalf("expected replicas=2, got %d", *dep.Spec.Replicas)
+	}
+	c := dep.Spec.Template.Spec.Containers[0]
+	if c.Image != DefaultWorkerdImage {
+		t.Fatalf("unexpected image %q", c.Image)
+	}
+	if *c.SecurityContext.RunAsUser != 65532 || !*c.SecurityContext.ReadOnlyRootFilesystem || !*c.SecurityContext.RunAsNonRoot {
+		t.Fatalf("unexpected container securityContext: %+v", c.SecurityContext)
+	}
+	if c.ReadinessProbe.HTTPGet.Path != "/healthz" || c.ReadinessProbe.HTTPGet.Port.StrVal != "health" {
+		t.Fatalf("unexpected readiness probe: %+v", c.ReadinessProbe)
+	}
+	if dep.Spec.Template.Annotations[v1alpha1.AnnotationConfigHash] == "" {
+		t.Fatal("expected config-hash annotation on PodTemplate")
+	}
+	if dep.Spec.Template.Spec.Volumes[0].Projected == nil || len(dep.Spec.Template.Spec.Volumes[0].Projected.Sources) != 2 {
+		t.Fatalf("expected 2 projected volume sources (Secret + bundle ConfigMap), got %+v", dep.Spec.Template.Spec.Volumes)
+	}
+
+	// Verify Service.
+	var svc corev1.Service
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-hello", Namespace: "default"}, &svc); err != nil {
+		t.Fatalf("expected worker-hello Service: %v", err)
+	}
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || len(svc.Spec.Ports) != 2 {
+		t.Fatalf("unexpected Service spec: %+v", svc.Spec)
+	}
+
+	// Verify RPC route upsert and Worker.Status.
+	if len(mockRPC.upsertedWorkers) != 1 || mockRPC.upsertedWorkers[0].Worker != "hello" {
+		t.Fatalf("expected RPC route upsert for hello, got %+v", mockRPC.upsertedWorkers)
+	}
+
+	// Simulate Deployment becoming ready and re-reconcile -> Worker phase should transition to Ready!
+	dep.Status.ReadyReplicas = 2
+	if err := k8sClient.Status().Update(ctx, &dep); err != nil {
+		t.Fatalf("update dep status: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile #3 failed: %v", err)
+	}
+	var updatedWorker v1alpha1.Worker
+	if err := k8sClient.Get(ctx, key, &updatedWorker); err != nil {
+		t.Fatalf("get updated Worker: %v", err)
+	}
+	if updatedWorker.Status.Phase != v1alpha1.WorkerPhaseReady || updatedWorker.Status.ReadyReplicas != 2 {
+		t.Fatalf("expected Ready phase with 2 ready replicas, got %+v", updatedWorker.Status)
+	}
+
+	// Verify CustomBinding change maps to dependent Worker reconcile request!
+	reqs := reconciler.WorkersForCustomBinding(ctx, sharedCB)
+	if len(reqs) != 1 || reqs[0].Name != "hello" || reqs[0].Namespace != "default" {
+		t.Fatalf("expected WorkersForCustomBinding to enqueue default/hello, got %+v", reqs)
+	}
+
+	// Delete Worker -> must unregister route from Erlang RPC and strip finalizer.
+	if err := k8sClient.Delete(ctx, &updatedWorker); err != nil {
+		t.Fatalf("delete Worker: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile delete failed: %v", err)
+	}
+	if len(mockRPC.deletedWorkers) != 1 || mockRPC.deletedWorkers[0].Worker != "hello" {
+		t.Fatalf("expected RPC route delete for hello, got %+v", mockRPC.deletedWorkers)
+	}
+}
+
+func TestWorkerdClusterReconcile(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	cluster := &v1alpha1.WorkerdCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "workerd-system"},
+		Spec: v1alpha1.WorkerdClusterSpec{
+			DefaultImage:    DefaultWorkerdImage,
+			ShutdownDelayMs: 5000,
+		},
+	}
+	rpcSts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "workerd-rpc", Namespace: "workerd-system"},
+		Status:     appsv1.StatefulSetStatus{ReadyReplicas: 1},
+	}
+	apiDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "workerd-api", Namespace: "workerd-system"},
+		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+	w1 := &v1alpha1.Worker{ObjectMeta: metav1.ObjectMeta{Name: "w1", Namespace: "default"}}
+	cb1 := &v1alpha1.CustomBinding{ObjectMeta: metav1.ObjectMeta{Name: "cb1", Namespace: "workerd-system"}}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.WorkerdCluster{}).
+		WithObjects(cluster, rpcSts, apiDep, w1, cb1).
+		Build()
+
+	mockRPC := &mockRPCClient{}
+	reconciler := &WorkerdClusterReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+
+	key := types.NamespacedName{Name: "default", Namespace: "workerd-system"}
+	res, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if err != nil {
+		t.Fatalf("cluster reconcile failed: %v", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Fatal("expected periodic requeue for WorkerdCluster telemetry")
+	}
+
+	var updated v1alpha1.WorkerdCluster
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("get updated cluster: %v", err)
+	}
+	if updated.Status.Phase != v1alpha1.ClusterPhaseReady ||
+		!updated.Status.RPCConnected ||
+		updated.Status.WorkerCount != 1 ||
+		updated.Status.CustomBindingCount != 1 ||
+		updated.Status.RPCReadyReplicas != 1 ||
+		updated.Status.APIReadyReplicas != 1 {
+		t.Fatalf("unexpected WorkerdCluster status: %+v", updated.Status)
+	}
+}
+
+func TestWorkerInlineModulesAndCustomShimRollout(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	cb := &v1alpha1.CustomBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom-http", Namespace: "default"},
+		Spec: v1alpha1.CustomBindingSpec{
+			BindingType: "custom_http",
+			Provider: v1alpha1.CustomBindingProvider{
+				Kind:     "http_service",
+				Endpoint: "http://backend.default.svc:8080",
+			},
+			ClientShim: `export default function(env) { return { ver: () => 1 }; }`,
+		},
+	}
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "inline-w", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			MainModule:        "index.js",
+			CompatibilityDate: "2026-10-01",
+			InlineModules: []v1alpha1.InlineModule{
+				{Name: "index.js", Type: "esm", Content: `export default { fetch(r, env) { return new Response(String(env.API.ver())); } }`},
+			},
+			Bindings: []v1alpha1.BindingSpec{
+				{Name: "API", Type: "custom_http"},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}, &v1alpha1.CustomBinding{}).
+		WithObjects(cb, w).
+		Build()
+
+	reconciler := &WorkerReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: &mockRPCClient{},
+	}
+
+	key := types.NamespacedName{Name: "inline-w", Namespace: "default"}
+	_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile inline worker failed: %v", err)
+	}
+
+	var dep1 appsv1.Deployment
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-inline-w", Namespace: "default"}, &dep1); err != nil {
+		t.Fatalf("get dep1: %v", err)
+	}
+	hash1 := dep1.Spec.Template.Annotations[v1alpha1.AnnotationConfigHash]
+	if len(dep1.Spec.Template.Spec.Volumes[0].Projected.Sources) != 1 {
+		t.Fatalf("expected 1 projected volume source for inline modules, got %d", len(dep1.Spec.Template.Spec.Volumes[0].Projected.Sources))
+	}
+
+	// Update CustomBinding clientShim -> re-reconciling Worker must change configHash to trigger rolling reload!
+	cb.Spec.ClientShim = `export default function(env) { return { ver: () => 2 }; }`
+	if err := k8sClient.Update(ctx, cb); err != nil {
+		t.Fatalf("update cb: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile after shim update failed: %v", err)
+	}
+
+	var dep2 appsv1.Deployment
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "worker-inline-w", Namespace: "default"}, &dep2); err != nil {
+		t.Fatalf("get dep2: %v", err)
+	}
+	hash2 := dep2.Spec.Template.Annotations[v1alpha1.AnnotationConfigHash]
+	if hash1 == hash2 {
+		t.Fatalf("expected config-hash to change when CustomBinding clientShim changes (both=%q)", hash1)
+	}
+}
+
+func TestCustomBindingValidationError(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	badCB := &v1alpha1.CustomBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "bad-http", Namespace: "default"},
+		Spec: v1alpha1.CustomBindingSpec{
+			BindingType: "custom_broken",
+			Provider:    v1alpha1.CustomBindingProvider{Kind: "http_service"}, // missing endpoint!
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.CustomBinding{}).
+		WithObjects(badCB).
+		Build()
+
+	reconciler := &CustomBindingReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: &mockRPCClient{},
+	}
+
+	key := types.NamespacedName{Name: "bad-http", Namespace: "default"}
+	_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("expected validation failure to record Error status without returning error, got: %v", err)
+	}
+
+	var updated v1alpha1.CustomBinding
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("get bad-http: %v", err)
+	}
+	if updated.Status.Phase != v1alpha1.CustomBindingPhaseError || updated.Status.Registered {
+		t.Fatalf("expected Error phase and Registered=false, got %+v", updated.Status)
+	}
+}
