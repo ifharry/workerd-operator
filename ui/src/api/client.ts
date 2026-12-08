@@ -475,24 +475,33 @@ export const api = {
   async getStorageBackends(): Promise<StorageBackendsResponse> {
     if (demoMode) return mockApi.getStorageBackends();
     const raw = await requestJson<Record<string, unknown>>('/api/v1/storage/backends');
+    const src = (
+      raw.backends && typeof raw.backends === 'object'
+        ? raw.backends
+        : raw.storage_backends && typeof raw.storage_backends === 'object'
+          ? raw.storage_backends
+          : raw
+    ) as Record<string, unknown>;
     const pick = (k: string, fallback: string) => {
-      const v = raw[k];
+      const v = src[k];
       if (typeof v === 'string') return v;
       if (v && typeof v === 'object' && typeof (v as Record<string, unknown>).backend === 'string') {
         return (v as Record<string, unknown>).backend as string;
       }
       return fallback;
     };
-    const r2Obj = raw.r2 && typeof raw.r2 === 'object' ? (raw.r2 as Record<string, unknown>) : null;
+    const r2Obj = src.r2 && typeof src.r2 === 'object' ? (src.r2 as Record<string, unknown>) : null;
     return {
       kv: pick('kv', 'ets'),
       r2: pick('r2', 's3'),
       r2_require_backing_bucket:
         typeof raw.r2_require_backing_bucket === 'boolean'
           ? raw.r2_require_backing_bucket
-          : typeof r2Obj?.require_backing_bucket === 'boolean'
-            ? (r2Obj.require_backing_bucket as boolean)
-            : undefined,
+          : typeof src.r2_require_backing_bucket === 'boolean'
+            ? (src.r2_require_backing_bucket as boolean)
+            : typeof r2Obj?.require_backing_bucket === 'boolean'
+              ? (r2Obj.require_backing_bucket as boolean)
+              : undefined,
       d1: pick('d1', 'sqlite'),
       do: pick('do', pick('durable_objects', 'ets')),
       queues: pick('queues', pick('queue', 'ets')),
