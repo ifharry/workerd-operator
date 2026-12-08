@@ -427,8 +427,8 @@ recv_until_match(Sock, Acc, Needle, TimeoutMs) ->
 
 start_mock_redis(ExpectedPass) ->
     Parent = self(),
-    Tab = ets:new(mock_redis_store, [set, public]),
     Pid = spawn(fun() ->
+        Tab = ets:new(mock_redis_store, [set, public]),
         {ok, LSock} = gen_tcp:listen(0, [binary, {packet, raw}, {active, false}, {reuseaddr, true}]),
         {ok, Port} = inet:port(LSock),
         Parent ! {mock_redis_ready, self(), Port},
