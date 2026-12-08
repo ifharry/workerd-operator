@@ -601,3 +601,73 @@ Prefix: `/client/v4` (configurable via `CLOUDFLARE_API_BASE_URL=http://<host>/cl
 | **P1** | `WS <tail.url>` (`Sec-WebSocket-Protocol: trace-v1`) | `tail` | **MUST tolerate unmasked client frame (`MASK=0`)**, reply to 10s pings, stream `TailEventMessage` JSON |
 | **P1** | `GET /accounts/:acct/r2/buckets/:bucket` | `deploy` (if `r2_buckets` used) | Return `{ name, creation_date }` so `provisionBindings` passes |
 | **P1** | `PUT/GET /accounts/:acct/workers/scripts/:name/schedules` | `deploy` (if `[triggers] crons` used) | Store cron triggers |
+
+---
+
+## 6. `wrangler login` & `wrangler logout` (OAuth 2.0 + PKCE S256)
+
+Verified directly from `wrangler@4.171.1` (`wrangler-dist/cli.js` lines 25766–28265, 30769–30860).
+
+### 6.1 Environment Variables Controlling OAuth Endpoints
+
+| Env Var | Default Value | Notes |
+| --- | --- | --- |
+| `WRANGLER_AUTH_DOMAIN` | `dash.cloudflare.com` (or `dash.staging.cloudflare.com`) | Hostname used to construct default `https://` OAuth URLs. |
+| `WRANGLER_AUTH_URL` | `https://${WRANGLER_AUTH_DOMAIN}/oauth2/auth` | Full authorize URL. **Supports plain `http://`** (e.g. `http://localhost:8787/oauth2/auth`). |
+| `WRANGLER_TOKEN_URL` | `https://${WRANGLER_AUTH_DOMAIN}/oauth2/token` | Full token exchange & refresh URL. **Supports plain `http://`**. |
+| `WRANGLER_REVOKE_URL` | `https://${WRANGLER_AUTH_DOMAIN}/oauth2/revoke` | Full revoke URL used by `wrangler logout`. **Supports plain `http://`**. |
+| `WRANGLER_CLIENT_ID` | `54d11594-84e4-41aa-b438-e81b8fa78ee7` (prod)<br>`4b2ea6cc-9421-4761-874b-ce550e0e3def` (staging) | Accepted client IDs on our OAuth server MUST include both defaults plus any custom `WRANGLER_CLIENT_ID`. |
+
+> **Access probe note (`domainUsesAccess`, line 25793):** Before calling `WRANGLER_TOKEN_URL`, Wrangler performs a 1-second probe of `https://${WRANGLER_AUTH_DOMAIN}` to check for a `302` redirect to `cloudflareaccess.com`. If unreachable or non-302, it silently returns `false` and proceeds to `WRANGLER_TOKEN_URL`.
+
+### 6.2 Recommended User Setup for `wrangler login` against `workerd-operator`
+
+```bash
+export CLOUDFLARE_API_BASE_URL="http://localhost:8787/client/v4"
+export WRANGLER_AUTH_URL="http://localhost:8787/oauth2/auth"
+export WRANGLER_TOKEN_URL="http://localhost:8787/oauth2/token"
+export WRANGLER_REVOKE_URL="http://localhost:8787/oauth2/revoke"
+export WRANGLER_SEND_METRICS=false
+
+wrangler login          # Opens browser -> workerd-operator login & consent -> callback on localhost:8976
+wrangler whoami         # Uses stored OAuth Bearer token automatically!
+wrangler logout         # Calls POST /oauth2/revoke and clears local token
+```
+
+### 6.3 Exact OAuth 2.0 + PKCE Wire Flow
+
+1. **Local Callback Listener:** Wrangler starts an HTTP server on `http://localhost:8976/oauth/callback` (configurable via `--callback-host` / `--callback-port`; 2-minute timeout).
+2. **Authorize Request (`GET /oauth2/auth`):**
+   - Query parameters sent by Wrangler (`generateAuthUrl`, line 28243):
+     - `response_type=code`
+     - `client_id=<WRANGLER_CLIENT_ID>`
+     - `redirect_uri=http://localhost:8976/oauth/callback`
+     - `scope=<space-separated DefaultScopeKeys + "offline_access">`
+     - `state=<32-char random CSRF token>`
+     - `code_challenge=<BASE64URL(SHA256(code_verifier))>`
+     - `code_challenge_method=S256`
+   - Server authenticates user (local password, OIDC/Okta, or SAML 2.0) and shows a consent page ("Authorize Wrangler CLI").
+   - On approval: `302 Found` -> `${redirect_uri}?code=<one-time-code>&state=<state>`.
+   - On denial: `302 Found` -> `${redirect_uri}?error=access_denied&state=<state>`.
+3. **Token Exchange (`POST /oauth2/token`, `Content-Type: application/x-www-form-urlencoded`):**
+   - **Authorization Code Grant:** `grant_type=authorization_code&code=...&redirect_uri=...&client_id=...&code_verifier=...`
+     - Server MUST verify `BASE64URL_NO_PAD(SHA256(code_verifier)) === stored.code_challenge`, `redirect_uri` match, single-use code, and expiration.
+   - **Refresh Token Grant:** `grant_type=refresh_token&refresh_token=...&client_id=...`
+   - **Success Response (`200 application/json`):**
+     ```json
+     {
+       "access_token": "wkd_oa_...",
+       "token_type": "Bearer",
+       "expires_in": 3600,
+       "refresh_token": "wkd_rt_...",
+       "scope": "account:read user:read workers:write workers_scripts:write offline_access"
+     }
+     ```
+   - **Error Response (`400 application/json`):**
+     ```json
+     { "error": "invalid_grant", "error_description": "Authorization code expired or invalid" }
+     ```
+4. **Revocation (`POST /oauth2/revoke`, `Content-Type: application/x-www-form-urlencoded`):**
+   - Body: `client_id=<id>&token_type_hint=refresh_token&token=<refresh_token>`
+   - Response: `200 OK` `{}` (revokes refresh token and linked access tokens).
+5. **Subsequent API Calls:** Wrangler stores `access_token`, `expiry`, and `refresh_token` locally and sends `Authorization: Bearer <access_token>` on all `/client/v4/*` requests (automatically calling `grant_type=refresh_token` once expired).

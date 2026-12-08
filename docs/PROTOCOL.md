@@ -328,3 +328,229 @@ All responses use JSON (except SSE stream). Auth is optional on `/api/v1/*` if a
 | `DELETE /api/v1/bindings/:name` | Delete `CustomBinding` CR | `200 { "deleted": true }` |
 | `POST /api/v1/bindings/:type/test` | Invoke Custom Binding via Erlang RPC | Body: `{ "method": "echo", "args": ["hello"], "config": {} }`<br>Resp: `200 { "ok": true, "result": ..., "duration_ms": 3 }` |
 | `GET /api/v1/rpc/status` | Erlang RPC cluster telemetry | `200 { "connected": true, "status": { ...system.status }, "routes": [...] }` |
+
+---
+
+## 7. Complete Native Cloudflare Bindings Contract (Phase 4)
+
+Every native Cloudflare Workers binding type is supported end-to-end across `wrangler.toml` -> `api/` -> `Worker` CRD -> `operator/` (`capnpgen`) -> `workerd` -> `rpc/` (Erlang/OTP):
+
+### 7.1 Native Bindings Matrix
+
+| Binding Type (`metadata.bindings[].type`) | `Worker.spec.bindings[]` Fields | `workerd` `config.capnp` Mapping | Erlang RPC Backend Endpoint(s) |
+| --- | --- | --- | --- |
+| `plain_text` | `name`, `text` | `( name = "K", text = "..." )` | In-isolate |
+| `secret_text` | `name` (value in `secretsRef` Secret) | `( name = "K", text = "<secret>" )` (stored in `workerd-cfg-*` Secret) | In-isolate |
+| `json` | `name`, `json` | `( name = "K", json = "..." )` | In-isolate |
+| `data` / `data_blob` | `name`, `data` (base64) or `part` | `( name = "K", data = 0x"..." )` / `embed` | In-isolate |
+| `text_blob` | `name`, `text` or `part` | `( name = "K", text = "..." )` / `embed` | In-isolate |
+| `wasm_module` | `name`, `data` (base64) or `part` | `( name = "K", wasmModule = embed "..." )` (SW) or ESM `modules[].wasm` | In-isolate |
+| `crypto_key` | `name`, `cryptoKey: { format, keyData, algorithm, extractable, usages }` | `( name = "K", cryptoKey = ( ... ) )` | In-isolate |
+| `service` | `name`, `service`, `entrypoint?`, `props?` | `ExternalServer` to `worker-<service>.<ns>.svc.cluster.local:8080` with `injectRequestHeaders` (`X-Workerd-Entrypoint`, `X-Workerd-Props` base64 JSON) + `( name = "K", service = "svc-..." )` | Direct K8s Service HTTP |
+| `kv_namespace` | `name`, `namespaceId` | Native `kvNamespace = "kv-<idx>"` (`ExternalServer` -> Erlang RPC with `X-KV-Namespace` + `X-Workerd-Binding-Namespace`) | `GET/PUT/DELETE /rpc/v1/kv/:ns/values/:key`, `GET /rpc/v1/kv/:ns/keys` (and root paths with header) |
+| `durable_object_namespace` | `name`, `className`, `scriptName?`, `uniqueKey?`, `enableSql?` | Native `durableObjectNamespace = ( className = "..." )` + `durableObjectNamespaces = [...]` + `durableObjectStorage = (inMemory = void)` **OR** when `config.backend == "rpc"` (or cross-worker DO), internal wrapped shim `"workerd-operator:do-binding"` (`idFromName`, `idFromString`, `newUniqueId`, `get(id).fetch()`) backed by Erlang DO coordinator (`workerd_rpc_do`) for cluster-wide locks, persistent state, & alarms! | `POST /rpc/v1/do/:ns/:id/storage/{get,put,delete,list,alarm}` + `POST /rpc/v1/do/:ns/:id/lock` + `POST /rpc/v1/do/:ns/:id/fetch` |
+| `r2_bucket` | `name`, `bucketName`, `jurisdiction?` | Internal wrapped shim `"workerd-operator:r2-binding"` implementing Cloudflare `R2Bucket` API (`get`, `head`, `put`, `delete`, `list`, `createMultipartUpload`) -> Erlang RPC (`workerd_rpc_r2`) backed by ETS/disk (or S3-compatible endpoint if configured)! | `GET/HEAD/PUT/DELETE /rpc/v1/r2/:bucket/objects/:key`, `GET /rpc/v1/r2/:bucket/objects?prefix=&cursor=&limit=` |
+| `d1` | `name`, `databaseId`, `databaseName?` | Internal wrapped shim `"workerd-operator:d1-binding"` implementing Cloudflare `D1Database` API (`prepare(sql).bind(...).first()/all()/run()/raw()`, `batch([...])`, `exec(sql)`) -> Erlang RPC (`workerd_rpc_d1`) SQL engine! | `POST /rpc/v1/d1/:db/query`, `POST /rpc/v1/d1/:db/batch`, `POST /rpc/v1/d1/:db/exec` |
+| `queue` | `name`, `queueName`, `deliveryDelay?` | Native `queue = "queue-<idx>"` (`ExternalServer` -> Erlang RPC with `X-Queue-Name`) for producers; consumer workers declared in `Worker.spec.queues.consumers[]` receive batch dispatches from Erlang `workerd_rpc_queue` (`POST http://worker-<name>:8080/__workerd_queue` with `X-Workerd-Queue-Batch: true`, wrapped in an internal queue-adapter shim calling `export default.queue(batch, env, ctx)`!). | `POST /rpc/v1/queue/:queue/messages`, `POST /rpc/v1/queue/message`, `POST /rpc/v1/queue/batch`, `GET /rpc/v1/queue/:queue/stats` |
+| `analytics_engine` | `name`, `dataset` | Internal wrapped shim `"workerd-operator:analytics-binding"` implementing `writeDataPoint({ blobs, doubles, indexes })` -> Erlang RPC (`workerd_rpc_analytics`) time-series ETS store + query endpoint! | `POST /rpc/v1/analytics/:dataset/write`, `GET /rpc/v1/analytics/:dataset/query?limit=&index=` |
+| `hyperdrive` | `name`, `id`, `config: { connectionString, database, user, password, host, port, scheme }` | Native `hyperdrive = ( designator = "hd-<idx>", database = "...", user = "...", password = "...", scheme = "..." )` OR wrapped shim `"workerd-operator:hyperdrive-binding"` exposing `{ connectionString, host, port, user, password, database }`! | `GET /rpc/v1/hyperdrive/:id` (or in-isolate config) |
+| `ratelimit` | `name`, `namespaceId`, `simple: { limit, period }` | Internal wrapped shim `"workerd-operator:ratelimit-binding"` implementing `async limit({ key }) -> { success: boolean }` -> Erlang RPC (`workerd_rpc_ratelimit`) sliding/fixed-window counter! | `POST /rpc/v1/ratelimit/:ns/check` (`{ key, limit, period }`) -> `{ ok: true, result: { success: bool, remaining: int, reset_at_ms: int } }` |
+| `assets` | `name`, `directory` / `assetConfigMap` | Internal wrapped shim `"workerd-operator:assets-binding"` (or `workerd` `DiskDirectory` service) exposing `fetch(request)` serving static assets mounted at `/etc/workerd/assets/` (or from Erlang RPC asset store)! | Local disk / `GET /rpc/v1/assets/:worker/*` |
+| `triggers.crons` | `Worker.spec.crons: ["*/5 * * * *"]` | Erlang RPC `workerd_rpc_cron` scheduler (leader-only!) ticks every minute, matches standard 5-field cron expressions, and dispatches `POST http://worker-<name>:8080/__workerd_cron` with `{ cron, scheduledTime }` to trigger the Worker's `scheduled(controller, env, ctx)` handler! | TCP/HTTP `cron.upsert` / `cron.list` / `cron.trigger` |
+| Custom (`[[unsafe.bindings]]` / `CustomBinding`) | `name`, `type`, `config` | `wrapped` binding `"workerd-operator:rpc-binding"` (or CRD `clientShim`) -> `POST /rpc/v1/binding/invoke` | `POST /rpc/v1/binding/invoke` |
+
+### 7.2 Wrangler Provisioning / Metadata Endpoints Needed for Native Bindings (`api/`)
+To ensure `wrangler deploy` succeeds seamlessly when users configure D1, R2, KV, Queues, Durable Objects, Hyperdrive, Analytics Engine, Rate Limits, Assets, or Crons in `wrangler.toml`:
+- `GET /accounts/:a/d1/database` & `GET /accounts/:a/d1/database/:id` -> returns D1 database metadata `{ uuid, name, version: "production" }`.
+- `GET /accounts/:a/r2/buckets` & `GET/PUT /accounts/:a/r2/buckets/:bucket` -> returns `{ name, creation_date }`.
+- `GET/POST /accounts/:a/storage/kv/namespaces` -> lists/creates KV namespaces `{ id, title }`.
+- `GET/POST /accounts/:a/queues` & `GET /accounts/:a/queues/:id` & `POST /accounts/:a/queues/:id/consumers` -> manages queues & consumers.
+- `PUT/GET /accounts/:a/workers/scripts/:w/schedules` -> stores/lists `[triggers] crons` and syncs to `Worker.spec.crons` + Erlang RPC `cron.upsert`.
+- `POST /accounts/:a/workers/scripts/:w/assets-upload-session` & `POST /accounts/:a/workers/assets/upload` -> accepts static asset uploads for `[assets]`.
+
+---
+
+## 8. `wrangler login` OAuth 2.0 + PKCE Contract (`api/`)
+
+Implemented in `api/` on the same HTTP server (`:8787`), wired directly to the unified internal Auth store (Section 9):
+
+| Method & Path | Purpose | Wire Format |
+| --- | --- | --- |
+| `GET /oauth2/auth` | Authorization + Login/Consent UI | Query: `response_type=code`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256`.<br>• If user has no active session cookie, renders login form (local username/password + configured OIDC/Okta & SAML SSO buttons) preserving OAuth params.<br>• Once authenticated, renders clean Consent page ("Authorize Wrangler CLI" + requested scopes + Approve/Deny buttons).<br>• Also supports `POST /oauth2/auth` form submission (`action=approve\|deny`, `csrf_token`).<br>• On approve: redirects `302` to `${redirect_uri}?code=<single-use-code>&state=<state>`.<br>• On deny: redirects `302` to `${redirect_uri}?error=access_denied&state=<state>`. |
+| `POST /oauth2/token` | Code & Refresh Token Exchange | `application/x-www-form-urlencoded`:<br>• `grant_type=authorization_code`: validates `code` (TTL 5m, single-use), `redirect_uri`, `client_id`, and PKCE S256 (`base64url_nopad(sha256(code_verifier)) == code_challenge`).<br>• `grant_type=refresh_token`: validates active `refresh_token`, rotates/issues new `access_token`.<br>• Returns `200`: `{ "access_token": "wkd_oa_...", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "wkd_rt_...", "scope": "..." }`. |
+| `POST /oauth2/revoke` | Token Revocation (`wrangler logout`) | `application/x-www-form-urlencoded`: `client_id`, `token_type_hint`, `token`. Revokes refresh + linked access tokens. Returns `200 {}`. |
+
+- Accepted `client_id` values: `"54d11594-84e4-41aa-b438-e81b8fa78ee7"` (Wrangler prod), `"4b2ea6cc-9421-4761-874b-ce550e0e3def"` (Wrangler staging), plus any custom `OAUTH_ALLOWED_CLIENT_IDS`.
+- Allowed `redirect_uri` prefixes: `http://localhost:`, `http://127.0.0.1:`, `http://[::1]:` (callback port `8976` or custom `--callback-port`).
+- Tokens issued by `/oauth2/token` are accepted as `Authorization: Bearer <access_token>` on ALL `/client/v4/*` and `/api/v1/*` endpoints, and `GET /client/v4/user` returns the authenticated user's real `id` and `email`!
+
+---
+
+## 9. Web UI Internal Auth, OIDC/Okta & SAML 2.0 Contract (`api/` + `ui/`)
+
+### 9.1 Auth Modes & Roles
+- **Roles:** `admin` (full control including users, auth config, POPs, bindings, workers), `developer` (deploy/manage workers, secrets, bindings), `viewer` (read-only dashboard, logs, status).
+- **Backward-compatible dev mode (`AUTH_ENABLED=false` default for local unit tests, `AUTH_ENABLED=true` optional/configurable, plus `API_TOKEN` static admin token always honored on `/client/v4/*` and `/api/v1/*` for CI/automation):**
+  - Default bootstrap admin configured via `AUTH_ADMIN_USER` (default `admin`), `AUTH_ADMIN_EMAIL` (default `admin@workerd.local`), `AUTH_ADMIN_PASSWORD` (default `admin` in dev; auto-generated or from K8s Secret in prod).
+  - Passwords hashed using **scrypt** or **PBKDF2-SHA256** (Go `crypto` stdlib/x/crypto, per-user random salt, constant-time compare).
+  - Sessions stored server-side (in-memory or K8s Secret / Erlang RPC) and delivered via `HttpOnly; SameSite=Lax; Path=/` cookie `workerd_session` (plus `Secure` when HTTPS).
+- **OIDC / OAuth2 Provider (Okta, Keycloak, Auth0, Google, Entra ID):**
+  - Configured via env vars (`OIDC_ENABLED=true`, `OIDC_NAME=Okta`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URL`, `OIDC_SCOPES="openid profile email groups"`, `OIDC_GROUPS_CLAIM=groups`, `OIDC_ADMIN_GROUPS="workerd-admins"`, `OIDC_DEV_GROUPS="workerd-devs"`).
+  - Supports `.well-known/openid-configuration` discovery, PKCE S256, `state` + `nonce` CSRF validation, ID token / UserInfo email+name+groups extraction, and automatic role mapping.
+- **SAML 2.0 Service Provider (Okta, Microsoft Entra ID, generic SAML 2.0 IdP):**
+  - Configured via env vars (`SAML_ENABLED=true`, `SAML_NAME="Okta SAML"`, `SAML_ENTITY_ID`, `SAML_ACS_URL`, `SAML_IDP_SSO_URL`, `SAML_IDP_CERT_PEM` or `SAML_IDP_METADATA_URL`, `SAML_GROUPS_ATTR=groups`, `SAML_ADMIN_GROUPS="workerd-admins"`).
+  - Serves valid SAML 2.0 SP Metadata XML at `GET /auth/saml/metadata`.
+  - `GET /auth/saml/login` generates signed/deflated `AuthnRequest` (`HTTP-Redirect` binding) with `RelayState` (preserving return URL or `/oauth2/auth` flow).
+  - `POST /auth/saml/acs` parses base64 `SAMLResponse`, validates **XML Digital Signature (RSA-SHA256/SHA1) against the configured IdP X.509 certificate**, checks `NotBefore`/`NotOnOrAfter`/`InResponseTo`/`Audience`, extracts `NameID` (email) + `AttributeStatement` (`email`, `name`, `groups`), maps role, issues session cookie, and redirects to `RelayState` (or `/`).
+
+### 9.2 Auth REST Endpoints
+
+| Method & Path | Auth Required | Request / Response |
+| --- | --- | --- |
+| `GET /api/v1/auth/providers` | Public | `{ "auth_enabled": bool, "local": true, "oidc": { "enabled": bool, "name": "Okta", "login_url": "/auth/oidc/login" }, "saml": { "enabled": bool, "name": "Okta SAML", "login_url": "/auth/saml/login", "metadata_url": "/auth/saml/metadata" }, "wrangler_oauth": { "auth_url": "...", "token_url": "...", "revoke_url": "..." } }` |
+| `GET /api/v1/auth/me` | Optional | If authenticated: `200 { "authenticated": true, "auth_enabled": bool, "user": { "id", "username", "email", "display_name", "role", "provider", "groups": [...] } }`<br>If unauthenticated (when `auth_enabled: true`): `200 { "authenticated": false, "auth_enabled": true, "user": null }` |
+| `POST /api/v1/auth/login` | Public | Body: `{ "username": "admin", "password": "..." }` -> sets `workerd_session` cookie + returns `200 { "user": {...} }` (`401` on invalid credentials) |
+| `POST /api/v1/auth/logout` | Session | Clears `workerd_session` cookie & invalidates session -> `200 { "ok": true }` |
+| `GET /api/v1/auth/users` | `admin` | `{ "users": [ { "id", "username", "email", "display_name", "role", "provider", "created_at" } ] }` |
+| `POST /api/v1/auth/users` | `admin` | Body: `{ "username", "email", "display_name", "password", "role" }` -> `201 { "user": {...} }` |
+| `PATCH /api/v1/auth/users/:id` | `admin` | Body: `{ "role"?, "display_name"?, "password"? }` -> `200 { "user": {...} }` |
+| `DELETE /api/v1/auth/users/:id` | `admin` | `200 { "deleted": true }` |
+| `GET /api/v1/auth/tokens` | Authenticated | `{ "tokens": [ { "id", "name", "prefix", "role", "created_at", "expires_at", "last_used_at" } ] }` |
+| `POST /api/v1/auth/tokens` | Authenticated | Body: `{ "name": "ci-deploy", "expires_in_days"?: 90 }` -> `201 { "token": { ...metadata }, "secret": "wkd_pat_..." }` (plaintext returned once!) |
+| `DELETE /api/v1/auth/tokens/:id` | Authenticated | `200 { "deleted": true }` |
+| `GET /auth/oidc/login` | Public | Query: `?next=/` -> `302` redirect to OIDC IdP authorization endpoint with PKCE + state + nonce |
+| `GET /auth/oidc/callback` | Public | Exchanges code -> verifies ID token/UserInfo -> sets `workerd_session` -> `302` to `next` |
+| `GET /auth/saml/metadata` | Public | `200 application/samlmetadata+xml` (SAML 2.0 SP EntityDescriptor) |
+| `GET /auth/saml/login` | Public | Query: `?next=/` -> `302` redirect to IdP SSO URL with `SAMLRequest` + `RelayState` |
+| `POST /auth/saml/acs` | Public | `application/x-www-form-urlencoded` (`SAMLResponse`, `RelayState`) -> verifies X.509 XML signature -> sets `workerd_session` -> `302` |
+
+---
+
+## 10. POP Architecture, Automated Leader Election & Multi-Cluster Federation (Phase 4)
+
+Each Kubernetes cluster running `workerd-operator` acts as a **Point of Presence (POP)**. Multiple POPs federate over WAN-friendly authenticated HTTP/JSON (`/rpc/v1/federation/*`) to share Worker deployments and eventually-consistent KV state while running automatic leader election at both the intra-POP and inter-POP levels!
+
+### 10.1 `WorkerdCluster` CRD Extensions (`spec.pop` & `spec.federation`)
+
+```yaml
+apiVersion: workerd.io/v1alpha1
+kind: WorkerdCluster
+metadata:
+  name: default
+  namespace: workerd-system
+spec:
+  defaultImage: "docker.io/cloudflare/workerd:1.20261207.1"
+  rpcTcpAddress: "workerd-rpc.workerd-system.svc.cluster.local:9090"
+  rpcHttpAddress: "workerd-rpc.workerd-system.svc.cluster.local:8081"
+  publicBaseURL: "https://pop-east.example.com"
+  pop:
+    id: "pop-east"                  # Unique POP identifier (env: POP_ID)
+    region: "us-east"               # Region label (env: POP_REGION)
+    priority: 100                   # Higher priority preferred for Global Leader tie-breaking (env: POP_PRIORITY)
+    publicURL: "https://pop-east.example.com"
+  federation:
+    enabled: true                   # env: FEDERATION_ENABLED
+    sharedSecretRef:
+      name: workerd-federation-secret
+      key: token                    # env: FEDERATION_TOKEN (header: X-Workerd-Federation-Token)
+    syncIntervalSeconds: 5          # env: FEDERATION_SYNC_INTERVAL_SEC
+    leaseDurationSeconds: 15        # env: FEDERATION_LEASE_TTL_SEC
+    peers:
+      - id: "pop-west"
+        region: "us-west"
+        endpoint: "https://pop-west-rpc.example.com:8081"  # Peer's Erlang RPC HTTP bridge (or API /rpc/v1/federation proxy)
+        priority: 90
+status:
+  phase: Ready
+  popId: "pop-east"
+  region: "us-east"
+  localLeader: "workerd_rpc@workerd-rpc-0..."
+  globalLeaderPop: "pop-east"
+  globalLeaderTerm: 4
+  isGlobalLeader: true
+  connectedPeers: 1
+  replicatedVersions: 3
+```
+
+### 10.2 Automated Two-Tier Leader Election
+
+1. **Tier 1 — Intra-POP Leader Election (within each K8s cluster):**
+   - **Go Operator:** Standard Kubernetes `controller-runtime` Lease leader election (`--leader-elect=true`, Lease `workerd-operator-leader` in `workerd-system`) so multiple operator replicas fail over cleanly.
+   - **Erlang RPC (`workerd_rpc_leader`):** Deterministic Raft/Bully-style leader election across all connected Erlang StatefulSet pods in the POP (monitored via `net_kernel:monitor_nodes(true)` + `pg` group `{workerd_rpc_pg, pop_leaders}`).
+     - Elects the lowest-lexicographic active node (or highest configured node priority) with a monotonic `local_term`; automatic sub-second failover on `nodedown`.
+     - Only the local POP leader runs cron triggers (`workerd_rpc_cron`), initiates outbound federation syncs, and participates in inter-POP Global Leader election!
+2. **Tier 2 — Inter-POP Global Leader Election (across federated Kubernetes clusters):**
+   - Runs across POPs over `/rpc/v1/federation/heartbeat` & `/rpc/v1/federation/election` (using `X-Workerd-Federation-Token`).
+   - State tracked per POP: `{ global_leader_pop, term, priority, lease_expires_at_ms, last_heartbeat_ms }`.
+   - **Election & Failover rules:**
+     - While the current Global Leader sends periodic heartbeats (`POST /rpc/v1/federation/heartbeat` every `syncIntervalSeconds`, default `5s`), followers renew `lease_expires_at_ms = now + leaseDurationSeconds` (default `15s`).
+     - If a POP's lease expires (no heartbeat from Global Leader within `leaseDurationSeconds`, e.g., leader POP dies or partitions), the POP increments `term = term + 1` and broadcasts `POST /rpc/v1/federation/election` (`{ candidate_pop, term, priority, region, endpoint }`) to all configured peers.
+     - Peers vote `granted: true` if `req.term > current_term` OR (`req.term == current_term` and higher `priority`, tie-broken by lexicographically smaller `pop_id`).
+     - Upon receiving majority votes (including self: `votes >= floor(total_pops / 2) + 1`, or immediately if `total_pops == 1`), the candidate becomes Global Leader and immediately broadcasts a heartbeat!
+     - Manual step-down / failover test supported via `POST /api/v1/pop/failover` (calls RPC `leader.step_down`, triggering immediate re-election to the next healthy POP!).
+
+### 10.3 Shared Worker Version Replication Across POPs
+
+When a developer deploys a Worker (`wrangler deploy` or Web UI) to **ANY** POP:
+1. `api/` saves the Worker bundle + metadata locally AND publishes the immutable `WorkerVersion` envelope to Erlang RPC (`version.publish`):
+   ```json
+   {
+     "script_name": "hello-worker",
+     "namespace": "default",
+     "account_id": "default",
+     "version_id": "uuid-v4",
+     "format": "esm",
+     "main_module": "index.js",
+     "compatibility_date": "2026-10-01",
+     "compatibility_flags": ["nodejs_compat"],
+     "modules": [{ "name": "index.js", "type": "esm", "content_b64": "..." }],
+     "bindings": [ ... ],
+     "replicas": 1,
+     "crons": [],
+     "origin_pop": "pop-east",
+     "hlc": { "wall_ms": 1765220000000, "logical": 0, "pop_id": "pop-east" },
+     "deleted": false
+   }
+   ```
+2. Erlang RPC (`workerd_rpc_federation`) stores the version in ETS and pushes it immediately to all peer POPs via `POST <peer>/rpc/v1/federation/versions/replicate` (and reconciles any missed versions via periodic digest anti-entropy `POST <peer>/rpc/v1/federation/versions/sync`).
+3. On each peer POP, its local **Go Operator** polls/subscribes via TCP RPC (`version.list_replicated`) and automatically reconciles any newer replicated `WorkerVersion` (comparing `hlc` / `version_id`) into a local `ConfigMap` + `Worker` CR, spawning local `workerd` pods in that POP! Deletions replicate as tombstones (`deleted: true` with newer `hlc`).
+
+### 10.4 Eventually-Consistent KV Across POPs (HLC + LWW CRDT + Tombstones)
+
+- Every KV mutation (`put` or `delete`) in `workerd_rpc_registry` is stamped with a **Hybrid Logical Clock (HLC)**:
+  `hlc = { wall_ms: integer, logical: integer, pop_id: binary }`.
+- **Conflict Resolution (LWW CRDT):** Total order `(wall_ms, logical, pop_id)` — strictly deterministic, commutative, associative, and idempotent across all POPs!
+- **Deletions:** Stored as **tombstones** (`{ deleted: true, hlc, expires_at_ms: now + 86400_000 }`) so deletes propagate cleanly and never resurrect stale values from lagging POPs.
+- **Replication:**
+  - **Eager push:** Mutations asynchronously push batched deltas to peers via `POST <peer>/rpc/v1/federation/kv/replicate`.
+  - **Anti-entropy pull/push:** Every `syncIntervalSeconds`, the local POP leader exchanges per-namespace Merkle/version digests via `POST <peer>/rpc/v1/federation/kv/sync` so partitioned POPs converge automatically upon reconnection!
+
+### 10.5 Federation HTTP Endpoints (`rpc/` `:8081` & proxied by `api/` `:8787`)
+
+Header required when `FEDERATION_TOKEN` is configured: `X-Workerd-Federation-Token: <token>`.
+
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /rpc/v1/federation/status` | Full POP identity, local & global leader status, term, peers health/latency, replicated version count, KV CRDT stats |
+| `POST /rpc/v1/federation/heartbeat` | Global Leader lease renewal (`{ leader_pop, term, priority, region, lease_ttl_ms, timestamp_ms }`) |
+| `POST /rpc/v1/federation/election` | Global Leader vote request (`{ candidate_pop, term, priority, region }`) -> `{ term, vote_granted, voter_pop }` |
+| `POST /rpc/v1/federation/kv/replicate` | Eager push of HLC-stamped KV entries/tombstones -> `{ applied, skipped }` |
+| `POST /rpc/v1/federation/kv/sync` | Anti-entropy exchange (`{ since_hlc_map, entries }`) -> `{ entries, applied }` |
+| `POST /rpc/v1/federation/versions/replicate` | Eager push of `WorkerVersion` envelope(s) -> `{ applied, skipped }` |
+| `POST /rpc/v1/federation/versions/sync` | Digest sync (`{ digests: { script: { version_id, hlc } } }`) -> `{ missing_versions: [...] }` |
+
+### 10.6 TCP RPC (`:9090`) & Web UI (`/api/v1/pop/*`) Multi-POP Contracts
+
+- **TCP RPC Methods (`rpc/`):**
+  - `pop.status` -> `{ pop_id, region, priority, public_url, local_leader, is_local_leader, local_term, global_leader_pop, is_global_leader, global_term, lease_expires_at_ms, peers: [{ id, region, endpoint, priority, status, latency_ms, last_seen_ms, is_global_leader }], kv_stats: { entries, tombstones, sync_count }, version_count }`
+  - `pop.configure` -> updates POP & federation peers dynamically from Go Operator (`WorkerdClusterReconciler`)!
+  - `leader.step_down` -> triggers immediate leader step-down / failover re-election!
+  - `version.publish` -> stores & replicates a `WorkerVersion` envelope across POPs.
+  - `version.list_replicated` -> returns latest replicated `WorkerVersion` envelopes (for Go Operator reconciliation).
+- **Web UI REST Endpoints (`api/`):**
+  - `GET /api/v1/pop/status` -> returns `pop.status` (full POP topology, local & global leader, peers, KV & version sync status).
+  - `GET /api/v1/pop/peers` -> lists federated peers and live health/RTT.
+  - `POST /api/v1/pop/peers` / `DELETE /api/v1/pop/peers/:id` -> register/remove federation peer (`admin`).
+  - `POST /api/v1/pop/sync` -> triggers immediate on-demand KV + Worker Version anti-entropy sync across peers (`admin`).
+  - `POST /api/v1/pop/failover` -> triggers Global Leader step-down / failover re-election (`admin`).
+  - `GET /api/v1/pop/versions` -> lists globally replicated Worker versions with origin POP and HLC timestamps.

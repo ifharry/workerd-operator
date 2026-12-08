@@ -62,3 +62,10 @@ A living log of empirically verified discoveries, protocol quirks, and architect
 ## 6. Docker & Compose Integration Gotchas
 1. **`cloudflare/workerd` image `ENTRYPOINT` in Docker Compose**: The official `docker.io/cloudflare/workerd` image sets `ENTRYPOINT ["/usr/local/bin/workerd", "serve", "/app", "--socket-addr=http=*:8787"]`. In Kubernetes, container `command:` overrides `ENTRYPOINT`, whereas in Docker Compose `command:` appends to it — use `entrypoint:` in `docker-compose.yml`.
 2. **Erlang `.app.src` module expansion without `make`**: `erlang:28-slim` does not ship GNU `make`; when compiling `rpc/` directly via `erlc` in `Dockerfile.rpc`, expand the `%%MODULES%%` template placeholder in `workerd_rpc.app.src` into `ebin/workerd_rpc.app` explicitly.
+
+---
+
+## 7. Live AKS Multi-Pod Verification & `wrangler login` Learnings
+1. **Azure Subscription RG Policy (`require-env-on-rg`)**: Our Azure subscription enforces an `env` tag on Resource Groups in addition to our mandatory swarm tags (`project=workerd-operator owner=harry ephemeral=true managed-by=swarm env=test`).
+2. **Erlang Peer Discovery Must Be Asynchronous & PTR-Only**: In Kubernetes StatefulSets with headless Services, calling `net_adm:ping/1` synchronously inside `workerd_rpc_registry`'s `gen_server` loop on both PTR FQDN and raw Pod IP caused periodic 5–7s `gen_server` stalls (`Cannot get connection id`) when pinging non-matching IP node names. Moving peer discovery to an async `spawn_monitor` process and emitting ONLY the PTR FQDN when reverse DNS succeeds eliminated all stalls (verified 30/30 HTTP 200 across 2 discovery cycles on live AKS).
+3. **`wrangler login` OAuth 2.0 + PKCE Custom Host Support**: `wrangler@4.171.1` natively supports custom plain-`http://` OAuth endpoints via `WRANGLER_AUTH_URL`, `WRANGLER_TOKEN_URL`, and `WRANGLER_REVOKE_URL` (default callback `http://localhost:8976/oauth/callback`, S256 PKCE, default client IDs `54d11594-84e4-41aa-b438-e81b8fa78ee7` and `4b2ea6cc-9421-4761-874b-ce550e0e3def`).

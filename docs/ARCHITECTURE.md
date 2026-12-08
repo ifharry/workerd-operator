@@ -174,6 +174,67 @@ Verified live against `wrangler@4.171.1` ([WRANGLER_API_SPEC.md](./WRANGLER_API_
    - Declarative spec for a reusable custom binding provider (`bindingType`, `provider.kind`, `endpoint`, `headers`, `secretRef`, `defaultConfig`, optional `clientShim` ES module, `methods`).
    - Lookup order when reconciling a `Worker`: Worker's own namespace first, then operator system namespace (`workerd-system`) for cluster-wide shared bindings.
 3. **`WorkerdCluster`** (`workerdclusters.workerd.io`, shortName `wc`, namespaced)
-   - Optional cluster-level runtime defaults (`defaultImage`, `rpcEndpoint`, `publicBaseURL`, `publicDomain`, `shutdownDelayMs`, default pod resources).
+   - Cluster-level runtime defaults (`defaultImage`, `rpcTcpAddress`, `rpcHttpAddress`, `publicBaseURL`, `publicDomain`, `shutdownDelayMs`), POP identity (`spec.pop`), and Multi-POP federation configuration (`spec.federation`).
+
+---
+
+## 5. Phase 4 Extensions: Full Native Bindings, Unified Auth, & Multi-POP Federation
+
+### 5.1 Complete Native Cloudflare Bindings Support
+
+Every standard Cloudflare Workers binding works seamlessly alongside extensible `CustomBinding` CRDs:
+- **In-Isolate Bindings**: `plain_text`, `secret_text` (stored in K8s `Secret`), `json`, `data` / `data_blob`, `text_blob`, `wasm_module`, `crypto_key`.
+- **Service-to-Service Bindings**: `service` (including `entrypoint` and `props` headers) routed directly to target Worker K8s Services.
+- **Native `workerd` + Erlang RPC Stateful Bindings**:
+  - `kv_namespace` (native `workerd` KV HTTP -> Erlang ETS + HLC/LWW multi-POP CRDT)
+  - `durable_object_namespace` (native `workerd` DO or Erlang-coordinated persistent DO storage, distributed locks, & alarms)
+  - `r2_bucket` (wrapped `R2Bucket` shim -> Erlang object store / S3 backend)
+  - `d1` (wrapped `D1Database` shim -> Erlang SQL engine)
+  - `queue` (producer HTTP -> Erlang queue + batch consumer dispatch to Worker `/__workerd_queue`)
+  - `analytics_engine` (`writeDataPoint` + query over Erlang time-series ETS)
+  - `hyperdrive`, `ratelimit` (fixed/sliding window in Erlang), `assets` (static assets serving), and `triggers.crons` (leader-only Erlang cron scheduler -> Worker `/__workerd_cron`).
+
+### 5.2 Unified Authentication (`wrangler login`, Local Users, OIDC/Okta, SAML 2.0)
+
+```mermaid
+flowchart LR
+    WR["wrangler login (PKCE S256)"] -->|GET /oauth2/auth| API["workerd-api Auth Engine"]
+    UI["Web UI Browser"] -->|Cookie workerd_session| API
+    API -->|Local scrypt/PBKDF2| USERS["Internal User & PAT Store"]
+    API -->|OIDC Discovery + PKCE| OKTA["Okta / Entra / Keycloak OIDC"]
+    API -->|SAML 2.0 SP + X.509 Verify| SAML["Okta / Entra / SAML 2.0 IdP"]
+    API -->|Bearer Access Token| CF["/client/v4/* & /api/v1/*"]
+```
+
+- **Role-Based Access Control**: `admin`, `developer`, `viewer` (mapped from local users or OIDC/SAML `groups` claims).
+- **`wrangler login` OAuth 2.0 + PKCE**: Users authenticate via local password, Okta/OIDC, or SAML 2.0, approve Wrangler scopes on the consent screen, and receive `access_token` + `refresh_token` seamlessly on `http://localhost:8976/oauth/callback`.
+
+### 5.3 Multi-POP Federation & Two-Tier Automated Leader Election
+
+```mermaid
+flowchart LR
+    subgraph POP1["POP 1: pop-east (us-east, Priority 100) — GLOBAL LEADER"]
+        OP1["Go Operator<br/>(K8s Lease Leader)"]
+        RPC1["Erlang RPC StatefulSet<br/>(Intra-POP Leader: rpc-0)<br/>HLC KV + Version Store + Cron"]
+        W1["workerd Pods"]
+        OP1 <-->|TCP :9090| RPC1
+        W1 -->|HTTP :8081| RPC1
+    end
+
+    subgraph POP2["POP 2: pop-west (us-west, Priority 90) — FOLLOWER"]
+        OP2["Go Operator<br/>(K8s Lease Leader)<br/>Reconciles Replicated Versions"]
+        RPC2["Erlang RPC StatefulSet<br/>(Intra-POP Leader: rpc-0)<br/>HLC KV + Version Store"]
+        W2["workerd Pods"]
+        OP2 <-->|TCP :9090| RPC2
+        W2 -->|HTTP :8081| RPC2
+    end
+
+    RPC1 <-->|"WAN HTTP/JSON /rpc/v1/federation/*<br/>• Global Leader Heartbeat & Election<br/>• Worker Version Replication<br/>• HLC + LWW CRDT KV Anti-Entropy"| RPC2
+```
+
+- **Intra-POP Leader Election**: Kubernetes `Lease` for Go operator replicas + deterministic Erlang OTP leader election (`workerd_rpc_leader`) across StatefulSet pods in each POP.
+- **Inter-POP Global Leader Election**: Term + priority + lease-TTL heartbeats over `/rpc/v1/federation/{heartbeat,election}` with automatic failover when the leader POP goes unreachable, plus manual failover trigger (`POST /api/v1/pop/failover`).
+- **Global Worker Version Replication**: Deploying a Worker to ANY POP replicates the immutable bundle + metadata across all peers; each peer's Go Operator reconciles replicated versions into local `Worker` CRDs and `workerd` pods.
+- **Eventually-Consistent Global KV**: Hybrid Logical Clock `(wall_ms, logical, pop_id)` LWW CRDT with tombstones for safe deletes, eager push deltas, and periodic anti-entropy digest sync.
 
 See [PROTOCOL.md](./PROTOCOL.md) for the exact schemas, wire messages, and API contracts.
