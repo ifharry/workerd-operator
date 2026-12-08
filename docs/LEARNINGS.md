@@ -1,0 +1,41 @@
+# Engineering Learnings & Verified Gotchas
+
+A living log of empirically verified discoveries, protocol quirks, and architectural findings gathered while building `workerd-operator`.
+
+---
+
+## 1. Local Toolchain & Build Environment
+- **Go `1.27.4`** (`linux/amd64`), **Erlang/OTP `29`** (`erl`/`erlc`/`escript`, no `rebar3`), **Docker `29.7.2`**, **Node `v24.22.3` / npm `11.19.1`**, **kubectl `v1.37.2`**, **Helm `v4.3.3`**, **Kustomize `v5.8.3`**.
+- **OTP 27+ built-in `json` module**: Because `rebar3` is not installed locally and OTP 27+ ships `json:encode/1` and `json:decode/1` in stdlib, building `rpc/` with pure OTP stdlib (`gen_tcp`, `inets`/`httpc`, `ets`, `pg`, `json`, `supervisor`, `gen_server`) + `erlc`/`Makefile` eliminates Hex dependency friction and works identically on OTP 27, 28, and 29.
+- **No external `capnp` compiler needed**: `cloudflare/workerd` embeds `/workerd/workerd.capnp` and `/capnp/c++.capnp` directly inside the `workerd` binary (`src/workerd/server/schema-file.c++`) and parses text `.capnp` files natively at startup.
+
+---
+
+## 2. Wrangler v4 Reverse-Engineering Gotchas (`wrangler@4.171.1`)
+1. **Plain `http://` and `ws://` work natively**: `CLOUDFLARE_API_BASE_URL=http://<host>/client/v4` (no trailing slash) works out of the box via `undici.fetch`, and `wrangler tail` connects cleanly to `ws://` URLs via Node `ws`.
+2. **Account IDs do NOT require 32-char hex**: `CLOUDFLARE_ACCOUNT_ID` is validated only against `/^[A-Za-z0-9_-]+$/`, so readable IDs like `default` or `local-dev` work cleanly.
+3. **`/accounts` + `/memberships` intersection**: `fetchAllAccounts()` fetches `/accounts?page=1` and `/memberships?page=1` in parallel and **intersects** them by `account.id`. Returning `[]` from `/memberships` causes `wrangler whoami` and account discovery to report **0 accounts**.
+4. **Two distinct deploy upload paths**:
+   - First deploy (or Service Worker): `GET /accounts/:a/workers/services/:w` returns `404` with numeric `errors[0].code == 10007` -> Wrangler uses `PUT /accounts/:a/workers/scripts/:w?excludeScript=true&bindings_inherit=strict`.
+   - Second+ deploy of an existing ES-module Worker: Wrangler switches to `POST .../versions` -> `POST .../deployments` -> `PATCH .../script-settings`.
+   - Always return `last_deployed_from: "wrangler"` in `ServiceMetadataRes` so Wrangler does not prompt about overwriting Dashboard/API changes.
+5. **Custom cluster URL printed by `wrangler deploy`**: Returning our real cluster URL in `GET /accounts/:a/workers/workers/:w` (`subdomain.url`) makes Wrangler print the actual reachable Kubernetes URL instead of `*.workers.dev`.
+6. **Numeric error codes drive control flow**: Wrangler inspects `errors[0].code` (not just HTTP status) — notably `10007` (worker/subdomain not found), `1000` (non-user token), `10006` (R2 bucket missing), and `10021` (script startup/validation error).
+7. **`wrangler delete` requires KV namespaces endpoint**: Even if KV isn't used, `wrangler delete` calls `GET /accounts/:a/storage/kv/namespaces` and fails if it does not return `200 []` (or `403`).
+8. **`wrangler tail` RFC 6455 unmasked-frame quirk**: On WebSocket `open`, Wrangler sends `{"debug":false}` with **`mask: false`** (`MASK=0`). Standard strict RFC 6455 libraries (including Go's `gorilla/websocket` and `coder/websocket`) reject unmasked client frames with protocol error `1002`. Our Go tail WebSocket handler MUST tolerate `MASK=0` on incoming client frames while replying to Wrangler's 10s Ping frames.
+9. **Custom bindings pass-through without patching Wrangler**:
+   - `[[unsafe.bindings]]` validates only `name` and `type` and forwards **arbitrary custom `type` names and nested fields verbatim** into `metadata.bindings[]`. Setting `WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1` silences the non-blocking warning.
+   - `[unsafe.metadata]` merges arbitrary top-level keys (such as `x_workerd_operator = { replicas = 2 }`) directly onto the upload `metadata` JSON.
+
+---
+
+## 3. `cloudflare/workerd` Runtime Gotchas (`v1.20261207.1`)
+1. **Distroless glibc image only (never Alpine/musl)**: Official image `docker.io/cloudflare/workerd:1.20261207.1` (~63 MB, multi-arch `amd64`/`arm64`) is built on `gcr.io/distroless/cc-debian13:nonroot` (UID/GID `65532`, read-only rootfs). It requires glibc 2.35+ and `libgcc_s.so.1` (for `backtrace()`).
+2. **Wrapped binding naming & isolation rules**:
+   - Extension module names in `Config.extensions` **MUST** be valid non-`file:` URLs (e.g., `"workerd-operator:rpc-binding"`), or Workers using `new_module_registry` reject them.
+   - Wrapped binding extension modules **MUST** have `internal = true`, which also guarantees capability security (user Worker code cannot import the module or access `erlang-rpc` directly).
+3. **KV & Queue `ExternalServer` header injection**: `ServiceDesignator.props` is only delivered to target Workers (`ctx.props`), NOT to `ExternalServer` HTTP backends. Therefore, for `kvNamespace` and `queue` bindings backed by Erlang RPC, generate a per-binding `ExternalServer` entry with `HttpOptions.injectRequestHeaders` carrying `X-KV-Namespace` / `X-Queue-Name` and `X-Workerd-Operator-Token`.
+4. **Dedicated Health Socket (`:8081`)**: Outside `--cluster-addr` mode, `workerd` does not expose a built-in `/ready` endpoint. Adding an internal `operator-health` Worker bound to socket `*:8081` ensures Kubernetes `readinessProbe` and `livenessProbe` never interfere with user Worker HTTP routes on `*:8080`.
+5. **Graceful Kubernetes pod draining**: Setting `shutdownDelayMs = 5000` (or `WORKERD_SHUTDOWN_DELAY_MS`) keeps serving traffic briefly after `SIGTERM` while kube-proxy removes the pod endpoint, then drains in-flight requests cleanly before exiting.
+6. **Structured JSON logging & Tail Workers**: Setting `logging = (structuredLogging = true)` emits atomic newline-delimited JSON to `stdout` for both `console.*` and KJ runtime errors. Attaching `tails = ["operator-tail"]` captures full `TraceItem` batches (request metadata, logs, exceptions, outcome) and forwards them over HTTP to Erlang RPC `POST /rpc/v1/tail` for real-time `wrangler tail` and Web UI streaming.
+7. **Secrets hygiene**: Because generated `config.capnp` embeds `secret_text` values and `X-Workerd-Operator-Token`, store the rendered `config.capnp` in a Kubernetes `Secret` (never a `ConfigMap`).
