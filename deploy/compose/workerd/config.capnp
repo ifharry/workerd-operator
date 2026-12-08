@@ -41,7 +41,7 @@ const config :Workerd.Config = (
         (
           name = "workerd-operator:rpc-binding",
           internal = true,
-          esModule = embed "/etc/workerd/rpc-binding.js",
+          esModule = embed "rpc-binding.js",
         ),
       ],
     ),
@@ -56,7 +56,7 @@ const config :Workerd.Config = (
 
 const demoWorker :Workerd.Worker = (
   modules = [
-    ( name = "index.js", esModule = embed "/etc/workerd/index.js" ),
+    ( name = "index.js", esModule = embed "index.js" ),
   ],
   compatibilityDate = "2026-10-01",
   compatibilityFlags = ["nodejs_compat"],
@@ -94,14 +94,14 @@ const demoWorker :Workerd.Worker = (
 
 const healthWorker :Workerd.Worker = (
   modules = [
-    ( name = "health.js", esModule = embed "/etc/workerd/health-worker.js" ),
+    ( name = "health.js", esModule = embed "health-worker.js" ),
   ],
   compatibilityDate = "2026-10-01",
 );
 
 const tailWorker :Workerd.Worker = (
   modules = [
-    ( name = "tail.js", esModule = embed "/etc/workerd/tail-worker.js" ),
+    ( name = "tail.js", esModule = embed "tail-worker.js" ),
   ],
   compatibilityDate = "2026-10-01",
   bindings = [
