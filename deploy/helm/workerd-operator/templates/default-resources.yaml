@@ -1,0 +1,73 @@
+{{- if .Values.defaultResources.enabled }}
+apiVersion: workerd.io/v1alpha1
+kind: WorkerdCluster
+metadata:
+  name: default
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+spec:
+  defaultImage: {{ .Values.workerd.image | quote }}
+  rpcTcpAddress: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
+  rpcHttpAddress: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.httpPort }}"
+  publicBaseURL: {{ .Values.api.publicBaseURL | quote }}
+  publicDomain: {{ .Values.api.publicDomain | quote }}
+  shutdownDelayMs: {{ .Values.workerd.shutdownDelayMs }}
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-echo
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+spec:
+  bindingType: custom_echo
+  description: "Built-in Erlang/OTP echo & arithmetic binding"
+  provider:
+    kind: echo
+    timeoutMs: 5000
+  methods:
+    - ping
+    - echo
+    - add
+    - info
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-kv
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+spec:
+  bindingType: custom_kv
+  description: "Built-in Erlang/OTP ETS-backed key-value store"
+  provider:
+    kind: kv
+    timeoutMs: 5000
+  methods:
+    - get
+    - put
+    - delete
+    - incr
+    - list
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-pubsub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+spec:
+  bindingType: custom_pubsub
+  description: "Built-in Erlang/OTP pg pub/sub messaging binding"
+  provider:
+    kind: pubsub
+    timeoutMs: 5000
+  methods:
+    - publish
+    - history
+    - topics
+{{- end }}

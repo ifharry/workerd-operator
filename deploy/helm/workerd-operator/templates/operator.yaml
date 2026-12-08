@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "workerd-operator.fullname" . }}-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+spec:
+  replicas: {{ .Values.operator.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: operator
+  template:
+    metadata:
+      labels:
+        {{- include "workerd-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: operator
+    spec:
+      serviceAccountName: {{ include "workerd-operator.fullname" . }}-operator
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: operator
+          image: "{{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.operator.healthPort }}
+          env:
+            - name: OPERATOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WORKERS_NAMESPACE
+              value: {{ .Values.workersNamespace | quote }}
+            - name: WORKERD_IMAGE
+              value: {{ .Values.workerd.image | quote }}
+            - name: RPC_TCP_ADDR
+              value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
+            - name: RPC_HTTP_ADDR
+              value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.httpPort }}"
+            - name: PUBLIC_BASE_URL
+              value: {{ default (printf "http://%s.%s.svc.cluster.local:%d" (include "workerd-operator.apiServiceName" .) .Release.Namespace (int .Values.api.port)) .Values.api.publicBaseURL | quote }}
+            - name: PUBLIC_DOMAIN
+              value: {{ .Values.api.publicDomain | quote }}
+            - name: RPC_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: rpc-auth-token
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.operator.healthPort }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.operator.healthPort }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.operator.resources | nindent 12 }}

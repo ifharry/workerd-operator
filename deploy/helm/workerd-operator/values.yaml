@@ -1,0 +1,69 @@
+global:
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+workersNamespace: default
+
+auth:
+  apiToken: "dev-token"
+  rpcAuthToken: "workerd-dev-rpc-token"
+  erlangCookie: "workerd-operator-erlang-cookie"
+
+workerd:
+  image: "docker.io/cloudflare/workerd:1.20261207.1"
+  shutdownDelayMs: 5000
+
+rpc:
+  replicas: 1
+  image:
+    repository: workerd-operator/rpc
+    tag: latest
+  tcpPort: 9090
+  httpPort: 8081
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+operator:
+  replicas: 1
+  image:
+    repository: workerd-operator/operator
+    tag: latest
+  healthPort: 8082
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+api:
+  replicas: 1
+  image:
+    repository: workerd-operator/api
+    tag: latest
+  port: 8787
+  accountId: "default"
+  accountName: "workerd-operator"
+  subdomain: "workerd-local"
+  publicBaseURL: ""
+  publicDomain: ""
+  service:
+    type: LoadBalancer
+    port: 80
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+defaultResources:
+  enabled: true

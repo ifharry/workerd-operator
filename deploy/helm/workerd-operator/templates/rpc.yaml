@@ -1,0 +1,139 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "workerd-operator.fullname" . }}-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  api-token: {{ .Values.auth.apiToken | quote }}
+  rpc-auth-token: {{ .Values.auth.rpcAuthToken | quote }}
+  erlang-cookie: {{ .Values.auth.erlangCookie | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "workerd-operator.rpcHeadlessName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rpc
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: rpc
+  ports:
+    - name: epmd
+      port: 4369
+      targetPort: 4369
+    - name: dist
+      port: 9100
+      targetPort: 9100
+    - name: rpc-tcp
+      port: {{ .Values.rpc.tcpPort }}
+      targetPort: {{ .Values.rpc.tcpPort }}
+    - name: rpc-http
+      port: {{ .Values.rpc.httpPort }}
+      targetPort: {{ .Values.rpc.httpPort }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "workerd-operator.rpcServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rpc
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: rpc
+  ports:
+    - name: rpc-tcp
+      port: {{ .Values.rpc.tcpPort }}
+      targetPort: {{ .Values.rpc.tcpPort }}
+    - name: rpc-http
+      port: {{ .Values.rpc.httpPort }}
+      targetPort: {{ .Values.rpc.httpPort }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "workerd-operator.rpcServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rpc
+spec:
+  serviceName: {{ include "workerd-operator.rpcHeadlessName" . }}
+  replicas: {{ .Values.rpc.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: rpc
+  template:
+    metadata:
+      labels:
+        {{- include "workerd-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: rpc
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: rpc
+          image: "{{ .Values.rpc.image.repository }}:{{ .Values.rpc.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: rpc-tcp
+              containerPort: {{ .Values.rpc.tcpPort }}
+            - name: rpc-http
+              containerPort: {{ .Values.rpc.httpPort }}
+            - name: epmd
+              containerPort: 4369
+          env:
+            - name: RPC_TCP_PORT
+              value: {{ .Values.rpc.tcpPort | quote }}
+            - name: RPC_HTTP_PORT
+              value: {{ .Values.rpc.httpPort | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ERLANG_NODE_NAME
+              value: "workerd_rpc@$(POD_NAME).{{ include "workerd-operator.rpcHeadlessName" . }}.$(POD_NAMESPACE).svc.cluster.local"
+            - name: ERLANG_PEER_DNS
+              value: "{{ include "workerd-operator.rpcHeadlessName" . }}.$(POD_NAMESPACE).svc.cluster.local"
+            - name: ERLANG_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: erlang-cookie
+            - name: RPC_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: rpc-auth-token
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.rpc.httpPort }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.rpc.httpPort }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.rpc.resources | nindent 12 }}

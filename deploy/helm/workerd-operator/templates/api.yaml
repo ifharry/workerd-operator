@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "workerd-operator.apiServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  {{- with .Values.api.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: {{ .Values.api.port }}
+    - name: api
+      port: {{ .Values.api.port }}
+      targetPort: {{ .Values.api.port }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "workerd-operator.apiServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "workerd-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: {{ include "workerd-operator.fullname" . }}-api
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+          env:
+            - name: API_PORT
+              value: {{ .Values.api.port | quote }}
+            - name: BACKEND_MODE
+              value: "k8s"
+            - name: WORKERS_NAMESPACE
+              value: {{ .Values.workersNamespace | quote }}
+            - name: OPERATOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ACCOUNT_ID
+              value: {{ .Values.api.accountId | quote }}
+            - name: ACCOUNT_NAME
+              value: {{ .Values.api.accountName | quote }}
+            - name: SUBDOMAIN
+              value: {{ .Values.api.subdomain | quote }}
+            - name: PUBLIC_BASE_URL
+              value: {{ .Values.api.publicBaseURL | quote }}
+            - name: PUBLIC_DOMAIN
+              value: {{ .Values.api.publicDomain | quote }}
+            - name: RPC_TCP_ADDR
+              value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
+            - name: RPC_HTTP_URL
+              value: "http://{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.httpPort }}"
+            - name: UI_DIST_DIR
+              value: "/app/ui/dist"
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: api-token
+            - name: RPC_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "workerd-operator.fullname" . }}-auth
+                  key: rpc-auth-token
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: {{ .Values.api.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: {{ .Values.api.port }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}

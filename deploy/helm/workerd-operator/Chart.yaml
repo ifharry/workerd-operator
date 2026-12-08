@@ -1,0 +1,14 @@
+apiVersion: v2
+name: workerd-operator
+description: Kubernetes operator for Cloudflare workerd with Erlang/OTP RPC, Wrangler-compatible API, custom bindings, and Web UI
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - cloudflare
+  - workerd
+  - workers
+  - kubernetes
+  - operator
+  - erlang
+  - wrangler

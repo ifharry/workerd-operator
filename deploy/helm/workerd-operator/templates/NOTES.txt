@@ -1,0 +1,17 @@
+workerd-operator has been installed in namespace {{ .Release.Namespace }}!
+
+1. Get the API & Web UI URL:
+   kubectl get svc -n {{ .Release.Namespace }} {{ include "workerd-operator.apiServiceName" . }}
+
+   Or port-forward locally:
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "workerd-operator.apiServiceName" . }} 8787:{{ .Values.api.port }}
+
+2. Point Wrangler v4 at your cluster:
+   export CLOUDFLARE_API_BASE_URL="http://localhost:8787/client/v4"
+   export CLOUDFLARE_API_TOKEN="{{ .Values.auth.apiToken }}"
+   export CLOUDFLARE_ACCOUNT_ID="{{ .Values.api.accountId }}"
+   export WRANGLER_SEND_METRICS=false
+   export WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1
+   npx wrangler whoami
+
+3. Open the Web UI at http://localhost:8787/
