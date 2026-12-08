@@ -15,6 +15,7 @@ import type {
   CustomBinding,
   HealthResponse,
   RpcStatusResponse,
+  StorageBackendsResponse,
   WorkerSummary,
 } from '../api/types';
 import { getApiToken } from '../api/client';
@@ -24,26 +25,31 @@ import { CopyButton } from './CopyButton';
 interface OverviewPageProps {
   health: HealthResponse | null;
   rpcStatus: RpcStatusResponse | null;
+  storageBackends: StorageBackendsResponse | null;
   workers: WorkerSummary[];
   bindings: CustomBinding[];
   onSelectWorker: (name: string) => void;
   onOpenDeployDrawer: () => void;
-  onNavigate: (page: 'workers' | 'bindings') => void;
+  onNavigate: (page: 'workers' | 'bindings' | 'resources') => void;
 }
 
 export function OverviewPage({
   health,
   rpcStatus,
+  storageBackends,
   workers,
   bindings,
   onSelectWorker,
   onOpenDeployDrawer,
   onNavigate,
 }: OverviewPageProps) {
-  const [quickstartTab, setQuickstartTab] = useState<'env' | 'commands' | 'toml'>('env');
+  const [quickstartTab, setQuickstartTab] = useState<'login' | 'token' | 'toml'>('login');
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787';
   const apiBaseUrl = health?.wrangler?.api_base_url || `${origin}/client/v4`;
+  const authUrl = health?.wrangler?.auth_url || `${origin}/oauth2/auth`;
+  const tokenUrl = health?.wrangler?.token_url || `${origin}/oauth2/token`;
+  const revokeUrl = health?.wrangler?.revoke_url || `${origin}/oauth2/revoke`;
   const accountId = health?.wrangler?.account_id || 'default';
   const token = getApiToken() || 'dev-token';
 
@@ -65,48 +71,50 @@ export function OverviewPage({
   const connectedNodes = rpcInfo?.connected_nodes?.length ? rpcInfo.connected_nodes : [rpcNode];
   const etsRoutes = rpcStatus?.routes ?? [];
 
-  const envSnippet = `export CLOUDFLARE_API_BASE_URL="${apiBaseUrl}"
+  const loginSnippet = `# Tokenless OAuth 2.0 + PKCE login (recommended)
+export CLOUDFLARE_API_BASE_URL="${apiBaseUrl}"
+export WRANGLER_AUTH_URL="${authUrl}"
+export WRANGLER_TOKEN_URL="${tokenUrl}"
+export WRANGLER_REVOKE_URL="${revokeUrl}"
+export WRANGLER_SEND_METRICS=false
+
+# Opens browser consent screen (Local / Okta OIDC / SAML)
+npx wrangler login
+npx wrangler whoami
+npx wrangler deploy`;
+
+  const tokenSnippet = `# CI / automation auth using Static or Personal API Token
+export CLOUDFLARE_API_BASE_URL="${apiBaseUrl}"
 export CLOUDFLARE_API_TOKEN="${token}"
 export CLOUDFLARE_ACCOUNT_ID="${accountId}"
 export WRANGLER_SEND_METRICS=false
-export WRANGLER_DISABLE_EXPERIMENTAL_WARNING=1`;
 
-  const commandsSnippet = `# Verify authentication against workerd-api
 npx wrangler whoami
-
-# Deploy your Worker (including [[unsafe.bindings]])
 npx wrangler deploy
-
-# Manage secrets & inspect deployments
-echo "super-secret" | npx wrangler secret put API_SECRET
-npx wrangler deployments list
-
-# Stream real-time logs over Erlang RPC tail fan-out
 npx wrangler tail`;
 
   const tomlSnippet = `name = "hello-custom-binding"
 main = "src/index.js"
 compatibility_date = "2026-10-01"
 
-[vars]
-GREETING = "Hello from workerd-operator!"
+[[kv_namespaces]]
+binding = "APP_KV"
+id = "app-kv-prod"
 
-# Custom bindings dispatched via Erlang/OTP RPC
+[[d1_databases]]
+binding = "ORDERS_DB"
+database_name = "orders-db"
+database_id = "d1-orders-prod"
+
 [[unsafe.bindings]]
 name = "ECHO"
-type = "custom_echo"
-label = "cluster-demo"
-
-[[unsafe.bindings]]
-name = "STATE"
-type = "custom_kv"
-prefix = "demo:"`;
+type = "custom_echo"`;
 
   const activeSnippet =
-    quickstartTab === 'env'
-      ? envSnippet
-      : quickstartTab === 'commands'
-        ? commandsSnippet
+    quickstartTab === 'login'
+      ? loginSnippet
+      : quickstartTab === 'token'
+        ? tokenSnippet
         : tomlSnippet;
 
   return (
@@ -263,6 +271,28 @@ prefix = "demo:"`;
               </div>
             </div>
 
+            {storageBackends && (
+              <div style={{ marginBottom: 14 }}>
+                <div className="flex-between" style={{ marginBottom: 6 }}>
+                  <span className="text-xs text-muted">Active Storage Backends</span>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => onNavigate('resources')}
+                  >
+                    Configure R2 / Explorer <ArrowUpRight size={12} />
+                  </button>
+                </div>
+                <div className="flex-wrap">
+                  <span className="badge badge-green mono">KV: {storageBackends.kv}</span>
+                  <span className="badge badge-blue mono">R2: {storageBackends.r2}</span>
+                  <span className="badge badge-purple mono">D1: {storageBackends.d1}</span>
+                  <span className="badge badge-orange mono">DO: {storageBackends.do}</span>
+                  <span className="badge badge-slate mono">Queues: {storageBackends.queues}</span>
+                </div>
+              </div>
+            )}
+
             {connectedNodes.length > 0 && (
               <div style={{ marginBottom: 14 }}>
                 <div className="text-xs text-muted" style={{ marginBottom: 6 }}>
@@ -356,17 +386,17 @@ prefix = "demo:"`;
             <div className="pill-tabs" style={{ alignSelf: 'flex-start' }}>
               <button
                 type="button"
-                className={`pill-tab ${quickstartTab === 'env' ? 'active' : ''}`}
-                onClick={() => setQuickstartTab('env')}
+                className={`pill-tab ${quickstartTab === 'login' ? 'active' : ''}`}
+                onClick={() => setQuickstartTab('login')}
               >
-                1. Environment
+                wrangler login (OAuth)
               </button>
               <button
                 type="button"
-                className={`pill-tab ${quickstartTab === 'commands' ? 'active' : ''}`}
-                onClick={() => setQuickstartTab('commands')}
+                className={`pill-tab ${quickstartTab === 'token' ? 'active' : ''}`}
+                onClick={() => setQuickstartTab('token')}
               >
-                2. Deploy &amp; Tail
+                API Token / CI
               </button>
               <button
                 type="button"
@@ -380,10 +410,10 @@ prefix = "demo:"`;
             <div className="code-block">
               <div className="code-block-header">
                 <span>
-                  {quickstartTab === 'env'
-                    ? 'bash / zsh'
-                    : quickstartTab === 'commands'
-                      ? 'wrangler v4 cli'
+                  {quickstartTab === 'login'
+                    ? 'wrangler login (tokenless OAuth2 + PKCE)'
+                    : quickstartTab === 'token'
+                      ? 'wrangler v4 api token'
                       : 'wrangler.toml'}
                 </span>
                 <CopyButton text={activeSnippet} />

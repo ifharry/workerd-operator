@@ -15,6 +15,9 @@ export interface WranglerConfigInfo {
   subdomain: string;
   public_base_url?: string;
   public_domain?: string;
+  auth_url?: string;
+  token_url?: string;
+  revoke_url?: string;
 }
 
 export interface HealthResponse {
@@ -22,6 +25,11 @@ export interface HealthResponse {
   backend: 'k8s' | 'memory' | string;
   rpc: RpcHealthInfo;
   wrangler: WranglerConfigInfo;
+  pop?: {
+    pop_id: string;
+    region: string;
+    is_global_leader?: boolean;
+  };
 }
 
 export interface RpcRoute {
@@ -51,16 +59,50 @@ export interface RpcStatusResponse {
   routes: RpcRoute[];
 }
 
+export interface CryptoKeyConfig {
+  format?: string;
+  keyData?: string;
+  algorithm?: Record<string, unknown> | string;
+  extractable?: boolean;
+  usages?: string[];
+}
+
 export interface WorkerBinding {
   name: string;
   type: string;
   text?: string;
   json?: string;
+  data?: string;
+  part?: string;
   namespaceId?: string;
   namespace_id?: string;
   service?: string;
   entrypoint?: string;
+  props?: Record<string, unknown>;
+  className?: string;
+  class_name?: string;
+  scriptName?: string;
+  script_name?: string;
+  uniqueKey?: string;
+  enableSql?: boolean;
+  bucketName?: string;
+  bucket_name?: string;
+  jurisdiction?: string;
+  databaseId?: string;
+  database_id?: string;
+  databaseName?: string;
+  database_name?: string;
+  queueName?: string;
   queue_name?: string;
+  deliveryDelay?: number;
+  dataset?: string;
+  id?: string;
+  simple?: {
+    limit: number;
+    period: number;
+  };
+  directory?: string;
+  cryptoKey?: CryptoKeyConfig;
   config?: Record<string, unknown>;
 }
 
@@ -74,6 +116,7 @@ export interface WorkerVersion {
   id: string;
   number?: number;
   created_on?: string;
+  origin_pop?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -99,6 +142,8 @@ export interface WorkerSummary {
   public_url: string;
   bindings: WorkerBinding[];
   secret_names: string[];
+  crons?: string[];
+  origin_pop?: string;
   updated_at: string;
   message?: string;
 }
@@ -117,6 +162,7 @@ export interface CreateWorkerRequest {
   compatibility_date?: string;
   compatibility_flags?: string[];
   bindings?: WorkerBinding[];
+  crons?: string[];
   replicas?: number;
   modules?: WorkerModule[];
 }
@@ -214,6 +260,239 @@ export interface BindingTestResponse {
     message?: string;
   } | string;
   duration_ms: number;
+}
+
+/* ========================= Phase 4: Auth, SSO & OAuth ========================= */
+
+export type UserRole = 'admin' | 'developer' | 'viewer' | string;
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  provider: 'local' | 'oidc' | 'saml' | 'token' | string;
+  groups?: string[];
+  created_at?: string;
+}
+
+export interface AuthProvidersResponse {
+  auth_enabled: boolean;
+  auth_mode?: 'disabled' | 'optional' | 'required' | string;
+  local: boolean;
+  oidc: {
+    enabled: boolean;
+    name: string;
+    login_url: string;
+  };
+  saml: {
+    enabled: boolean;
+    name: string;
+    login_url: string;
+    metadata_url: string;
+  };
+  wrangler_oauth?: {
+    auth_url: string;
+    token_url: string;
+    revoke_url: string;
+  };
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  auth_enabled: boolean;
+  auth_mode?: 'disabled' | 'optional' | 'required' | string;
+  user: AuthUser | null;
+}
+
+export interface PersonalAccessToken {
+  id: string;
+  name: string;
+  prefix: string;
+  role: UserRole;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+}
+
+export interface CreateTokenResponse {
+  token: PersonalAccessToken;
+  secret: string;
+}
+
+export interface OAuthConsentRequestInfo {
+  request_id: string;
+  client_id: string;
+  client_name: string;
+  scopes: string[];
+  redirect_uri: string;
+  state?: string;
+  user?: AuthUser | null;
+}
+
+/* ========================= Phase 4: Native Resources ========================= */
+
+export interface HlcTimestamp {
+  wall_ms: number;
+  logical: number;
+  pop_id: string;
+}
+
+export interface KvNamespaceInfo {
+  id: string;
+  title: string;
+  key_count?: number;
+}
+
+export interface KvKeyEntry {
+  name: string;
+  value?: string;
+  expiration?: number;
+  hlc?: HlcTimestamp;
+  origin_pop?: string;
+  deleted?: boolean;
+}
+
+export interface R2BackingConfig {
+  configured?: boolean;
+  provider: 's3' | 'filesystem' | 'memory' | string;
+  endpoint?: string;
+  region?: string;
+  backing_bucket?: string;
+  prefix?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+  path?: string;
+}
+
+export interface R2BucketInfo {
+  name: string;
+  creation_date?: string;
+  object_count?: number;
+  total_bytes?: number;
+  backing?: R2BackingConfig | null;
+}
+
+export interface StorageBackendsResponse {
+  kv: string;
+  r2: string;
+  r2_require_backing_bucket?: boolean;
+  d1: string;
+  do: string;
+  queues: string;
+  kv_redis_url?: string;
+  d1_data_dir?: string;
+  r2_data_dir?: string;
+}
+
+export interface R2ObjectEntry {
+  key: string;
+  size: number;
+  etag?: string;
+  content_type?: string;
+  uploaded?: string;
+  body?: string;
+}
+
+export interface D1DatabaseInfo {
+  uuid: string;
+  name: string;
+  version?: string;
+  tables?: string[];
+}
+
+export interface D1QueryResult {
+  success: boolean;
+  results: Record<string, unknown>[];
+  columns?: string[];
+  meta?: {
+    duration_ms?: number;
+    changes?: number;
+    rows_read?: number;
+    rows_written?: number;
+  };
+  error?: string;
+}
+
+export interface DurableObjectNamespaceInfo {
+  id: string;
+  name: string;
+  class_name: string;
+  script_name: string;
+  backend?: 'in-memory' | 'sqlite' | 'rpc' | string;
+  active_objects?: number;
+  object_ids?: string[];
+}
+
+export interface QueueInfo {
+  name: string;
+  producers?: string[];
+  consumers?: string[];
+  depth: number;
+  delivered?: number;
+  dead_letter?: number;
+}
+
+export interface AnalyticsDataPoint {
+  dataset: string;
+  timestamp_ms: number;
+  indexes: string[];
+  blobs: string[];
+  doubles: number[];
+}
+
+/* ========================= Phase 4: Multi-POP Federation ========================= */
+
+export interface PopPeerInfo {
+  id: string;
+  region: string;
+  endpoint: string;
+  priority: number;
+  status: 'healthy' | 'degraded' | 'unreachable' | string;
+  latency_ms?: number;
+  last_seen_ms?: number;
+  is_global_leader?: boolean;
+  kv_digest?: string;
+  kv_lag_ms?: number;
+  replicated_versions?: number;
+}
+
+export interface PopKvStats {
+  entries: number;
+  tombstones: number;
+  sync_count: number;
+  digest?: string;
+  last_sync_ms?: number;
+}
+
+export interface PopStatusResponse {
+  pop_id: string;
+  region: string;
+  priority: number;
+  public_url: string;
+  federation_enabled: boolean;
+  local_leader: string;
+  is_local_leader: boolean;
+  local_term: number;
+  global_leader_pop: string;
+  is_global_leader: boolean;
+  global_term: number;
+  lease_expires_at_ms: number;
+  peers: PopPeerInfo[];
+  kv_stats: PopKvStats;
+  version_count: number;
+}
+
+export interface ReplicatedWorkerVersion {
+  script_name: string;
+  namespace: string;
+  version_id: string;
+  format: string;
+  origin_pop: string;
+  hlc: HlcTimestamp;
+  replicas?: number;
+  deleted?: boolean;
 }
 
 export interface ToastMessage {
