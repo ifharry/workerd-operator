@@ -5,6 +5,16 @@
         workerd_rpc_sup,
         workerd_rpc_registry,
         workerd_rpc_tail,
+        workerd_rpc_leader,
+        workerd_rpc_federation,
+        workerd_rpc_do,
+        workerd_rpc_r2,
+        workerd_rpc_d1,
+        workerd_rpc_queue,
+        workerd_rpc_analytics,
+        workerd_rpc_ratelimit,
+        workerd_rpc_hyperdrive,
+        workerd_rpc_cron,
         workerd_rpc_tcp,
         workerd_rpc_http
     ]},
@@ -12,6 +22,7 @@
     {applications, [
         kernel,
         stdlib,
+        crypto,
         inets,
         ssl
     ]},

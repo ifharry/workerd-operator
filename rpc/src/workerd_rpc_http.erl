@@ -96,13 +96,13 @@ conn_init(Sock) ->
 
 conn_loop(Sock, Buf) ->
     case read_http_request(Sock, Buf) of
-        {ok, Req, RestBuf} ->
+        {ok, #{method := Method} = Req, RestBuf} ->
             case handle_http_request(Sock, Req) of
                 sse_done ->
                     safe_close(Sock);
                 {reply, Status, ExtraHeaders, Body} ->
                     KeepAlive = should_keep_alive(Req),
-                    case send_http_response(Sock, Status, ExtraHeaders, Body, KeepAlive) of
+                    case send_http_response(Sock, Method, Status, ExtraHeaders, Body, KeepAlive) of
                         ok when KeepAlive ->
                             conn_loop(Sock, RestBuf);
                         _ ->
@@ -126,7 +126,7 @@ conn_loop(Sock, Buf) ->
     end.
 
 %%%===================================================================
-%%% Routing & Handlers
+%%% Routing & Auth Checks
 %%%===================================================================
 
 handle_http_request(Sock, #{method := Method, path := RawPath, query := Query, headers := Headers, body := Body}) ->
@@ -138,6 +138,19 @@ handle_http_request(Sock, #{method := Method, path := RawPath, query := Query, h
                 <<"node">> => workerd_rpc_config:node_bin(),
                 <<"otp_release">> => workerd_rpc_config:otp_release()
             });
+        {_, [<<"rpc">>, <<"v1">>, <<"federation">> | FedRest]} ->
+            case check_federation_request_auth(Headers) of
+                ok ->
+                    route_federation(Method, FedRest, Query, Body);
+                {error, unauthorized} ->
+                    json_reply(401, #{
+                        <<"ok">> => false,
+                        <<"error">> => #{
+                            <<"code">> => <<"unauthorized">>,
+                            <<"message">> => <<"Invalid or missing federation token">>
+                        }
+                    })
+            end;
         _ ->
             AuthToken = extract_auth_token(Headers, Query),
             case workerd_rpc_config:check_auth(AuthToken) of
@@ -154,61 +167,102 @@ handle_http_request(Sock, #{method := Method, path := RawPath, query := Query, h
             end
     end.
 
+%%%===================================================================
+%%% Federation HTTP Routes (/rpc/v1/federation/*)
+%%%===================================================================
+
+route_federation(<<"GET">>, [<<"status">>], _Query, _Body) ->
+    Status = workerd_rpc_federation:status(),
+    json_reply(200, Status#{<<"ok">> => true});
+
+route_federation(<<"POST">>, [<<"heartbeat">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_leader:handle_heartbeat(Map))
+    end);
+
+route_federation(<<"POST">>, [<<"election">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_leader:handle_election(Map))
+    end);
+
+route_federation(<<"POST">>, [<<"kv">>, <<"replicate">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_kv_replicate(Map))
+    end);
+
+route_federation(<<"POST">>, [<<"kv">>, <<"sync">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_kv_sync(Map))
+    end);
+
+route_federation(<<"GET">>, [<<"kv">>, <<"digest">>], _Query, _Body) ->
+    json_reply(200, #{<<"ok">> => true, <<"digest">> => workerd_rpc_registry:kv_digest()});
+
+route_federation(<<"POST">>, [<<"versions">>, <<"replicate">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_versions_replicate(Map))
+    end);
+
+route_federation(<<"POST">>, [<<"versions">>, <<"sync">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_versions_sync(Map))
+    end);
+
+route_federation(_, _, _Query, _Body) ->
+    json_reply(404, #{
+        <<"ok">> => false,
+        <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"Federation endpoint not found">>}
+    }).
+
+%%%===================================================================
+%%% Authenticated Control & Data Plane Routes
+%%%===================================================================
+
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"cluster">>], _Query, _Headers, _Body, _Auth) ->
     Status = workerd_rpc_dispatch:cluster_status(),
     json_reply(200, Status#{<<"ok">> => true});
 
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"pop">>, <<"status">>], _Query, _Headers, _Body, _Auth) ->
+    Status = workerd_rpc_federation:status(),
+    json_reply(200, Status#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"storage">>, <<"backends">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"storage_backends">> => workerd_rpc_config:storage_backends()});
+
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"call">>], _Query, _Headers, Body, Auth) ->
-    case workerd_rpc_config:json_decode(Body) of
-        {ok, ReqMap} when is_map(ReqMap) ->
-            Resp = workerd_rpc_dispatch:handle_request(ReqMap, Auth),
-            json_reply(200, Resp);
-        _ ->
-            json_reply(400, #{
-                <<"id">> => null,
-                <<"ok">> => false,
-                <<"error">> => #{<<"code">> => <<"invalid_json">>, <<"message">> => <<"Expected JSON object">>}
-            })
-    end;
+    with_json_object(Body, fun(ReqMap) ->
+        json_reply(200, workerd_rpc_dispatch:handle_request(ReqMap, Auth))
+    end);
 
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"binding">>, <<"invoke">>], _Query, Headers, Body, _Auth) ->
-    case workerd_rpc_config:json_decode(Body) of
-        {ok, Map0} when is_map(Map0) ->
-            Params = enrich_binding_params(Map0, Headers),
-            case workerd_rpc_bindings:invoke(Params) of
-                {ok, Result} ->
-                    json_reply(200, #{<<"ok">> => true, <<"result">> => Result});
-                {error, Code, Msg} ->
-                    json_reply(200, #{
-                        <<"ok">> => false,
-                        <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}
-                    })
-            end;
-        _ ->
-            json_reply(400, #{
-                <<"ok">> => false,
-                <<"error">> => #{<<"code">> => <<"invalid_json">>, <<"message">> => <<"Expected JSON object">>}
-            })
-    end;
+    with_json_object(Body, fun(Map0) ->
+        Params = enrich_binding_params(Map0, Headers),
+        case workerd_rpc_bindings:invoke(Params) of
+            {ok, Result} ->
+                json_reply(200, #{<<"ok">> => true, <<"result">> => Result});
+            {error, Code, Msg} ->
+                json_reply(200, #{
+                    <<"ok">> => false,
+                    <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}
+                })
+        end
+    end);
 
-%% --- Tail Ingestion & History & SSE ---
+%% --- Tail Ingestion, History & SSE ---
 
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"tail">>], _Query, Headers, Body, _Auth) ->
-    case workerd_rpc_config:json_decode(Body) of
-        {ok, Map} when is_map(Map) ->
-            Worker = maps:get(<<"worker">>, Map, maps:get(<<"x-worker-name">>, Headers, <<>>)),
-            Ns = maps:get(<<"namespace">>, Map, <<"default">>),
-            Events = normalize_events_list(maps:get(<<"events">>, Map, [])),
-            case Worker of
-                <<>> ->
-                    json_reply(400, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"invalid_params">>, <<"message">> => <<"worker is required">>}});
-                _ ->
-                    {ok, Accepted, Subs} = workerd_rpc_tail:publish(Worker, Ns, Events),
-                    json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted, <<"subscribers">> => Subs})
-            end;
-        _ ->
-            json_reply(400, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"invalid_json">>, <<"message">> => <<"Expected JSON object">>}})
-    end;
+    with_json_object(Body, fun(Map) ->
+        Worker = maps:get(<<"worker">>, Map, maps:get(<<"x-worker-name">>, Headers, <<>>)),
+        Ns = maps:get(<<"namespace">>, Map, <<"default">>),
+        Events = normalize_events_list(maps:get(<<"events">>, Map, [])),
+        case Worker of
+            <<>> ->
+                json_reply(400, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"invalid_params">>, <<"message">> => <<"worker is required">>}});
+            _ ->
+                {ok, Accepted, Subs} = workerd_rpc_tail:publish(Worker, Ns, Events),
+                json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted, <<"subscribers">> => Subs})
+        end
+    end);
 
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"tail">>, Worker], _Query, _Headers, Body, _Auth) ->
     case workerd_rpc_config:json_decode(Body) of
@@ -238,7 +292,7 @@ route_authenticated(Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"tail">>, <<"stream
 route_authenticated(Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"tail">>, Worker, <<"stream">>], _Query, _Headers, _Body, _Auth) ->
     handle_sse_stream(Sock, Worker);
 
-%% --- KV Endpoints (path-namespaced & header-namespaced) ---
+%% --- KV Endpoints ---
 
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"kv">>, Ns, <<"keys">>], Query, _Headers, _Body, _Auth) ->
     handle_kv_list(Ns, Query);
@@ -246,19 +300,231 @@ route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"kv">>, Ns, <<"key
 route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"kv">>, Ns, <<"values">> | KeyParts], Query, _Headers, Body, _Auth)
     when KeyParts =/= []
 ->
-    Key = join_segments(KeyParts),
-    handle_kv_key(Method, Ns, Key, Query, Body);
+    handle_kv_key(Method, Ns, join_segments(KeyParts), Query, Body);
 
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"kv">>], Query, Headers, _Body, _Auth) ->
-    Ns = kv_namespace_from_headers(Headers),
-    handle_kv_list(Ns, Query);
+    handle_kv_list(kv_namespace_from_headers(Headers), Query);
 
 route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"kv">> | KeyParts], Query, Headers, Body, _Auth)
     when KeyParts =/= []
 ->
-    Ns = kv_namespace_from_headers(Headers),
+    handle_kv_key(Method, kv_namespace_from_headers(Headers), join_segments(KeyParts), Query, Body);
+
+%% --- Durable Objects Endpoints ---
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"get">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case maps:get(<<"keys">>, Map, undefined) of
+            Keys when is_list(Keys) ->
+                {ok, Vals} = workerd_rpc_do:storage_get(Ns, ObjId, Keys),
+                json_reply(200, #{<<"ok">> => true, <<"values">> => Vals});
+            _ ->
+                Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Map, <<>>)),
+                case workerd_rpc_do:storage_get(Ns, ObjId, Key) of
+                    {ok, Val} -> json_reply(200, #{<<"ok">> => true, <<"found">> => true, <<"value">> => Val});
+                    {error, not_found} -> json_reply(200, #{<<"ok">> => true, <<"found">> => false, <<"value">> => null})
+                end
+        end
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"put">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        Entries = case maps:get(<<"entries">>, Map, undefined) of
+            M when is_map(M) -> M;
+            _ -> #{maps:get(<<"key">>, Map, <<>>) => maps:get(<<"value">>, Map, null)}
+        end,
+        ok = workerd_rpc_do:storage_put(Ns, ObjId, Entries),
+        json_reply(200, #{<<"ok">> => true})
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"delete">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case maps:get(<<"all">>, Map, false) of
+            true ->
+                {ok, N} = workerd_rpc_do:storage_delete_all(Ns, ObjId),
+                json_reply(200, #{<<"ok">> => true, <<"deleted">> => N});
+            _ ->
+                Keys = case maps:get(<<"keys">>, Map, undefined) of
+                    L when is_list(L) -> L;
+                    _ -> [maps:get(<<"key">>, Map, <<>>)]
+                end,
+                {ok, N} = workerd_rpc_do:storage_delete(Ns, ObjId, Keys),
+                json_reply(200, #{<<"ok">> => true, <<"deleted">> => N})
+        end
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"list">>], _Query, _Headers, Body, _Auth) ->
+    Opts = case Body of
+        <<>> -> #{};
+        _ -> case workerd_rpc_config:json_decode(Body) of {ok, M} when is_map(M) -> M; _ -> #{} end
+    end,
+    {ok, Entries} = workerd_rpc_do:storage_list(Ns, ObjId, Opts),
+    json_reply(200, #{<<"ok">> => true, <<"entries">> => Entries});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"transaction">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        Ops = maps:get(<<"ops">>, Map, []),
+        {ok, Res} = workerd_rpc_do:storage_transaction(Ns, ObjId, Ops),
+        json_reply(200, #{<<"ok">> => true, <<"results">> => Res})
+    end);
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"alarm">>], _Query, _Headers, _Body, _Auth) ->
+    {ok, Sched} = workerd_rpc_do:alarm_get(Ns, ObjId),
+    json_reply(200, #{<<"ok">> => true, <<"scheduled_ms">> => Sched});
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"alarm">>], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_do:alarm_delete(Ns, ObjId),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"storage">>, <<"alarm">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case maps:get(<<"action">>, Map, <<"set">>) of
+            <<"get">> ->
+                {ok, Sched} = workerd_rpc_do:alarm_get(Ns, ObjId),
+                json_reply(200, #{<<"ok">> => true, <<"scheduled_ms">> => Sched});
+            <<"delete">> ->
+                ok = workerd_rpc_do:alarm_delete(Ns, ObjId),
+                json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+            _ ->
+                Sched = maps:get(<<"scheduled_ms">>, Map, erlang:system_time(millisecond)),
+                Target = maps:get(<<"target_url">>, Map, <<>>),
+                ok = workerd_rpc_do:alarm_set(Ns, ObjId, Sched, Target),
+                json_reply(200, #{<<"ok">> => true})
+        end
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"lock">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case maps:get(<<"action">>, Map, <<"acquire">>) of
+            <<"release">> ->
+                {ok, Rel} = workerd_rpc_do:lock_release(Ns, ObjId, maps:get(<<"token">>, Map, <<>>)),
+                json_reply(200, #{<<"ok">> => true, <<"released">> => Rel});
+            _ ->
+                Owner = maps:get(<<"owner">>, Map, workerd_rpc_config:node_bin()),
+                Ttl = maps:get(<<"ttl_ms">>, Map, 10000),
+                case workerd_rpc_do:lock_acquire(Ns, ObjId, Owner, Ttl) of
+                    {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+                    {error, locked, CurOwner, Exp} ->
+                        json_reply(409, #{<<"ok">> => false, <<"acquired">> => false, <<"owner">> => CurOwner, <<"expires_at_ms">> => Exp})
+                end
+        end
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"fetch">>], _Query, _Headers, Body, _Auth) ->
+    ReqMap = case workerd_rpc_config:json_decode(Body) of {ok, M} when is_map(M) -> M; _ -> #{} end,
+    case workerd_rpc_do:fetch_proxy(Ns, ObjId, ReqMap) of
+        {ok, Res} -> json_reply(200, #{<<"ok">> => true, <<"result">> => Res});
+        {error, Code, Msg} -> json_reply(502, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+
+%% --- R2 Object Storage Endpoints ---
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"r2">>, <<"buckets">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"buckets">> => workerd_rpc_r2:bucket_list()});
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"r2">>, <<"buckets">>, Bucket], _Query, _Headers, _Body, _Auth) ->
+    {ok, Meta} = workerd_rpc_r2:bucket_create(Bucket),
+    json_reply(200, #{<<"ok">> => true, <<"bucket">> => Meta});
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"r2">>, <<"buckets">>, Bucket], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_r2:bucket_delete(Bucket),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"backing">>], _Query, _Headers, _Body, _Auth) ->
+    case workerd_rpc_r2:get_backing(Bucket) of
+        {ok, Backing} -> json_reply(200, #{<<"ok">> => true, <<"backing">> => Backing});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"backing">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Res} = workerd_rpc_r2:configure_bucket(Bucket, Map),
+        json_reply(200, Res#{<<"ok">> => true})
+    end);
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"objects">>], Query, _Headers, _Body, _Auth) ->
+    case workerd_rpc_r2:list_objects(Bucket, Query) of
+        {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+
+route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"objects">> | KeyParts], _Query, Headers, Body, _Auth)
+    when KeyParts =/= []
+->
     Key = join_segments(KeyParts),
-    handle_kv_key(Method, Ns, Key, Query, Body);
+    handle_r2_object(Method, Bucket, Key, Headers, Body);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"r2">>, Bucket, <<"multipart">> | KeyParts], _Query, Headers, _Body, _Auth)
+    when KeyParts =/= []
+->
+    Opts = extract_r2_opts_from_headers(Headers),
+    case workerd_rpc_r2:create_multipart_upload(Bucket, join_segments(KeyParts), Opts) of
+        {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"r2">>, _Bucket, <<"multipart-upload">>, UploadId, PartNum], _Query, _Headers, Body, _Auth) ->
+    case workerd_rpc_r2:upload_part(UploadId, PartNum, Body) of
+        {ok, Res} -> json_reply(200, Res#{<<"ok">> => true});
+        {error, not_found} -> json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"Upload not found">>}})
+    end;
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"r2">>, _Bucket, <<"multipart-upload">>, UploadId, <<"complete">>], _Query, _Headers, Body, _Auth) ->
+    Parts = case workerd_rpc_config:json_decode(Body) of
+        {ok, #{<<"parts">> := L}} when is_list(L) -> L;
+        _ -> []
+    end,
+    case workerd_rpc_r2:complete_multipart_upload(UploadId, Parts) of
+        {ok, Meta} -> json_reply(200, Meta#{<<"ok">> => true});
+        {error, not_found} -> json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"Upload not found">>}})
+    end;
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"r2">>, _Bucket, <<"multipart-upload">>, UploadId], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_r2:abort_multipart_upload(UploadId),
+    json_reply(200, #{<<"ok">> => true, <<"aborted">> => true});
+
+%% --- D1 SQL Database Endpoints ---
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"d1">>, <<"databases">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"databases">> => workerd_rpc_d1:db_list()});
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"d1">>, <<"databases">>, Db], _Query, _Headers, _Body, _Auth) ->
+    {ok, Meta} = workerd_rpc_d1:db_create(Db),
+    json_reply(200, #{<<"ok">> => true, <<"database">> => Meta});
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"d1">>, <<"databases">>, Db], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_d1:db_delete(Db),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"d1">>, Db, <<"query">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        Sql = maps:get(<<"sql">>, Map, <<>>),
+        Params = case maps:get(<<"params">>, Map, []) of L when is_list(L) -> L; _ -> [] end,
+        case workerd_rpc_d1:query(Db, Sql, Params) of
+            {ok, Res} -> json_reply(200, Res);
+            {error, Code, Msg} -> json_reply(400, #{<<"success">> => false, <<"error">> => Msg, <<"code">> => Code})
+        end
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"d1">>, Db, <<"batch">>], _Query, _Headers, Body, _Auth) ->
+    case workerd_rpc_config:json_decode(Body) of
+        {ok, #{<<"statements">> := Stmts}} when is_list(Stmts) ->
+            handle_d1_batch_reply(Db, Stmts);
+        {ok, Stmts} when is_list(Stmts) ->
+            handle_d1_batch_reply(Db, Stmts);
+        _ ->
+            json_reply(400, #{<<"success">> => false, <<"error">> => <<"Expected statements array">>})
+    end;
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"d1">>, Db, <<"exec">>], _Query, _Headers, Body, _Auth) ->
+    Sql = case workerd_rpc_config:json_decode(Body) of
+        {ok, #{<<"sql">> := S}} -> S;
+        _ -> Body
+    end,
+    case workerd_rpc_d1:exec(Db, Sql) of
+        {ok, Res} -> json_reply(200, Res#{<<"success">> => true});
+        {error, Code, Msg} -> json_reply(400, #{<<"success">> => false, <<"error">> => Msg, <<"code">> => Code})
+    end;
 
 %% --- Queue Endpoints ---
 
@@ -277,6 +543,85 @@ route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"queue">>, QueueNa
     Limit = maps:get(<<"limit">>, Query, 100),
     Msgs = workerd_rpc_registry:queue_list(QueueName, Limit),
     json_reply(200, #{<<"ok">> => true, <<"messages">> => Msgs});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"queue">>, QueueName, <<"stats">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, (workerd_rpc_queue:stats(QueueName))#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"queue">>, QueueName, <<"consumers">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Consumer} = workerd_rpc_queue:register_consumer(QueueName, Map),
+        json_reply(200, #{<<"ok">> => true, <<"consumer">> => Consumer})
+    end);
+
+%% --- Analytics Engine, RateLimit, Hyperdrive, Assets, Cron ---
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"analytics">>, Dataset, <<"write">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Res} = workerd_rpc_analytics:write_data_point(Dataset, Map),
+        json_reply(200, Res#{<<"ok">> => true})
+    end);
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"analytics">>, Dataset, <<"query">>], Query, _Headers, _Body, _Auth) ->
+    {ok, Res} = workerd_rpc_analytics:query(Dataset, Query),
+    json_reply(200, Res#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"ratelimit">>, Ns, <<"check">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        Key = maps:get(<<"key">>, Map, <<"default">>),
+        Limit = maps:get(<<"limit">>, Map, 60),
+        Period = maps:get(<<"period">>, Map, 60),
+        {ok, Res} = workerd_rpc_ratelimit:check(Ns, Key, Limit, Period),
+        json_reply(200, #{<<"ok">> => true, <<"result">> => Res})
+    end);
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"hyperdrive">>, Id], _Query, _Headers, _Body, _Auth) ->
+    case workerd_rpc_hyperdrive:get(Id) of
+        {ok, Cfg} -> json_reply(200, #{<<"ok">> => true, <<"hyperdrive">> => Cfg});
+        {error, not_found} -> json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"Hyperdrive config not found">>}})
+    end;
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"hyperdrive">>, Id], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Cfg} = workerd_rpc_hyperdrive:upsert(Id, Map),
+        json_reply(200, #{<<"ok">> => true, <<"hyperdrive">> => Cfg})
+    end);
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"hyperdrive">>, Id], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_hyperdrive:delete(Id),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"assets">>, Worker | PathParts], _Query, Headers, Body, _Auth) ->
+    CT = maps:get(<<"content-type">>, Headers, <<"application/octet-stream">>),
+    ok = workerd_rpc_registry:asset_put(Worker, join_segments(PathParts), Body, CT),
+    json_reply(200, #{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"assets">>, Worker | PathParts], _Query, _Headers, _Body, _Auth) ->
+    case workerd_rpc_registry:asset_get(Worker, join_segments(PathParts)) of
+        {ok, AssetBody, CT} ->
+            {reply, 200, [{<<"Content-Type">>, CT}], AssetBody};
+        {error, not_found} ->
+            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"Asset not found">>}})
+    end;
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"cron">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"schedules">> => workerd_rpc_cron:list()});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"cron">>, Worker], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        Ns = maps:get(<<"namespace">>, Map, <<"default">>),
+        Crons = maps:get(<<"crons">>, Map, []),
+        Target = maps:get(<<"target_url">>, Map, <<>>),
+        {ok, Spec} = workerd_rpc_cron:upsert(Worker, Ns, Crons, Target),
+        json_reply(200, #{<<"ok">> => true, <<"schedule">> => Spec})
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"cron">>, Worker, <<"trigger">>], _Query, _Headers, Body, _Auth) ->
+    Cron = case workerd_rpc_config:json_decode(Body) of
+        {ok, #{<<"cron">> := C}} -> C;
+        _ -> <<"* * * * *">>
+    end,
+    {ok, Res} = workerd_rpc_cron:trigger(Worker, Cron),
+    json_reply(200, Res#{<<"ok">> => true});
 
 %% --- Direct workerd ExternalServer KV & Queue Root Paths (per docs/PROTOCOL.md §4) ---
 
@@ -301,8 +646,92 @@ route_authenticated(_Sock, Method, Segments, Query, Headers, Body, _Auth) ->
     end.
 
 %%%===================================================================
-%%% KV, Queue & SSE Helpers
+%%% R2, D1, KV, Queue & SSE Helpers
 %%%===================================================================
+
+handle_r2_object(<<"GET">>, Bucket, Key, _Headers, _Body) ->
+    case workerd_rpc_r2:get_object(Bucket, Key) of
+        {ok, #{body := ObjBody} = Obj} ->
+            {reply, 200, r2_response_headers(Obj), ObjBody};
+        {error, not_found} ->
+            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}});
+        {error, Code, Msg} ->
+            json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+handle_r2_object(<<"HEAD">>, Bucket, Key, _Headers, _Body) ->
+    case workerd_rpc_r2:head_object(Bucket, Key) of
+        {ok, Obj} ->
+            {reply, 200, r2_response_headers(Obj), <<>>};
+        {error, not_found} ->
+            json_reply(404, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"not_found">>, <<"message">> => <<"R2 object not found">>}});
+        {error, Code, Msg} ->
+            json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+handle_r2_object(<<"PUT">>, Bucket, Key, Headers, Body) ->
+    Opts = extract_r2_opts_from_headers(Headers),
+    case workerd_rpc_r2:put_object(Bucket, Key, Body, Opts) of
+        {ok, Meta} -> json_reply(200, Meta#{<<"ok">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+handle_r2_object(<<"DELETE">>, Bucket, Key, _Headers, _Body) ->
+    case workerd_rpc_r2:delete_object(Bucket, Key) of
+        ok -> json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
+        {error, Code, Msg} -> json_reply(412, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+    end;
+handle_r2_object(_, _Bucket, _Key, _Headers, _Body) ->
+    json_reply(405, #{<<"ok">> => false, <<"error">> => #{<<"code">> => <<"method_not_allowed">>, <<"message">> => <<"Unsupported R2 HTTP method">>}}).
+
+r2_response_headers(#{etag := Etag, size := Size, http_metadata := HttpMeta, custom_metadata := CustomMeta}) ->
+    CT = workerd_rpc_config:to_binary(maps:get(<<"contentType">>, HttpMeta, maps:get(<<"content-type">>, HttpMeta, <<"application/octet-stream">>))),
+    Base = [
+        {<<"Content-Type">>, CT},
+        {<<"ETag">>, <<"\"", Etag/binary, "\"">>},
+        {<<"X-R2-Size">>, integer_to_binary(Size)}
+    ],
+    CustomHdrs = [
+        {<<"X-R2-Meta-", (workerd_rpc_config:to_binary(K))/binary>>, workerd_rpc_config:to_binary(V)}
+        || {K, V} <- maps:to_list(CustomMeta)
+    ],
+    Base ++ CustomHdrs.
+
+extract_r2_opts_from_headers(Headers) ->
+    HttpMeta0 = case maps:get(<<"content-type">>, Headers, undefined) of
+        undefined -> #{};
+        CT -> #{<<"contentType">> => CT}
+    end,
+    HttpMeta = case maps:get(<<"x-r2-http-metadata">>, Headers, undefined) of
+        undefined -> HttpMeta0;
+        RawH ->
+            case workerd_rpc_config:json_decode(RawH) of
+                {ok, M1} when is_map(M1) -> maps:merge(HttpMeta0, M1);
+                _ -> HttpMeta0
+            end
+    end,
+    CustomMeta0 = maps:fold(
+        fun(K, V, Acc) ->
+            case K of
+                <<"x-r2-meta-", Rest/binary>> -> Acc#{Rest => V};
+                _ -> Acc
+            end
+        end,
+        #{},
+        Headers
+    ),
+    CustomMeta = case maps:get(<<"x-r2-custom-metadata">>, Headers, undefined) of
+        undefined -> CustomMeta0;
+        RawC ->
+            case workerd_rpc_config:json_decode(RawC) of
+                {ok, M2} when is_map(M2) -> maps:merge(CustomMeta0, M2);
+                _ -> CustomMeta0
+            end
+    end,
+    #{<<"http_metadata">> => HttpMeta, <<"custom_metadata">> => CustomMeta}.
+
+handle_d1_batch_reply(Db, Stmts) ->
+    case workerd_rpc_d1:batch(Db, Stmts) of
+        {ok, Results} -> json_reply(200, #{<<"success">> => true, <<"results">> => Results});
+        {error, Code, Msg} -> json_reply(400, #{<<"success">> => false, <<"error">> => Msg, <<"code">> => Code})
+    end.
 
 handle_kv_list(Ns, Query) ->
     #{keys := Keys, list_complete := Complete, cursor := Cursor} = workerd_rpc_registry:kv_list(Ns, Query),
@@ -349,8 +778,8 @@ handle_queue_single(QueueName, Headers, Body) ->
         <<"delay_secs">> => workerd_rpc_config:to_integer(maps:get(<<"x-msg-delay-secs">>, Headers, 0), 0),
         <<"payload">> => maybe_decode_json_or_raw(Body)
     },
-    {ok, Accepted} = workerd_rpc_registry:queue_enqueue(QueueName, Msg),
-    json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted}).
+    {ok, Accepted} = workerd_rpc_queue:enqueue(QueueName, Msg),
+    queue_send_reply(QueueName, Accepted, byte_size(Body)).
 
 handle_queue_batch(QueueName, Headers, Body) ->
     Messages = case workerd_rpc_config:json_decode(Body) of
@@ -361,20 +790,36 @@ handle_queue_batch(QueueName, Headers, Body) ->
         _ ->
             [#{<<"format">> => maps:get(<<"x-msg-fmt">>, Headers, <<"raw">>), <<"payload">> => Body}]
     end,
-    {ok, Accepted} = workerd_rpc_registry:queue_enqueue_batch(QueueName, Messages),
-    json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted}).
+    {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Messages),
+    queue_send_reply(QueueName, Accepted, byte_size(Body)).
 
 handle_queue_single_or_batch(QueueName, Headers, Body) ->
     case workerd_rpc_config:json_decode(Body) of
         {ok, #{<<"messages">> := Msgs}} when is_list(Msgs) ->
-            {ok, Accepted} = workerd_rpc_registry:queue_enqueue_batch(QueueName, Msgs),
-            json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted});
+            {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Msgs),
+            queue_send_reply(QueueName, Accepted, byte_size(Body));
         {ok, Msgs} when is_list(Msgs) ->
-            {ok, Accepted} = workerd_rpc_registry:queue_enqueue_batch(QueueName, Msgs),
-            json_reply(200, #{<<"ok">> => true, <<"accepted">> => Accepted});
+            {ok, Accepted} = workerd_rpc_queue:enqueue_batch(QueueName, Msgs),
+            queue_send_reply(QueueName, Accepted, byte_size(Body));
         _ ->
             handle_queue_single(QueueName, Headers, Body)
     end.
+
+%% Matches cloudflare/workerd native Queue SendMetadata expectation (#53)
+queue_send_reply(QueueName, Accepted, Bytes) ->
+    Stats = workerd_rpc_queue:stats(QueueName),
+    Pending = maps:get(<<"pending">>, Stats, Accepted),
+    json_reply(200, #{
+        <<"ok">> => true,
+        <<"accepted">> => Accepted,
+        <<"metadata">> => #{
+            <<"metrics">> => #{
+                <<"backlogCount">> => Pending,
+                <<"backlogBytes">> => Bytes,
+                <<"oldestMessageTimestamp">> => 0
+            }
+        }
+    }).
 
 handle_sse_stream(Sock, Worker) ->
     ok = workerd_rpc_tail:subscribe(Worker, self()),
@@ -564,7 +1009,6 @@ read_chunked_body(Sock, Buf, Acc, Total) ->
             SizeHex = hd(binary:split(string:trim(SizeLine), <<";">>)),
             case parse_hex(SizeHex) of
                 {ok, 0} ->
-                    %% Consume trailing CRLF (or optional trailers ending with CRLF)
                     consume_chunk_trailers(Sock, Rest, Acc);
                 {ok, ChunkSize} when Total + ChunkSize > ?MAX_BODY_BYTES ->
                     {error, payload_too_large};
@@ -614,13 +1058,14 @@ json_reply(Status, Term) ->
 send_json_response(Sock, Status, Term, KeepAlive) ->
     send_http_response(
         Sock,
+        <<"GET">>,
         Status,
         [{<<"Content-Type">>, <<"application/json">>}],
         workerd_rpc_config:json_encode(Term),
         KeepAlive
     ).
 
-send_http_response(Sock, Status, ExtraHeaders, Body, KeepAlive) ->
+send_http_response(Sock, Method, Status, ExtraHeaders, Body, KeepAlive) ->
     ConnVal = case KeepAlive of
         true -> <<"keep-alive">>;
         false -> <<"close">>
@@ -628,13 +1073,26 @@ send_http_response(Sock, Status, ExtraHeaders, Body, KeepAlive) ->
     HeadersIolist = [
         [K, <<": ">>, V, <<"\r\n">>] || {K, V} <- ExtraHeaders
     ],
+    WireBody = case Method of
+        <<"HEAD">> -> <<>>;
+        _ -> Body
+    end,
+    ContentLen = case Method of
+        <<"HEAD">> ->
+            case lists:keyfind(<<"X-R2-Size">>, 1, ExtraHeaders) of
+                {_, SzBin} -> SzBin;
+                false -> integer_to_binary(byte_size(Body))
+            end;
+        _ ->
+            integer_to_binary(byte_size(Body))
+    end,
     Resp = [
         <<"HTTP/1.1 ">>, integer_to_binary(Status), <<" ">>, reason_phrase(Status), <<"\r\n">>,
         HeadersIolist,
-        <<"Content-Length: ">>, integer_to_binary(byte_size(Body)), <<"\r\n">>,
+        <<"Content-Length: ">>, ContentLen, <<"\r\n">>,
         <<"Connection: ">>, ConnVal, <<"\r\n">>,
         <<"\r\n">>,
-        Body
+        WireBody
     ],
     gen_tcp:send(Sock, Resp).
 
@@ -645,13 +1103,41 @@ reason_phrase(400) -> <<"Bad Request">>;
 reason_phrase(401) -> <<"Unauthorized">>;
 reason_phrase(404) -> <<"Not Found">>;
 reason_phrase(405) -> <<"Method Not Allowed">>;
+reason_phrase(409) -> <<"Conflict">>;
+reason_phrase(412) -> <<"Precondition Failed">>;
 reason_phrase(413) -> <<"Payload Too Large">>;
 reason_phrase(500) -> <<"Internal Server Error">>;
+reason_phrase(502) -> <<"Bad Gateway">>;
 reason_phrase(_) -> <<"OK">>.
 
 %%%===================================================================
 %%% Miscellaneous Helpers
 %%%===================================================================
+
+with_json_object(Body, Fun) ->
+    case workerd_rpc_config:json_decode(Body) of
+        {ok, Map} when is_map(Map) ->
+            Fun(Map);
+        _ ->
+            json_reply(400, #{
+                <<"ok">> => false,
+                <<"error">> => #{<<"code">> => <<"invalid_json">>, <<"message">> => <<"Expected JSON object">>}
+            })
+    end.
+
+check_federation_request_auth(Headers) ->
+    Expected = maps:get(<<"federation_token">>, workerd_rpc_federation:pop_info(), workerd_rpc_config:federation_token()),
+    case Expected of
+        <<>> ->
+            ok;
+        _ ->
+            Provided = maps:get(<<"x-workerd-federation-token">>, Headers,
+                        maps:get(<<"x-workerd-operator-token">>, Headers, undefined)),
+            case Provided =:= Expected of
+                true -> ok;
+                false -> {error, unauthorized}
+            end
+    end.
 
 split_path(Path) ->
     Parts = binary:split(Path, <<"/">>, [global]),

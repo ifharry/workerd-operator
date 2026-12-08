@@ -18,13 +18,22 @@
     binding_list/0,
     binding_list/1,
     binding_count/0,
-    %% KV
+    %% KV (HLC + LWW CRDT + Tombstones)
     kv_get/2,
     kv_put/3,
     kv_put/4,
     kv_delete/2,
     kv_incr/3,
     kv_list/2,
+    kv_merge_crdt/1,
+    kv_digest/0,
+    kv_export_entries/0,
+    kv_entries_for_digest/1,
+    kv_stats/0,
+    %% Assets (ETS static asset store)
+    asset_put/4,
+    asset_get/2,
+    asset_list/1,
     %% Queue
     queue_enqueue/2,
     queue_enqueue_batch/2,
@@ -56,16 +65,19 @@
 -define(QUEUE_TAB, workerd_rpc_queues).
 -define(PUBSUB_TAB, workerd_rpc_pubsub).
 -define(PUBSUB_SEQ_TAB, workerd_rpc_pubsub_seq).
+-define(ASSETS_TAB, workerd_rpc_assets).
 
 -define(MAX_QUEUE_HISTORY, 1000).
 -define(MAX_PUBSUB_HISTORY, 200).
 -define(KV_SWEEP_INTERVAL_MS, 30000).
+-define(TOMBSTONE_TTL_MS, 86400000). %% 24 hours per docs/PROTOCOL.md §10.4
 
 -record(state, {
     discovery_ref :: reference() | undefined,
     discovery_pid :: pid() | undefined,
     discovery_mon :: reference() | undefined,
-    sweep_ref :: reference() | undefined
+    sweep_ref :: reference() | undefined,
+    hlc :: map()
 }).
 
 %%%===================================================================
@@ -175,13 +187,15 @@ binding_list(NsFilter) ->
 binding_count() ->
     ets:info(?BINDINGS_TAB, size).
 
-%% --- KV ---
+%% --- KV (HLC + LWW CRDT + Tombstones) ---
 
 kv_get(Namespace, Key) ->
     Ns = norm_ns(Namespace),
     K = workerd_rpc_config:to_binary(Key),
     case ets:lookup(?KV_TAB, {Ns, K}) of
-        [{_, Val, ExpiresAt, _UpdatedAt}] ->
+        [{_, _Val, _ExpiresAt, _Hlc, true}] ->
+            {error, not_found};
+        [{_, Val, ExpiresAt, _Hlc, false}] ->
             case is_expired(ExpiresAt) of
                 true ->
                     _ = kv_delete(Ns, K),
@@ -190,7 +204,7 @@ kv_get(Namespace, Key) ->
                     {ok, Val}
             end;
         [] ->
-            {error, not_found}
+            maybe_load_kv_from_redis(Ns, K)
     end.
 
 kv_put(Namespace, Key, Value) ->
@@ -213,18 +227,21 @@ kv_list(Namespace, Opts) when is_map(Opts) ->
     Now = erlang:system_time(millisecond),
     PrefixLen = byte_size(Prefix),
     Keys0 = ets:foldl(
-        fun({{EntryNs, EntryKey}, _Val, Exp, _Upd}, Acc) ->
-            case EntryNs =:= Ns andalso (Exp =:= infinity orelse Exp > Now) of
-                true ->
-                    case PrefixLen =:= 0 orelse binary:part(EntryKey, 0, min(PrefixLen, byte_size(EntryKey))) =:= Prefix of
-                        true when Cursor =:= <<>> orelse EntryKey > Cursor ->
-                            [EntryKey | Acc];
-                        _ ->
-                            Acc
-                    end;
-                false ->
-                    Acc
-            end
+        fun
+            ({{_EntryNs, _EntryKey}, _Val, _Exp, _Hlc, true}, Acc) ->
+                Acc;
+            ({{EntryNs, EntryKey}, _Val, Exp, _Hlc, false}, Acc) ->
+                case EntryNs =:= Ns andalso (Exp =:= infinity orelse Exp > Now) of
+                    true ->
+                        case PrefixLen =:= 0 orelse binary:part(EntryKey, 0, min(PrefixLen, byte_size(EntryKey))) =:= Prefix of
+                            true when Cursor =:= <<>> orelse EntryKey > Cursor ->
+                                [EntryKey | Acc];
+                            _ ->
+                                Acc
+                        end;
+                    false ->
+                        Acc
+                end
         end,
         [],
         ?KV_TAB
@@ -238,6 +255,101 @@ kv_list(Namespace, Opts) when is_map(Opts) ->
         false ->
             #{keys => Sorted, list_complete => true, cursor => undefined}
     end.
+
+kv_merge_crdt(Entries) when is_list(Entries) ->
+    gen_server:call(?MODULE, {kv_merge_crdt, Entries}).
+
+kv_digest() ->
+    Now = erlang:system_time(millisecond),
+    ets:foldl(
+        fun({{Ns, Key}, _Val, Exp, Hlc, Deleted}, Acc) ->
+            case (Deleted =:= true andalso (Exp =:= infinity orelse Exp > Now)) orelse
+                 (Deleted =:= false andalso (Exp =:= infinity orelse Exp > Now)) of
+                true ->
+                    DigestKey = <<Ns/binary, "\0", Key/binary>>,
+                    Acc#{DigestKey => Hlc};
+                false ->
+                    Acc
+            end
+        end,
+        #{},
+        ?KV_TAB
+    ).
+
+kv_export_entries() ->
+    Now = erlang:system_time(millisecond),
+    ets:foldl(
+        fun(Entry = {{_Ns, _Key}, _Val, Exp, _Hlc, _Deleted}, Acc) ->
+            case Exp =:= infinity orelse Exp > Now of
+                true -> [encode_kv_wire_entry(Entry) | Acc];
+                false -> Acc
+            end
+        end,
+        [],
+        ?KV_TAB
+    ).
+
+kv_entries_for_digest(RemoteDigest) when is_map(RemoteDigest) ->
+    Now = erlang:system_time(millisecond),
+    ets:foldl(
+        fun(Entry = {{Ns, Key}, _Val, Exp, LocalHlc, _Deleted}, Acc) ->
+            case Exp =:= infinity orelse Exp > Now of
+                true ->
+                    DigestKey = <<Ns/binary, "\0", Key/binary>>,
+                    case maps:get(DigestKey, RemoteDigest, undefined) of
+                        undefined ->
+                            [encode_kv_wire_entry(Entry) | Acc];
+                        RemoteHlc ->
+                            case workerd_rpc_hlc:compare(LocalHlc, RemoteHlc) of
+                                gt -> [encode_kv_wire_entry(Entry) | Acc];
+                                _ -> Acc
+                            end
+                    end;
+                false ->
+                    Acc
+            end
+        end,
+        [],
+        ?KV_TAB
+    );
+kv_entries_for_digest(_) ->
+    kv_export_entries().
+
+kv_stats() ->
+    Now = erlang:system_time(millisecond),
+    {Live, Tombs} = ets:foldl(
+        fun({{_Ns, _Key}, _Val, Exp, _Hlc, Deleted}, {L, T}) ->
+            case Exp =:= infinity orelse Exp > Now of
+                false -> {L, T};
+                true when Deleted =:= true -> {L, T + 1};
+                true -> {L + 1, T}
+            end
+        end,
+        {0, 0},
+        ?KV_TAB
+    ),
+    #{<<"entries">> => Live, <<"tombstones">> => Tombs}.
+
+%% --- Static Assets ---
+
+asset_put(Worker, Path, Body, ContentType) ->
+    W = workerd_rpc_config:to_binary(Worker),
+    P = norm_asset_path(Path),
+    CT = workerd_rpc_config:to_binary(ContentType),
+    gen_server:call(?MODULE, {asset_put, W, P, Body, CT}).
+
+asset_get(Worker, Path) ->
+    W = workerd_rpc_config:to_binary(Worker),
+    P = norm_asset_path(Path),
+    case ets:lookup(?ASSETS_TAB, {W, P}) of
+        [{_, Body, CT}] -> {ok, Body, CT};
+        [] -> {error, not_found}
+    end.
+
+asset_list(Worker) ->
+    W = workerd_rpc_config:to_binary(Worker),
+    Paths = [P || {{_, P}, _B, _CT} <- ets:match_object(?ASSETS_TAB, {{W, '_'}, '_', '_'})],
+    lists:sort(Paths).
 
 %% --- Queue ---
 
@@ -306,6 +418,7 @@ init([]) ->
     ets:new(?QUEUE_TAB, [named_table, ordered_set, protected, {read_concurrency, true}]),
     ets:new(?PUBSUB_TAB, [named_table, ordered_set, protected, {read_concurrency, true}]),
     ets:new(?PUBSUB_SEQ_TAB, [named_table, set, protected, {read_concurrency, true}]),
+    ets:new(?ASSETS_TAB, [named_table, set, protected, {read_concurrency, true}]),
 
     seed_builtin_bindings(),
 
@@ -319,7 +432,8 @@ init([]) ->
             self() ! discover_peers
     end,
     SweepRef = erlang:send_after(?KV_SWEEP_INTERVAL_MS, self(), sweep_kv),
-    {ok, #state{discovery_ref = undefined, discovery_pid = undefined, discovery_mon = undefined, sweep_ref = SweepRef}}.
+    InitHlc = workerd_rpc_hlc:zero(workerd_rpc_config:pop_id()),
+    {ok, #state{discovery_ref = undefined, discovery_pid = undefined, discovery_mon = undefined, sweep_ref = SweepRef, hlc = InitHlc}}.
 
 handle_call({route_upsert, Params}, _From, State) ->
     Route = normalize_route(Params),
@@ -353,23 +467,36 @@ handle_call({binding_unregister, Ns, BindingType}, _From, State) ->
             {reply, ok, State}
     end;
 
-handle_call({kv_put, Ns, Key, Value, Opts}, _From, State) ->
+handle_call({kv_put, Ns, Key, Value, Opts}, _From, #state{hlc = PrevHlc} = State) ->
     Now = erlang:system_time(millisecond),
+    PopId = workerd_rpc_config:pop_id(),
+    Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
     ExpiresAt = compute_expiry(Opts, Now),
-    Entry = {{Ns, Key}, Value, ExpiresAt, Now},
+    Entry = {{Ns, Key}, Value, ExpiresAt, Hlc, false},
     ets:insert(?KV_TAB, Entry),
-    broadcast_sync({kv_put, Entry}),
-    {reply, ok, State};
+    maybe_persist_kv_to_redis(Entry),
+    broadcast_sync({kv_crdt, Entry}),
+    notify_federation_kv(Entry),
+    {reply, ok, State#state{hlc = Hlc}};
 
-handle_call({kv_delete, Ns, Key}, _From, State) ->
-    ets:delete(?KV_TAB, {Ns, Key}),
-    broadcast_sync({kv_delete, {Ns, Key}}),
-    {reply, ok, State};
-
-handle_call({kv_incr, Ns, Key, Delta}, _From, State) ->
+handle_call({kv_delete, Ns, Key}, _From, #state{hlc = PrevHlc} = State) ->
     Now = erlang:system_time(millisecond),
+    PopId = workerd_rpc_config:pop_id(),
+    Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
+    Entry = {{Ns, Key}, tombstone, Now + ?TOMBSTONE_TTL_MS, Hlc, true},
+    ets:insert(?KV_TAB, Entry),
+    maybe_persist_kv_to_redis(Entry),
+    broadcast_sync({kv_crdt, Entry}),
+    notify_federation_kv(Entry),
+    {reply, ok, State#state{hlc = Hlc}};
+
+handle_call({kv_incr, Ns, Key, Delta}, _From, #state{hlc = PrevHlc} = State) ->
+    PopId = workerd_rpc_config:pop_id(),
+    Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
     {Current, ExpiresAt} = case ets:lookup(?KV_TAB, {Ns, Key}) of
-        [{_, Val, Exp, _}] ->
+        [{_, _Val, _Exp, _H, true}] ->
+            {0, infinity};
+        [{_, Val, Exp, _H, false}] ->
             case is_expired(Exp) of
                 true -> {0, infinity};
                 false -> {workerd_rpc_config:to_integer(Val, 0), Exp}
@@ -378,10 +505,40 @@ handle_call({kv_incr, Ns, Key, Delta}, _From, State) ->
             {0, infinity}
     end,
     NewVal = Current + Delta,
-    Entry = {{Ns, Key}, NewVal, ExpiresAt, Now},
+    Entry = {{Ns, Key}, NewVal, ExpiresAt, Hlc, false},
     ets:insert(?KV_TAB, Entry),
-    broadcast_sync({kv_put, Entry}),
-    {reply, {ok, NewVal}, State};
+    maybe_persist_kv_to_redis(Entry),
+    broadcast_sync({kv_crdt, Entry}),
+    notify_federation_kv(Entry),
+    {reply, {ok, NewVal}, State#state{hlc = Hlc}};
+
+handle_call({kv_merge_crdt, WireEntries}, _From, #state{hlc = PrevHlc} = State) ->
+    PopId = workerd_rpc_config:pop_id(),
+    {Applied, Skipped, NewHlc} = lists:foldl(
+        fun(Wire, {AppAcc, SkipAcc, HlcAcc}) ->
+            case decode_kv_wire_entry(Wire) of
+                {ok, Entry = {_Key, _Val, _Exp, RemoteHlc, _Del}} ->
+                    Hlc1 = workerd_rpc_hlc:receive_hlc(HlcAcc, RemoteHlc, PopId),
+                    case merge_kv_crdt(Entry) of
+                        applied ->
+                            maybe_persist_kv_to_redis(Entry),
+                            broadcast_sync({kv_crdt, Entry}),
+                            {AppAcc + 1, SkipAcc, Hlc1};
+                        skipped ->
+                            {AppAcc, SkipAcc + 1, Hlc1}
+                    end;
+                error ->
+                    {AppAcc, SkipAcc + 1, HlcAcc}
+            end
+        end,
+        {0, 0, PrevHlc},
+        WireEntries
+    ),
+    {reply, #{<<"applied">> => Applied, <<"skipped">> => Skipped}, State#state{hlc = NewHlc}};
+
+handle_call({asset_put, Worker, Path, Body, CT}, _From, State) ->
+    ets:insert(?ASSETS_TAB, {{Worker, Path}, Body, CT}),
+    {reply, ok, State};
 
 handle_call({queue_enqueue, QueueName, Messages}, _From, State) ->
     Now = erlang:system_time(millisecond),
@@ -450,8 +607,13 @@ handle_cast({sync_op, {binding_unregister, Key}}, State) ->
         _ -> ets:delete(?BINDINGS_TAB, Key)
     end,
     {noreply, State};
+handle_cast({sync_op, {kv_crdt, Entry}}, #state{hlc = PrevHlc} = State) ->
+    {_Key, _Val, _Exp, RemoteHlc, _Del} = Entry,
+    NewHlc = workerd_rpc_hlc:receive_hlc(PrevHlc, RemoteHlc, workerd_rpc_config:pop_id()),
+    _ = merge_kv_crdt(Entry),
+    {noreply, State#state{hlc = NewHlc}};
 handle_cast({sync_op, {kv_put, Entry}}, State) ->
-    merge_kv(Entry),
+    _ = merge_kv(Entry),
     {noreply, State};
 handle_cast({sync_op, {kv_delete, Key}}, State) ->
     ets:delete(?KV_TAB, Key),
@@ -500,11 +662,14 @@ handle_info({nodedown, _PeerNode}, State) ->
 handle_info(sweep_kv, State) ->
     Now = erlang:system_time(millisecond),
     Expired = ets:foldl(
-        fun({Key, _Val, Exp, _Upd}, Acc) ->
-            case Exp =/= infinity andalso Exp =< Now of
-                true -> [Key | Acc];
-                false -> Acc
-            end
+        fun
+            ({Key, _Val, Exp, _Hlc, _Del}, Acc) ->
+                case Exp =/= infinity andalso Exp =< Now of
+                    true -> [Key | Acc];
+                    false -> Acc
+                end;
+            (_, Acc) ->
+                Acc
         end,
         [],
         ?KV_TAB
@@ -819,12 +984,153 @@ merge_binding(Key, Spec) ->
             ets:insert(?BINDINGS_TAB, {Key, Spec})
     end.
 
-merge_kv(Entry = {Key, _Val, _Exp, RemoteTs}) ->
+merge_kv(Entry = {_Key, _Val, _Exp, _Hlc, _Del}) ->
+    _ = merge_kv_crdt(Entry),
+    ok;
+merge_kv({Key, Val, Exp, RemoteTs}) ->
+    Hlc = #{<<"wall_ms">> => RemoteTs, <<"logical">> => 0, <<"pop_id">> => <<"legacy">>},
+    _ = merge_kv_crdt({Key, Val, Exp, Hlc, false}),
+    ok.
+
+merge_kv_crdt(Entry = {Key, _Val, _Exp, RemoteHlc, _Del}) ->
     case ets:lookup(?KV_TAB, Key) of
-        [{_, _, _, LocalTs}] when LocalTs > RemoteTs ->
-            ok;
+        [{_, _LVal, _LExp, LocalHlc, _LDel}] ->
+            case workerd_rpc_hlc:compare(RemoteHlc, LocalHlc) of
+                gt ->
+                    ets:insert(?KV_TAB, Entry),
+                    applied;
+                _ ->
+                    skipped
+            end;
+        [] ->
+            ets:insert(?KV_TAB, Entry),
+            applied
+    end.
+
+encode_kv_wire_entry({{Ns, Key}, Val, Exp, Hlc, Deleted}) ->
+    ExpWire = case Exp of
+        infinity -> null;
+        Ms -> Ms
+    end,
+    Base = #{
+        <<"namespace">> => Ns,
+        <<"key">> => Key,
+        <<"hlc">> => Hlc,
+        <<"deleted">> => Deleted,
+        <<"expires_at_ms">> => ExpWire
+    },
+    case Deleted of
+        true ->
+            Base;
+        false when is_binary(Val) ->
+            Base#{<<"value_b64">> => base64:encode(Val), <<"encoding">> => <<"binary">>};
+        false ->
+            Base#{<<"value_json">> => Val, <<"encoding">> => <<"json">>}
+    end.
+
+decode_kv_wire_entry(Wire) when is_map(Wire) ->
+    Ns = norm_ns(maps:get(<<"namespace">>, Wire, <<"default">>)),
+    Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Wire, <<>>)),
+    case Key of
+        <<>> ->
+            error;
         _ ->
-            ets:insert(?KV_TAB, Entry)
+            Hlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, Wire, #{}), <<"remote">>),
+            Deleted = maps:get(<<"deleted">>, Wire, false) =:= true,
+            Exp = case maps:get(<<"expires_at_ms">>, Wire, null) of
+                null -> infinity;
+                undefined -> infinity;
+                Ms -> workerd_rpc_config:to_integer(Ms, infinity)
+            end,
+            Val = case Deleted of
+                true ->
+                    tombstone;
+                false ->
+                    case maps:get(<<"encoding">>, Wire, <<"json">>) of
+                        <<"binary">> ->
+                            base64:decode(workerd_rpc_config:to_binary(maps:get(<<"value_b64">>, Wire, <<>>)));
+                        _ ->
+                            case maps:is_key(<<"value_json">>, Wire) of
+                                true -> maps:get(<<"value_json">>, Wire);
+                                false -> maps:get(<<"value">>, Wire, <<>>)
+                            end
+                    end
+            end,
+            {ok, {{Ns, Key}, Val, Exp, Hlc, Deleted}}
+    end;
+decode_kv_wire_entry(_) ->
+    error.
+
+notify_federation_kv(Entry) ->
+    case whereis(workerd_rpc_federation) of
+        undefined -> ok;
+        Pid -> gen_server:cast(Pid, {replicate_kv, [encode_kv_wire_entry(Entry)]})
+    end.
+
+maybe_persist_kv_to_redis(Entry = {{Ns, Key}, _Val, Exp, _Hlc, _Del}) ->
+    case workerd_rpc_config:kv_backend() of
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> ->
+                    ok;
+                Url ->
+                    RedisKey = <<"workerd:kv:", Ns/binary, ":", Key/binary>>,
+                    Payload = workerd_rpc_config:json_encode(encode_kv_wire_entry(Entry)),
+                    Cmd = case Exp of
+                        infinity ->
+                            [<<"SET">>, RedisKey, Payload];
+                        ExpMs ->
+                            TtlSec = max(1, (ExpMs - erlang:system_time(millisecond)) div 1000),
+                            [<<"SET">>, RedisKey, Payload, <<"EX">>, integer_to_binary(TtlSec)]
+                    end,
+                    _ = workerd_rpc_provider_redis:exec_command(Url, Cmd),
+                    ok
+            end;
+        _ ->
+            ok
+    end.
+
+maybe_load_kv_from_redis(Ns, Key) ->
+    case workerd_rpc_config:kv_backend() of
+        <<"redis">> ->
+            case workerd_rpc_config:kv_redis_url() of
+                <<>> ->
+                    {error, not_found};
+                Url ->
+                    RedisKey = <<"workerd:kv:", Ns/binary, ":", Key/binary>>,
+                    case workerd_rpc_provider_redis:exec_command(Url, [<<"GET">>, RedisKey]) of
+                        {ok, Bin} when is_binary(Bin) ->
+                            case workerd_rpc_config:json_decode(Bin) of
+                                {ok, Wire} when is_map(Wire) ->
+                                    case decode_kv_wire_entry(Wire) of
+                                        {ok, {_K, _V, _Exp, _Hlc, true}} ->
+                                            {error, not_found};
+                                        {ok, {_K, Val, Exp, _Hlc, false}} ->
+                                            case is_expired(Exp) of
+                                                true -> {error, not_found};
+                                                false ->
+                                                    _ = kv_merge_crdt([Wire]),
+                                                    {ok, Val}
+                                            end;
+                                        error ->
+                                            {error, not_found}
+                                    end;
+                                _ ->
+                                    {ok, Bin}
+                            end;
+                        _ ->
+                            {error, not_found}
+                    end
+            end;
+        _ ->
+            {error, not_found}
+    end.
+
+norm_asset_path(Path) ->
+    B = workerd_rpc_config:to_binary(Path),
+    case B of
+        <<"/", _/binary>> -> B;
+        _ -> <<"/", B/binary>>
     end.
 
 discover_and_connect_peers() ->

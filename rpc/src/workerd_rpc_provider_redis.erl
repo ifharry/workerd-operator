@@ -4,8 +4,17 @@
 -export([
     invoke/4,
     encode_resp/1,
-    parse_endpoint/1
+    parse_endpoint/1,
+    exec_command/2
 ]).
+
+exec_command(Endpoint, CmdParts) when is_binary(Endpoint), is_list(CmdParts) ->
+    case parse_endpoint(Endpoint) of
+        {error, Reason} ->
+            {error, <<"invalid_endpoint">>, Reason};
+        {ok, #{host := Host, port := Port, password := UrlPass, db := Db}} ->
+            run_tcp_command(Host, Port, UrlPass, Db, CmdParts, 3000)
+    end.
 
 invoke(Method, Args, Config, Meta) ->
     Provider = maps:get(provider, Meta, #{}),

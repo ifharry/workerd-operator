@@ -24,37 +24,29 @@ init([]) ->
             type => worker,
             modules => [pg]
         },
-        #{
-            id => workerd_rpc_registry,
-            start => {workerd_rpc_registry, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [workerd_rpc_registry]
-        },
-        #{
-            id => workerd_rpc_tail,
-            start => {workerd_rpc_tail, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [workerd_rpc_tail]
-        },
-        #{
-            id => workerd_rpc_tcp,
-            start => {workerd_rpc_tcp, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [workerd_rpc_tcp]
-        },
-        #{
-            id => workerd_rpc_http,
-            start => {workerd_rpc_http, start_link, []},
-            restart => permanent,
-            shutdown => 5000,
-            type => worker,
-            modules => [workerd_rpc_http]
-        }
+        worker_spec(workerd_rpc_registry),
+        worker_spec(workerd_rpc_tail),
+        worker_spec(workerd_rpc_leader),
+        worker_spec(workerd_rpc_federation),
+        worker_spec(workerd_rpc_do),
+        worker_spec(workerd_rpc_r2),
+        worker_spec(workerd_rpc_d1),
+        worker_spec(workerd_rpc_queue),
+        worker_spec(workerd_rpc_analytics),
+        worker_spec(workerd_rpc_ratelimit),
+        worker_spec(workerd_rpc_hyperdrive),
+        worker_spec(workerd_rpc_cron),
+        worker_spec(workerd_rpc_tcp),
+        worker_spec(workerd_rpc_http)
     ],
     {ok, {SupFlags, Children}}.
+
+worker_spec(Mod) ->
+    #{
+        id => Mod,
+        start => {Mod, start_link, []},
+        restart => permanent,
+        shutdown => 5000,
+        type => worker,
+        modules => [Mod]
+    }.

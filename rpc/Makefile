@@ -39,16 +39,16 @@ $(TEST_EBIN)/%.beam: test/%.erl | $(TEST_EBIN)
 	$(ERLC) $(ERLC_FLAGS) -pa $(EBIN_DIR) -o $(TEST_EBIN) $<
 
 test-unit: build $(TEST_BEAMS)
-	@echo "==> Running unit & integration EUnit suites..."
+	@echo "==> Running unit, integration, native bindings & storage backends EUnit suites..."
 	@$(ERL) -noshell -pa $(EBIN_DIR) -pa $(TEST_EBIN) \
-		-eval 'case eunit:test([workerd_rpc_unit_tests, workerd_rpc_integration_tests], [verbose]) of ok -> init:stop(0); error -> init:stop(1) end.'
+		-eval 'case eunit:test([workerd_rpc_unit_tests, workerd_rpc_integration_tests, workerd_rpc_native_bindings_tests, workerd_rpc_storage_backends_tests], [verbose]) of ok -> init:stop(0); error -> init:stop(1) end.'
 
 test-cluster: build $(TEST_BEAMS)
-	@echo "==> Running 2-node distributed Erlang cluster EUnit suite..."
+	@echo "==> Running 2-node cluster, leader failover & 2-POP federation EUnit suites..."
 	@NODE_ID=$$$$; \
 	$(ERL) -noshell -sname "workerd_rpc_ctest_$${NODE_ID}" -setcookie workerd_rpc_test_cookie \
 		-pa $(EBIN_DIR) -pa $(TEST_EBIN) \
-		-eval 'case eunit:test([workerd_rpc_cluster_tests], [verbose]) of ok -> init:stop(0); error -> init:stop(1) end.'
+		-eval 'case eunit:test([workerd_rpc_cluster_tests, workerd_rpc_federation_tests], [verbose]) of ok -> init:stop(0); error -> init:stop(1) end.'
 
 test: test-unit test-cluster
 	@echo "==> All workerd_rpc tests passed!"
