@@ -52,7 +52,7 @@ All rules below were empirically verified by executing `docker.io/cloudflare/wor
 ## 4. Multi-POP Federation & Leader Election
 
 - **Intra-POP Operator Leader Election**: Pass `--leader-elect=true`. The Kubernetes `Lease` ID is POP-scoped (`workerd-operator-<pop-id>-leader` when `POP_ID` is set, else `workerd-operator-leader`) inside `OPERATOR_NAMESPACE`.
-- **Dynamic POP Configuration & Telemetry**: `WorkerdClusterReconciler` pushes `spec.pop` + `spec.federation` (including `sharedSecretRef`) to local Erlang RPC via `pop.configure`, then queries `pop.status` to populate `status.leaderStatus` and `status.federationPeers`.
+- **Dynamic POP Configuration, Storage Backends & Telemetry**: `WorkerdClusterReconciler` pushes `spec.pop` + `spec.federation` (including `sharedSecretRef`) to local Erlang RPC via `pop.configure`, reconciles `spec.storage.r2.buckets` (resolving `credentialsSecretRef` + `defaultS3` fallbacks) via `r2.configure_bucket`, and queries `pop.status` to populate `status.leaderStatus` and `status.federationPeers`.
 - **Replicated Worker Version Sync (`FederationSync`)**: Runs only on the elected Kubernetes Lease leader (`NeedLeaderElection() == true`), polling `version.list_replicated` every `FEDERATION_SYNC_INTERVAL_SEC` (default `5s`), creating/updating local bundle `ConfigMap`s and `Worker` CRs idempotently by `version_id`, and honoring deletion tombstones (`deleted: true`).
 
 ---

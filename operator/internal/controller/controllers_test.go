@@ -31,6 +31,7 @@ type mockRPCClient struct {
 	configuredPOPs     []rpcclient.ConfigurePOPParams
 	upsertedCrons      []rpcclient.UpsertCronsParams
 	deletedCrons       []rpcclient.DeleteCronsParams
+	configuredR2       []rpcclient.ConfigureR2BucketParams
 	popStatus          *rpcclient.POPStatusResult
 	replicatedVersions []rpcclient.ReplicatedWorkerVersion
 }
@@ -145,6 +146,13 @@ func (m *mockRPCClient) DeleteCrons(ctx context.Context, req rpcclient.DeleteCro
 	defer m.mu.Unlock()
 	m.deletedCrons = append(m.deletedCrons, req)
 	return &rpcclient.DeleteCronsResult{Deleted: true}, nil
+}
+
+func (m *mockRPCClient) ConfigureR2Bucket(ctx context.Context, req rpcclient.ConfigureR2BucketParams) (*rpcclient.ConfigureR2BucketResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.configuredR2 = append(m.configuredR2, req)
+	return &rpcclient.ConfigureR2BucketResult{Configured: true, Bucket: req.Bucket, Provider: req.Provider}, nil
 }
 
 func (m *mockRPCClient) Close() error { return nil }
@@ -401,11 +409,34 @@ func TestWorkerdClusterReconcile(t *testing.T) {
 	scheme := newTestScheme(t)
 	ctx := context.Background()
 
+	r2Creds := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "r2-s3-creds", Namespace: "workerd-system"},
+		Data: map[string][]byte{
+			"accessKeyId":     []byte("AKIA_TEST"),
+			"secretAccessKey": []byte("SECRET_TEST"),
+		},
+	}
+	reqBacking := true
 	cluster := &v1alpha1.WorkerdCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "workerd-system"},
 		Spec: v1alpha1.WorkerdClusterSpec{
 			DefaultImage:    DefaultWorkerdImage,
 			ShutdownDelayMs: 5000,
+			Storage: &v1alpha1.StorageSpec{
+				KV: &v1alpha1.KVStorageSpec{Backend: "redis", RedisURL: "redis://redis:6379"},
+				R2: &v1alpha1.R2StorageSpec{
+					Backend:              "s3",
+					RequireBackingBucket: &reqBacking,
+					DefaultS3: &v1alpha1.R2S3DefaultsSpec{
+						Endpoint:             "https://minio.local:9000",
+						Region:               "us-east-1",
+						CredentialsSecretRef: &v1alpha1.SecretNameRef{Name: "r2-s3-creds"},
+					},
+					Buckets: []v1alpha1.R2BucketBackingSpec{
+						{Name: "media", Provider: "s3", BackingBucket: "corp-media", Prefix: "prod/"},
+					},
+				},
+			},
 			POP: &v1alpha1.POPSpec{
 				ID:       "pop-east",
 				Region:   "us-east",
@@ -433,7 +464,7 @@ func TestWorkerdClusterReconcile(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&v1alpha1.WorkerdCluster{}).
-		WithObjects(cluster, rpcSts, apiDep, w1, cb1).
+		WithObjects(cluster, r2Creds, rpcSts, apiDep, w1, cb1).
 		Build()
 
 	mockRPC := &mockRPCClient{}
@@ -474,6 +505,10 @@ func TestWorkerdClusterReconcile(t *testing.T) {
 	}
 	if len(mockRPC.configuredPOPs) != 1 || mockRPC.configuredPOPs[0].POPID != "pop-east" {
 		t.Fatalf("expected pop.configure to be called for pop-east, got %+v", mockRPC.configuredPOPs)
+	}
+	if len(mockRPC.configuredR2) != 1 || mockRPC.configuredR2[0].Bucket != "media" ||
+		mockRPC.configuredR2[0].AccessKeyID != "AKIA_TEST" || mockRPC.configuredR2[0].Endpoint != "https://minio.local:9000" {
+		t.Fatalf("expected r2.configure_bucket with resolved S3 creds & default endpoint, got %+v", mockRPC.configuredR2)
 	}
 }
 

@@ -42,6 +42,7 @@ type Client interface {
 	ListReplicatedVersions(ctx context.Context) (*ListReplicatedVersionsResult, error)
 	UpsertCrons(ctx context.Context, req UpsertCronsParams) (*UpsertCronsResult, error)
 	DeleteCrons(ctx context.Context, req DeleteCronsParams) (*DeleteCronsResult, error)
+	ConfigureR2Bucket(ctx context.Context, req ConfigureR2BucketParams) (*ConfigureR2BucketResult, error)
 	Close() error
 }
 
@@ -329,6 +330,26 @@ type DeleteCronsParams struct {
 // DeleteCronsResult is returned by cron.delete.
 type DeleteCronsResult struct {
 	Deleted bool `json:"deleted"`
+}
+
+// ConfigureR2BucketParams is the params payload for r2.configure_bucket (docs/PROTOCOL.md §7.3).
+type ConfigureR2BucketParams struct {
+	Bucket          string `json:"bucket"`
+	Provider        string `json:"provider"` // "s3" | "filesystem" | "memory"
+	Endpoint        string `json:"endpoint,omitempty"`
+	Region          string `json:"region,omitempty"`
+	BackingBucket   string `json:"backing_bucket,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	AccessKeyID     string `json:"access_key_id,omitempty"`
+	SecretAccessKey string `json:"secret_access_key,omitempty"`
+	Path            string `json:"path,omitempty"`
+}
+
+// ConfigureR2BucketResult is returned by r2.configure_bucket.
+type ConfigureR2BucketResult struct {
+	Configured bool   `json:"configured"`
+	Bucket     string `json:"bucket,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 // Options configures TCPClient.
@@ -699,6 +720,15 @@ func (c *TCPClient) UpsertCrons(ctx context.Context, req UpsertCronsParams) (*Up
 func (c *TCPClient) DeleteCrons(ctx context.Context, req DeleteCronsParams) (*DeleteCronsResult, error) {
 	var res DeleteCronsResult
 	if err := c.Call(ctx, "cron.delete", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ConfigureR2Bucket executes r2.configure_bucket to bind a logical R2 bucket to S3/filesystem/memory.
+func (c *TCPClient) ConfigureR2Bucket(ctx context.Context, req ConfigureR2BucketParams) (*ConfigureR2BucketResult, error) {
+	var res ConfigureR2BucketResult
+	if err := c.Call(ctx, "r2.configure_bucket", req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

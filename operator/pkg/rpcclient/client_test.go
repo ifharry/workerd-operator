@@ -143,6 +143,11 @@ func (s *fakeRPCServer) handleConn(conn net.Conn) {
 			case "cron.delete":
 				resp["ok"] = true
 				resp["result"] = map[string]any{"deleted": true}
+			case "r2.configure_bucket":
+				var p ConfigureR2BucketParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"configured": true, "bucket": p.Bucket, "provider": p.Provider}
 			default:
 				resp["ok"] = false
 				resp["error"] = map[string]string{"code": "method_not_found", "message": req.Method}
@@ -278,6 +283,9 @@ func TestTCPClientFullProtocolAndReconnect(t *testing.T) {
 	}
 	if dc, err := client.DeleteCrons(ctx, DeleteCronsParams{Worker: "hello", Namespace: "default"}); err != nil || !dc.Deleted {
 		t.Fatalf("DeleteCrons failed: %v, %+v", err, dc)
+	}
+	if r2Cfg, err := client.ConfigureR2Bucket(ctx, ConfigureR2BucketParams{Bucket: "media", Provider: "s3", BackingBucket: "corp-media", Region: "us-east-1"}); err != nil || !r2Cfg.Configured {
+		t.Fatalf("ConfigureR2Bucket failed: %v, %+v", err, r2Cfg)
 	}
 }
 

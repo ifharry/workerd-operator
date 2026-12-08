@@ -730,6 +730,11 @@ func (in *WorkerdClusterList) DeepCopyObject() runtime.Object {
 func (in *WorkerdClusterSpec) DeepCopyInto(out *WorkerdClusterSpec) {
 	*out = *in
 	in.DefaultResources.DeepCopyInto(&out.DefaultResources)
+	if in.Storage != nil {
+		in, out := &in.Storage, &out.Storage
+		*out = new(StorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.POP != nil {
 		in, out := &in.POP, &out.POP
 		*out = new(POPSpec)
@@ -744,6 +749,98 @@ func (in *WorkerdClusterSpec) DeepCopyInto(out *WorkerdClusterSpec) {
 		in, out := &in.LeaderElection, &out.LeaderElection
 		*out = new(LeaderElectionSpec)
 		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *StorageSpec) DeepCopyInto(out *StorageSpec) {
+	*out = *in
+	if in.KV != nil {
+		in, out := &in.KV, &out.KV
+		*out = new(KVStorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.R2 != nil {
+		in, out := &in.R2, &out.R2
+		*out = new(R2StorageSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.D1 != nil {
+		in, out := &in.D1, &out.D1
+		*out = new(D1StorageSpec)
+		**out = **in
+	}
+	if in.DurableObjects != nil {
+		in, out := &in.DurableObjects, &out.DurableObjects
+		*out = new(DOStorageSpec)
+		**out = **in
+	}
+	if in.Queues != nil {
+		in, out := &in.Queues, &out.Queues
+		*out = new(QueueStorageSpec)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new StorageSpec.
+func (in *StorageSpec) DeepCopy() *StorageSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(StorageSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *KVStorageSpec) DeepCopyInto(out *KVStorageSpec) {
+	*out = *in
+	if in.SecretRef != nil {
+		in, out := &in.SecretRef, &out.SecretRef
+		*out = new(SecretKeyRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2S3DefaultsSpec) DeepCopyInto(out *R2S3DefaultsSpec) {
+	*out = *in
+	if in.CredentialsSecretRef != nil {
+		in, out := &in.CredentialsSecretRef, &out.CredentialsSecretRef
+		*out = new(SecretNameRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2BucketBackingSpec) DeepCopyInto(out *R2BucketBackingSpec) {
+	*out = *in
+	if in.CredentialsSecretRef != nil {
+		in, out := &in.CredentialsSecretRef, &out.CredentialsSecretRef
+		*out = new(SecretNameRef)
+		**out = **in
+	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *R2StorageSpec) DeepCopyInto(out *R2StorageSpec) {
+	*out = *in
+	if in.RequireBackingBucket != nil {
+		in, out := &in.RequireBackingBucket, &out.RequireBackingBucket
+		*out = new(bool)
+		**out = **in
+	}
+	if in.DefaultS3 != nil {
+		in, out := &in.DefaultS3, &out.DefaultS3
+		*out = new(R2S3DefaultsSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Buckets != nil {
+		in, out := &in.Buckets, &out.Buckets
+		*out = make([]R2BucketBackingSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
 	}
 }
 

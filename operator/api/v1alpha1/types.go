@@ -479,7 +479,77 @@ type LeaderElectionSpec struct {
 	RetryPeriodSeconds   int32 `json:"retryPeriodSeconds,omitempty"`
 }
 
-// WorkerdClusterSpec defines cluster-wide defaults, POP identity, and federation settings.
+// SecretNameRef references a Kubernetes Secret by name in the same namespace.
+type SecretNameRef struct {
+	Name string `json:"name"`
+}
+
+// KVStorageSpec configures the backing store for KV namespaces.
+type KVStorageSpec struct {
+	Backend   string        `json:"backend,omitempty"` // "ets" | "redis"
+	RedisURL  string        `json:"redisURL,omitempty"`
+	SecretRef *SecretKeyRef `json:"secretRef,omitempty"`
+}
+
+// R2S3DefaultsSpec configures default S3/MinIO/GCS/R2 backing coordinates for R2 buckets.
+type R2S3DefaultsSpec struct {
+	Endpoint             string         `json:"endpoint,omitempty"`
+	Region               string         `json:"region,omitempty"`
+	BackingBucket        string         `json:"backingBucket,omitempty"`
+	Prefix               string         `json:"prefix,omitempty"`
+	CredentialsSecretRef *SecretNameRef `json:"credentialsSecretRef,omitempty"`
+}
+
+// R2BucketBackingSpec maps a logical Worker R2 bucket to a concrete S3, filesystem, or memory backend.
+type R2BucketBackingSpec struct {
+	Name                 string         `json:"name"`
+	Provider             string         `json:"provider"` // "s3" | "filesystem" | "memory"
+	Endpoint             string         `json:"endpoint,omitempty"`
+	Region               string         `json:"region,omitempty"`
+	BackingBucket        string         `json:"backingBucket,omitempty"`
+	Prefix               string         `json:"prefix,omitempty"`
+	Path                 string         `json:"path,omitempty"`
+	CredentialsSecretRef *SecretNameRef `json:"credentialsSecretRef,omitempty"`
+}
+
+// R2StorageSpec configures R2 object storage backends and per-bucket backing mappings.
+type R2StorageSpec struct {
+	Backend              string                `json:"backend,omitempty"` // "s3" | "filesystem" | "memory"
+	RequireBackingBucket *bool                 `json:"requireBackingBucket,omitempty"`
+	DataDir              string                `json:"dataDir,omitempty"`
+	DefaultS3            *R2S3DefaultsSpec     `json:"defaultS3,omitempty"`
+	Buckets              []R2BucketBackingSpec `json:"buckets,omitempty"`
+}
+
+// D1StorageSpec configures D1 SQL storage backend.
+type D1StorageSpec struct {
+	Backend string `json:"backend,omitempty"` // "sqlite" | "memory"
+	DataDir string `json:"dataDir,omitempty"`
+}
+
+// DOStorageSpec configures Durable Objects backing storage.
+type DOStorageSpec struct {
+	Backend  string `json:"backend,omitempty"` // "ets" | "redis" | "filesystem"
+	RedisURL string `json:"redisURL,omitempty"`
+	DataDir  string `json:"dataDir,omitempty"`
+}
+
+// QueueStorageSpec configures Queue backing storage.
+type QueueStorageSpec struct {
+	Backend  string `json:"backend,omitempty"` // "ets" | "redis"
+	RedisURL string `json:"redisURL,omitempty"`
+}
+
+// StorageSpec configures pluggable storage backends for all stateful Cloudflare bindings.
+type StorageSpec struct {
+	KV             *KVStorageSpec    `json:"kv,omitempty"`
+	R2             *R2StorageSpec    `json:"r2,omitempty"`
+	D1             *D1StorageSpec    `json:"d1,omitempty"`
+	DurableObjects *DOStorageSpec    `json:"durableObjects,omitempty"`
+	Queues         *QueueStorageSpec `json:"queues,omitempty"`
+}
+
+// WorkerdClusterSpec defines cluster-wide defaults, storage backends, POP identity, and federation settings.
 type WorkerdClusterSpec struct {
 	DefaultImage     string                      `json:"defaultImage,omitempty"`
 	RPCTCPAddress    string                      `json:"rpcTcpAddress,omitempty"`
@@ -488,6 +558,7 @@ type WorkerdClusterSpec struct {
 	PublicDomain     string                      `json:"publicDomain,omitempty"`
 	ShutdownDelayMs  int32                       `json:"shutdownDelayMs,omitempty"`
 	DefaultResources corev1.ResourceRequirements `json:"defaultResources,omitempty"`
+	Storage          *StorageSpec                `json:"storage,omitempty"`
 	POP              *POPSpec                    `json:"pop,omitempty"`
 	Federation       *FederationSpec             `json:"federation,omitempty"`
 	LeaderElection   *LeaderElectionSpec         `json:"leaderElection,omitempty"`
