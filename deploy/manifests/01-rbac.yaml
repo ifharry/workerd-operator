@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workerd-operator
+  namespace: workerd-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workerd-api
+  namespace: workerd-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: workerd-operator-role
+rules:
+  - apiGroups: ["workerd.io"]
+    resources: ["workers", "custombindings", "workerdclusters"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["workerd.io"]
+    resources: ["workers/status", "custombindings/status", "workerdclusters/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["workerd.io"]
+    resources: ["workers/finalizers", "custombindings/finalizers", "workerdclusters/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "secrets", "configmaps", "pods", "events"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: workerd-operator-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: workerd-operator-role
+subjects:
+  - kind: ServiceAccount
+    name: workerd-operator
+    namespace: workerd-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: workerd-api-role
+rules:
+  - apiGroups: ["workerd.io"]
+    resources: ["workers", "custombindings", "workerdclusters"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: workerd-api-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: workerd-api-role
+subjects:
+  - kind: ServiceAccount
+    name: workerd-api
+    namespace: workerd-system

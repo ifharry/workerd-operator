@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespace.yaml
+  - 01-rbac.yaml
+  - 02-rpc.yaml
+  - 03-operator.yaml
+  - 04-api.yaml
+  - 05-default-bindings.yaml

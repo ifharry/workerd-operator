@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: workerd-api-secret
+  namespace: workerd-system
+type: Opaque
+stringData:
+  api-token: "dev-token"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workerd-api
+  namespace: workerd-system
+  labels:
+    app.kubernetes.io/name: workerd-api
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: workerd-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8787
+    - name: api
+      port: 8787
+      targetPort: 8787
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workerd-api
+  namespace: workerd-system
+  labels:
+    app.kubernetes.io/name: workerd-api
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: workerd-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: workerd-api
+        app.kubernetes.io/part-of: workerd-operator
+    spec:
+      serviceAccountName: workerd-api
+      containers:
+        - name: api
+          image: workerd-operator/api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8787
+          env:
+            - name: API_PORT
+              value: "8787"
+            - name: BACKEND_MODE
+              value: "k8s"
+            - name: WORKERS_NAMESPACE
+              value: "default"
+            - name: OPERATOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ACCOUNT_ID
+              value: "default"
+            - name: ACCOUNT_NAME
+              value: "workerd-operator"
+            - name: SUBDOMAIN
+              value: "workerd-local"
+            - name: PUBLIC_BASE_URL
+              value: "http://localhost:8787"
+            - name: RPC_TCP_ADDR
+              value: "workerd-rpc.workerd-system.svc.cluster.local:9090"
+            - name: RPC_HTTP_URL
+              value: "http://workerd-rpc.workerd-system.svc.cluster.local:8081"
+            - name: UI_DIST_DIR
+              value: "/app/ui/dist"
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: workerd-api-secret
+                  key: api-token
+            - name: RPC_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: workerd-rpc-secret
+                  key: rpc-auth-token
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8787
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8787
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

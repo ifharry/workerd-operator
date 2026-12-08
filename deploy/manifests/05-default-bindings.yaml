@@ -1,0 +1,62 @@
+apiVersion: workerd.io/v1alpha1
+kind: WorkerdCluster
+metadata:
+  name: default
+  namespace: workerd-system
+spec:
+  defaultImage: "docker.io/cloudflare/workerd:1.20261207.1"
+  rpcTcpAddress: "workerd-rpc.workerd-system.svc.cluster.local:9090"
+  rpcHttpAddress: "workerd-rpc.workerd-system.svc.cluster.local:8081"
+  publicBaseURL: "http://localhost:8787"
+  shutdownDelayMs: 5000
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-echo
+  namespace: workerd-system
+spec:
+  bindingType: custom_echo
+  description: "Built-in Erlang/OTP echo & arithmetic binding"
+  provider:
+    kind: echo
+    timeoutMs: 5000
+  methods:
+    - ping
+    - echo
+    - add
+    - info
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-kv
+  namespace: workerd-system
+spec:
+  bindingType: custom_kv
+  description: "Built-in Erlang/OTP ETS-backed key-value store"
+  provider:
+    kind: kv
+    timeoutMs: 5000
+  methods:
+    - get
+    - put
+    - delete
+    - incr
+    - list
+---
+apiVersion: workerd.io/v1alpha1
+kind: CustomBinding
+metadata:
+  name: custom-pubsub
+  namespace: workerd-system
+spec:
+  bindingType: custom_pubsub
+  description: "Built-in Erlang/OTP pg pub/sub messaging binding"
+  provider:
+    kind: pubsub
+    timeoutMs: 5000
+  methods:
+    - publish
+    - history
+    - topics
