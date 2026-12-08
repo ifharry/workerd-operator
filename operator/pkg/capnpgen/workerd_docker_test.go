@@ -428,6 +428,460 @@ func TestRealWorkerdLegacySWAndModuleTypes(t *testing.T) {
 	}
 }
 
+// TestRealWorkerdAllNativeBindings executes a single real Worker exercising EVERY native
+// Cloudflare binding type (Durable Objects, KV, R2, D1, Queue producer+consumer, Analytics Engine,
+// RateLimit, Hyperdrive, CryptoKey, Wasm, Assets, Cron /__scheduled, Service binding with
+// entrypoint+props, and Custom wrapped binding) LIVE inside docker.io/cloudflare/workerd:1.20261207.1!
+func TestRealWorkerdAllNativeBindings(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker binary not found; skipping real workerd integration test")
+	}
+	if err := exec.Command("docker", "image", "inspect", workerdTestImage).Run(); err != nil {
+		t.Skipf("workerd image %s not available locally; skipping: %v", workerdTestImage, err)
+	}
+
+	var (
+		mu              sync.Mutex
+		r2Objects       = map[string][]byte{}
+		analyticsEvents []map[string]any
+		queueMessages   []string
+		rateLimitCalls  int
+	)
+
+	// Mock downstream Worker for Service binding (checks X-Workerd-Entrypoint & X-Workerd-Props).
+	svcTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"entrypoint": r.Header.Get("X-Workerd-Entrypoint"),
+			"props":      r.Header.Get("X-Workerd-Props"),
+			"path":       r.URL.Path,
+		})
+	}))
+	defer svcTarget.Close()
+	svcTargetAddr := strings.TrimPrefix(svcTarget.URL, "http://")
+
+	// Mock Erlang RPC HTTP bridge serving KV, R2, D1, Queue, Analytics, RateLimit, Custom Binding, and Tail.
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Workerd-Operator-Token") != "p4-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// Native workerd KV ExternalServer
+		if r.Header.Get("X-KV-Namespace") != "" && !strings.HasPrefix(r.URL.Path, "/rpc/") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("kv-value-p4"))
+			return
+		}
+		// Native workerd Queue ExternalServer (POST /message or /batch)
+		if r.Header.Get("X-Queue-Name") != "" && !strings.HasPrefix(r.URL.Path, "/rpc/") {
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			queueMessages = append(queueMessages, string(raw))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"metadata":{"metrics":{"backlogCount":1,"backlogBytes":16,"oldestMessageTimestamp":0}}}`))
+			return
+		}
+
+		p := r.URL.Path
+		switch {
+		case strings.HasPrefix(p, "/rpc/v1/r2/media/objects/"):
+			key := strings.TrimPrefix(p, "/rpc/v1/r2/media/objects/")
+			switch r.Method {
+			case http.MethodPut:
+				data, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				r2Objects[key] = data
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"key": key, "size": len(data), "etag": "e1"}})
+			case http.MethodGet:
+				mu.Lock()
+				data, ok := r2Objects[key]
+				mu.Unlock()
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("ETag", "e1")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data)
+			case http.MethodHead:
+				mu.Lock()
+				_, ok := r2Objects[key]
+				mu.Unlock()
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("ETag", "e1")
+				w.WriteHeader(http.StatusOK)
+			case http.MethodDelete:
+				mu.Lock()
+				delete(r2Objects, key)
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}
+
+		case p == "/rpc/v1/r2/media/objects":
+			mu.Lock()
+			objs := make([]map[string]any, 0, len(r2Objects))
+			for k, v := range r2Objects {
+				objs = append(objs, map[string]any{"key": k, "size": len(v), "etag": "e1"})
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"objects": objs, "truncated": false}})
+
+		case p == "/rpc/v1/d1/app-db/query":
+			var req struct {
+				SQL    string `json:"sql"`
+				Params []any  `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"result": map[string]any{
+					"success": true,
+					"results": []map[string]any{{"id": 1, "name": "alice", "paramCount": len(req.Params)}},
+					"meta":    map[string]any{"changes": 0},
+				},
+			})
+
+		case p == "/rpc/v1/analytics/reqs/write":
+			var pt map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&pt)
+			mu.Lock()
+			analyticsEvents = append(analyticsEvents, pt)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"metadata":{"metrics":{"backlogCount":1,"backlogBytes":16,"oldestMessageTimestamp":0}}}`))
+
+		case p == "/rpc/v1/ratelimit/rl-main/check":
+			mu.Lock()
+			rateLimitCalls++
+			allowed := rateLimitCalls <= 1
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"success": allowed, "remaining": 0}})
+
+		case p == "/rpc/v1/binding/invoke":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"custom":"works"}}`))
+
+		case p == "/rpc/v1/tail":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"accepted":1}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer rpcServer.Close()
+	rpcAddr := strings.TrimPrefix(rpcServer.URL, "http://")
+
+	// Minimal valid WebAssembly module exporting add(i32, i32) -> i32.
+	wasmBytes := []byte{
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+		0x03, 0x02, 0x01, 0x00,
+		0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
+		0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+	}
+
+	workerJS := `import addWasm from "./add.wasm";
+
+export class Counter {
+  constructor(state) { this.state = state; }
+  async fetch() {
+    let n = (await this.state.storage.get("n")) || 0;
+    n += 1;
+    await this.state.storage.put("n", n);
+    return new Response(String(n));
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    // 1. Durable Object (native in-isolate state)
+    const doId = env.COUNTER.idFromName("global");
+    const doCount = await (await env.COUNTER.get(doId).fetch("http://do/")).text();
+
+    // 2. KV
+    const kvVal = await env.MY_KV.get("k1");
+
+    // 3. R2 put/get/list
+    await env.MY_R2.put("doc.txt", "hello-r2");
+    const r2Obj = await env.MY_R2.get("doc.txt");
+    const r2Text = r2Obj ? await r2Obj.text() : null;
+    const r2List = await env.MY_R2.list();
+
+    // 4. D1 prepare/bind/first
+    const d1Row = await env.MY_D1.prepare("SELECT * FROM users WHERE id = ?").bind(1).first();
+
+    // 5. Queue send
+    await env.MY_QUEUE.send({ job: "resize" });
+
+    // 6. Analytics Engine
+    ctx.waitUntil(env.MY_AE.writeDataPoint({ blobs: ["p4"], doubles: [1.5], indexes: ["idx1"] }));
+
+    // 7. RateLimit (call twice: 1st true, 2nd false)
+    const rl1 = await env.MY_RL.limit({ key: "user-1" });
+    const rl2 = await env.MY_RL.limit({ key: "user-1" });
+
+    // 8. Hyperdrive
+    const hdInfo = { host: env.MY_HD.host, port: env.MY_HD.port, db: env.MY_HD.database };
+
+    // 9. CryptoKey (Web Crypto HMAC-SHA256)
+    const sig = await crypto.subtle.sign("HMAC", env.HMAC_KEY, new TextEncoder().encode("payload"));
+
+    // 10. Wasm module
+    const wasmInst = await WebAssembly.instantiate(addWasm);
+    const wasmSum = wasmInst.exports.add(19, 23);
+
+    // 11. Static Assets
+    const assetText = await (await env.ASSETS.fetch("http://assets/hello.txt")).text();
+
+    // 12. Service Binding (with entrypoint + props)
+    const svcRes = await (await env.AUTH_SVC.fetch("http://svc/verify")).json();
+
+    // 13. Custom wrapped Proxy Binding
+    const customRes = await env.ECHO.ping("p4");
+
+    return new Response(JSON.stringify({
+      doCount,
+      kvVal,
+      r2Text,
+      r2Count: r2List.objects.length,
+      d1Row,
+      rl: [rl1.success, rl2.success],
+      hdInfo,
+      sigBytes: sig.byteLength,
+      wasmSum,
+      assetText,
+      svcRes,
+      customRes,
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  },
+  async scheduled(controller) {
+    console.log("P4_CRON_EXECUTED", controller.cron, controller.scheduledTime);
+  },
+  async queue(batch) {
+    console.log("P4_QUEUE_EXECUTED", batch.queue, batch.messages.length);
+  },
+};
+`
+
+	httpPort := freePort(t)
+	healthPort := freePort(t)
+
+	worker := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "p4-all-bindings", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			ScriptName:        "p4-all-bindings",
+			Format:            v1alpha1.WorkerFormatESM,
+			MainModule:        "index.js",
+			CompatibilityDate: "2026-10-01",
+			Crons:             []string{"*/5 * * * *"},
+			QueueConsumers:    []v1alpha1.QueueConsumerSpec{{Queue: "jobs"}},
+			Bindings: []v1alpha1.BindingSpec{
+				{Name: "COUNTER", Type: v1alpha1.BindingTypeDurableObjectNamespace, ClassName: "Counter"},
+				{Name: "MY_KV", Type: v1alpha1.BindingTypeKVNamespace, NamespaceID: "ns-p4"},
+				{Name: "MY_R2", Type: v1alpha1.BindingTypeR2Bucket, BucketName: "media"},
+				{Name: "MY_D1", Type: v1alpha1.BindingTypeD1, DatabaseID: "app-db"},
+				{Name: "MY_QUEUE", Type: v1alpha1.BindingTypeQueue, QueueName: "jobs"},
+				{Name: "MY_AE", Type: v1alpha1.BindingTypeAnalyticsEngine, Dataset: "reqs"},
+				{Name: "MY_RL", Type: v1alpha1.BindingTypeRateLimit, NamespaceID: "rl-main", Simple: &v1alpha1.RateLimitSimpleSpec{Limit: 1, Period: 60}},
+				{Name: "MY_HD", Type: v1alpha1.BindingTypeHyperdrive, ID: "hd-1", Config: v1alpha1.MustJSON(map[string]any{"connectionString": "postgres://app:pw@pg.internal:5432/prod"})},
+				{Name: "HMAC_KEY", Type: v1alpha1.BindingTypeCryptoKey, CryptoKey: &v1alpha1.CryptoKeySpec{
+					Format:    "hex",
+					KeyData:   "0102030405060708",
+					Algorithm: v1alpha1.MustJSON(map[string]any{"name": "HMAC", "hash": "SHA-256"}),
+					Usages:    []string{"sign", "verify"},
+				}},
+				{Name: "ASSETS", Type: v1alpha1.BindingTypeAssets, Directory: "/etc/workerd/assets"},
+				{Name: "AUTH_SVC", Type: v1alpha1.BindingTypeService, Service: svcTargetAddr, Entrypoint: "AuthEntrypoint", Props: v1alpha1.MustJSON(map[string]any{"tenant": "acme"})},
+				{Name: "ECHO", Type: "custom_echo"},
+			},
+		},
+	}
+
+	modules := []ModuleFile{
+		{Name: "index.js", SafeKey: "index.js", Type: "esm", Data: []byte(workerJS)},
+		{Name: "add.wasm", SafeKey: "add.wasm", Type: "wasm", Data: wasmBytes},
+	}
+
+	rendered, err := Render(RenderInput{
+		Worker:          worker,
+		Modules:         modules,
+		RPCHTTPAddress:  rpcAddr,
+		RPCAuthToken:    "p4-token",
+		HTTPAddress:     fmt.Sprintf("127.0.0.1:%d", httpPort),
+		HealthAddress:   fmt.Sprintf("127.0.0.1:%d", healthPort),
+		ShutdownDelayMs: 100,
+	})
+	if err != nil {
+		t.Fatalf("Render all-bindings failed: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	_ = os.Chmod(tmpDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "extensions"), 0o755)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "modules"), 0o755)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "assets"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmpDir, "config.capnp"), []byte(rendered.ConfigCapnp), 0o644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "assets", "hello.txt"), []byte("static-asset-ok"), 0o644)
+	for name, data := range rendered.Extensions {
+		_ = os.WriteFile(filepath.Join(tmpDir, "extensions", name), data, 0o644)
+	}
+	for _, m := range modules {
+		_ = os.WriteFile(filepath.Join(tmpDir, "modules", m.SafeKey), m.Data, 0o644)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	containerName := fmt.Sprintf("workerd-p4-all-%d", time.Now().UnixNano())
+	var logs bytes.Buffer
+	cmd := exec.CommandContext(ctx,
+		"docker", "run", "--rm",
+		"--name", containerName,
+		"--network", "host",
+		"-v", tmpDir+":/etc/workerd:ro",
+		"--entrypoint", "/usr/local/bin/workerd",
+		workerdTestImage,
+		"serve", "/etc/workerd/config.capnp", "--verbose",
+	)
+	cmd.Stdout = &logs
+	cmd.Stderr = &logs
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start p4 workerd failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", containerName).Run()
+		_ = cmd.Wait()
+	})
+
+	// Wait for /healthz.
+	ready := false
+	for i := 0; i < 40; i++ {
+		if resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", healthPort)); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("p4 workerd never became ready\nconfig.capnp:\n%s\nlogs:\n%s", rendered.ConfigCapnp, logs.String())
+	}
+
+	// Execute Worker request exercising all 13 bindings!
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", httpPort))
+	if err != nil {
+		t.Fatalf("HTTP GET failed: %v\nlogs:\n%s", err, logs.String())
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s\nlogs:\n%s", resp.StatusCode, string(body), logs.String())
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("invalid JSON %q: %v", string(body), err)
+	}
+	if got["doCount"] != "1" {
+		t.Errorf("expected doCount=1, got %v", got["doCount"])
+	}
+	if got["kvVal"] != "kv-value-p4" {
+		t.Errorf("expected kvVal=kv-value-p4, got %v", got["kvVal"])
+	}
+	if got["r2Text"] != "hello-r2" || got["r2Count"] != float64(1) {
+		t.Errorf("unexpected R2 result: text=%v count=%v", got["r2Text"], got["r2Count"])
+	}
+	if d1Map, ok := got["d1Row"].(map[string]any); !ok || d1Map["name"] != "alice" {
+		t.Errorf("unexpected D1 result: %v", got["d1Row"])
+	}
+	if rlSlice, ok := got["rl"].([]any); !ok || len(rlSlice) != 2 || rlSlice[0] != true || rlSlice[1] != false {
+		t.Errorf("expected RateLimit [true, false], got %v", got["rl"])
+	}
+	if hdMap, ok := got["hdInfo"].(map[string]any); !ok || hdMap["host"] != "pg.internal" || hdMap["db"] != "prod" {
+		t.Errorf("unexpected Hyperdrive result: %v", got["hdInfo"])
+	}
+	if got["sigBytes"] != float64(32) {
+		t.Errorf("expected 32-byte HMAC-SHA256 signature, got %v", got["sigBytes"])
+	}
+	if got["wasmSum"] != float64(42) {
+		t.Errorf("expected wasmSum=42, got %v", got["wasmSum"])
+	}
+	if got["assetText"] != "static-asset-ok" {
+		t.Errorf("expected assetText=static-asset-ok, got %v", got["assetText"])
+	}
+	if svcMap, ok := got["svcRes"].(map[string]any); !ok || svcMap["entrypoint"] != "AuthEntrypoint" || svcMap["props"] == "" {
+		t.Errorf("unexpected Service binding result: %v", got["svcRes"])
+	}
+	if customMap, ok := got["customRes"].(map[string]any); !ok || customMap["custom"] != "works" {
+		t.Errorf("unexpected Custom binding result: %v", got["customRes"])
+	}
+
+	// Second request confirms Durable Object state incremented 1 -> 2!
+	resp2, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", httpPort))
+	if err == nil {
+		b2, _ := io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		var got2 map[string]any
+		_ = json.Unmarshal(b2, &got2)
+		if got2["doCount"] != "2" {
+			t.Errorf("expected second DO count=2, got %v", got2["doCount"])
+		}
+	}
+
+	// Verify Cron /__workerd_cron dispatch triggers scheduled()!
+	cronResp, err := http.Post(
+		fmt.Sprintf("http://127.0.0.1:%d/__workerd_cron", httpPort),
+		"application/json",
+		strings.NewReader(`{"cron":"*/5 * * * *","scheduledTime":1765220000000}`),
+	)
+	if err != nil {
+		t.Fatalf("cron dispatch failed: %v", err)
+	}
+	cronBody, _ := io.ReadAll(cronResp.Body)
+	cronResp.Body.Close()
+	if cronResp.StatusCode != http.StatusOK || !strings.Contains(string(cronBody), `"ok":true`) {
+		t.Fatalf("unexpected cron response %d: %s", cronResp.StatusCode, string(cronBody))
+	}
+
+	// Verify Queue consumer /__workerd_queue dispatch triggers queue()!
+	qResp, err := http.Post(
+		fmt.Sprintf("http://127.0.0.1:%d/__workerd_queue", httpPort),
+		"application/json",
+		strings.NewReader(`{"queue":"jobs","messages":[{"id":"m1","timestamp":1765220000000,"body":{"job":"resize"}}]}`),
+	)
+	if err != nil {
+		t.Fatalf("queue consumer dispatch failed: %v", err)
+	}
+	qBody, _ := io.ReadAll(qResp.Body)
+	qResp.Body.Close()
+	if qResp.StatusCode != http.StatusOK || !strings.Contains(string(qBody), `"delivered":1`) {
+		t.Fatalf("unexpected queue consumer response %d: %s", qResp.StatusCode, string(qBody))
+	}
+
+	// Verify Queue producer & Analytics Engine deliveries reached mock Erlang RPC!
+	mu.Lock()
+	qCount := len(queueMessages)
+	aeCount := len(analyticsEvents)
+	mu.Unlock()
+	if qCount == 0 {
+		t.Errorf("expected at least 1 Queue producer message delivered to Erlang RPC")
+	}
+	if aeCount == 0 {
+		t.Errorf("expected at least 1 Analytics Engine writeDataPoint delivered to Erlang RPC")
+	}
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
