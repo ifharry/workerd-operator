@@ -71,6 +71,7 @@ stateful_unit_test_() ->
          {"KV TTL expiry & cursor pagination", fun check_kv_ttl_and_pagination/0},
          {"Built-in echo/kv/pubsub/redis providers", fun check_builtin_providers/0},
          {"Fault-isolated provider timeout & crash recovery", fun check_provider_fault_isolation/0},
+         {"Async peer discovery never blocks registry gen_server", fun check_async_peer_discovery_nonblocking/0},
          {"Tail ring buffer & pg pub/sub", fun check_tail_ring_buffer_and_pubsub/0}
      ]}.
 
@@ -222,6 +223,20 @@ check_provider_fault_isolation() ->
         workerd_rpc_bindings:invoke(#{<<"binding_type">> => <<"test_faulty">>, <<"method">> => <<"sleep">>, <<"args">> => [2000]})
     ),
     ok = workerd_rpc_registry:binding_unregister(<<"default">>, <<"test_faulty">>).
+
+check_async_peer_discovery_nonblocking() ->
+    %% Configure an unresolvable/unreachable peer and trigger discover_peers directly;
+    %% registry gen_server calls MUST remain responsive (< 500ms) while discovery runs async.
+    application:set_env(workerd_rpc, peers, ['workerd_rpc@192.0.2.1']),
+    try
+        whereis(workerd_rpc_registry) ! discover_peers,
+        T0 = erlang:monotonic_time(millisecond),
+        {ok, 1} = workerd_rpc_registry:kv_incr(<<"nonblock-ns">>, <<"hits">>, 1),
+        Elapsed = erlang:monotonic_time(millisecond) - T0,
+        ?assert(Elapsed < 500)
+    after
+        application:set_env(workerd_rpc, peers, [])
+    end.
 
 check_tail_ring_buffer_and_pubsub() ->
     ok = workerd_rpc_tail:subscribe(<<"ring-worker">>, self()),

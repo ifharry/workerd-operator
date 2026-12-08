@@ -63,6 +63,8 @@
 
 -record(state, {
     discovery_ref :: reference() | undefined,
+    discovery_pid :: pid() | undefined,
+    discovery_mon :: reference() | undefined,
     sweep_ref :: reference() | undefined
 }).
 
@@ -310,15 +312,14 @@ init([]) ->
     ok = pg:join(?PG_SCOPE, ?CLUSTER_GROUP, self()),
     ok = net_kernel:monitor_nodes(true),
 
-    DiscoveryRef = case node() of
+    case node() of
         nonode@nohost ->
-            undefined;
+            ok;
         _ ->
-            self() ! discover_peers,
-            erlang:send_after(workerd_rpc_config:discovery_interval_ms(), self(), discover_peers)
+            self() ! discover_peers
     end,
     SweepRef = erlang:send_after(?KV_SWEEP_INTERVAL_MS, self(), sweep_kv),
-    {ok, #state{discovery_ref = DiscoveryRef, sweep_ref = SweepRef}}.
+    {ok, #state{discovery_ref = undefined, discovery_pid = undefined, discovery_mon = undefined, sweep_ref = SweepRef}}.
 
 handle_call({route_upsert, Params}, _From, State) ->
     Route = normalize_route(Params),
@@ -466,10 +467,18 @@ handle_cast({merge_snapshot, Snapshot}, State) ->
 handle_cast(_Msg, State) ->
     {noreply, State}.
 
+handle_info(discover_peers, #state{discovery_pid = undefined} = State) ->
+    {Pid, MonRef} = spawn_monitor(fun() -> discover_and_connect_peers() end),
+    Ref = erlang:send_after(workerd_rpc_config:discovery_interval_ms(), self(), discover_peers),
+    {noreply, State#state{discovery_ref = Ref, discovery_pid = Pid, discovery_mon = MonRef}};
+
 handle_info(discover_peers, State) ->
-    discover_and_connect_peers(),
+    %% Previous async peer discovery pass still running; skip overlap and reschedule
     Ref = erlang:send_after(workerd_rpc_config:discovery_interval_ms(), self(), discover_peers),
     {noreply, State#state{discovery_ref = Ref}};
+
+handle_info({'DOWN', MonRef, process, Pid, _Reason}, #state{discovery_pid = Pid, discovery_mon = MonRef} = State) ->
+    {noreply, State#state{discovery_pid = undefined, discovery_mon = undefined}};
 
 handle_info({nodeup, PeerNode}, State) ->
     %% Async pull + push anti-entropy with newly connected node
@@ -838,24 +847,35 @@ discover_dns_peers() ->
             [];
         Service ->
             Prefix = workerd_rpc_config:node_prefix(),
+            UseIp = node_uses_ip(),
             try inet_res:lookup(Service, in, a) of
                 Addrs when is_list(Addrs) ->
-                    lists:flatmap(
-                        fun(IP) ->
-                            IpNode = list_to_atom(Prefix ++ "@" ++ inet:ntoa(IP)),
-                            case inet:gethostbyaddr(IP) of
-                                {ok, {hostent, HostName, _Aliases, _Type, _Len, _Addrs}} when is_list(HostName), HostName =/= "" ->
-                                    CleanHost = string:trim(HostName, trailing, "."),
-                                    [list_to_atom(Prefix ++ "@" ++ CleanHost), IpNode];
-                                _ ->
-                                    [IpNode]
-                            end
-                        end,
-                        Addrs
-                    );
+                    [resolve_dns_peer_node(Prefix, IP, UseIp) || IP <- Addrs];
                 _ ->
                     []
             catch
                 _:_ -> []
             end
+    end.
+
+resolve_dns_peer_node(Prefix, IP, true) ->
+    list_to_atom(Prefix ++ "@" ++ inet:ntoa(IP));
+resolve_dns_peer_node(Prefix, IP, false) ->
+    case inet:gethostbyaddr(IP) of
+        {ok, {hostent, HostName, _Aliases, _Type, _Len, _Addrs}} when is_list(HostName), HostName =/= "" ->
+            CleanHost = string:trim(HostName, trailing, "."),
+            list_to_atom(Prefix ++ "@" ++ CleanHost);
+        _ ->
+            list_to_atom(Prefix ++ "@" ++ inet:ntoa(IP))
+    end.
+
+node_uses_ip() ->
+    case string:split(atom_to_list(node()), "@") of
+        [_Name, Host] ->
+            case inet:parse_address(Host) of
+                {ok, _} -> true;
+                {error, _} -> false
+            end;
+        _ ->
+            false
     end.
