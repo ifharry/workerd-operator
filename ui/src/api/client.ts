@@ -132,6 +132,50 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   return data as T;
 }
 
+function extractBackendName(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object') {
+    const obj = v as Record<string, unknown>;
+    if (typeof obj.backend === 'string') return obj.backend;
+    if (typeof obj.provider === 'string') return obj.provider;
+    if (typeof obj.type === 'string') return obj.type;
+  }
+  return v == null ? '' : String(v);
+}
+
+function normalizeStorageBackendsMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const src =
+    obj.backends && typeof obj.backends === 'object'
+      ? (obj.backends as Record<string, unknown>)
+      : obj;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'r2_require_backing_bucket' || typeof v === 'boolean') continue;
+    const label = extractBackendName(v);
+    if (label) out[k] = label;
+  }
+  return out;
+}
+
+function normalizeClusterPop(raw: ClusterPopInfo): ClusterPopInfo {
+  return {
+    ...raw,
+    anycast_ips: Array.isArray(raw.anycast_ips) ? raw.anycast_ips.map(String) : [],
+    erlang_nodes: Array.isArray(raw.erlang_nodes) ? raw.erlang_nodes.map(String) : [],
+    peers: Array.isArray(raw.peers) ? raw.peers : [],
+    storage_backends: normalizeStorageBackendsMap(raw.storage_backends),
+    active_workers: Number(raw.active_workers) || 0,
+    replicated_versions: Number(raw.replicated_versions) || 0,
+    kv_keys: Number(raw.kv_keys) || 0,
+    lag_behind_leader_ms: Number(raw.lag_behind_leader_ms) || 0,
+    kv_lag_ms: Number(raw.kv_lag_ms) || 0,
+    version_lag_ms: Number(raw.version_lag_ms) || 0,
+    global_term: Number(raw.global_term) || 0,
+  };
+}
+
 export const api = {
   async getHealth(): Promise<HealthResponse> {
     if (demoMode) return mockApi.getHealth();
@@ -738,7 +782,11 @@ export const api = {
     try {
       const res = await requestJson<ClustersResponse>('/api/v1/clusters');
       if (res && Array.isArray(res.clusters) && res.clusters.length > 0) {
-        return res;
+        return {
+          ...res,
+          clusters: res.clusters.map(normalizeClusterPop),
+          lag_matrix: Array.isArray(res.lag_matrix) ? res.lag_matrix : [],
+        };
       }
     } catch {
       // Fall back gracefully to /api/v1/pop/status on older API servers
@@ -860,16 +908,56 @@ export const api = {
   async getClusterDetail(popId: string): Promise<ClusterDetailResponse> {
     if (demoMode) return mockApi.getClusterDetail(popId);
     try {
-      const res = await requestJson<ClusterDetailResponse | ClusterPopInfo>(
-        `/api/v1/clusters/${encodeURIComponent(popId)}`
-      );
+      const res = await requestJson<
+        (ClusterDetailResponse & {
+          lag_matrix?: RegionLagEntry[];
+          outbound_lag?: RegionLagEntry[];
+          inbound_lag?: RegionLagEntry[];
+        }) | ClusterPopInfo
+      >(`/api/v1/clusters/${encodeURIComponent(popId)}`);
       if (res && 'cluster' in res && res.cluster) {
-        return res;
+        const cluster = normalizeClusterPop(res.cluster);
+        const derivedFromPeers: RegionLagEntry[] = (cluster.peers ?? []).map((p) => ({
+          from_pop: cluster.pop_id,
+          from_region: cluster.region,
+          to_pop: p.pop_id,
+          to_region: p.region,
+          rtt_ms: Number(p.rtt_ms) || 0,
+          kv_lag_ms: Number(p.kv_lag_ms) || 0,
+          version_lag_ms: Number(p.version_lag_ms) || 0,
+          hlc_drift_ms: Number(p.hlc_drift_ms) || 0,
+          version_parity: Boolean(p.version_parity ?? true),
+          missing_versions: Number(p.missing_versions) || 0,
+          status: p.status || 'healthy',
+        }));
+        const lagFrom =
+          Array.isArray(res.lag_from_pop) && res.lag_from_pop.length > 0
+            ? res.lag_from_pop
+            : Array.isArray(res.outbound_lag) && res.outbound_lag.length > 0
+              ? res.outbound_lag
+              : Array.isArray(res.lag_matrix) && res.lag_matrix.length > 0
+                ? res.lag_matrix.filter((e) => e.from_pop === cluster.pop_id)
+                : derivedFromPeers;
+        const lagTo =
+          Array.isArray(res.lag_to_pop) && res.lag_to_pop.length > 0
+            ? res.lag_to_pop
+            : Array.isArray(res.inbound_lag) && res.inbound_lag.length > 0
+              ? res.inbound_lag
+              : Array.isArray(res.lag_matrix)
+                ? res.lag_matrix.filter((e) => e.to_pop === cluster.pop_id)
+                : [];
+        return {
+          ...res,
+          cluster,
+          lag_from_pop: lagFrom,
+          lag_to_pop: lagTo,
+        };
       }
       if (res && 'pop_id' in res) {
         const all = await api.getClusters();
+        const cluster = normalizeClusterPop(res);
         return {
-          cluster: res,
+          cluster,
           anycast: all.anycast,
           lag_from_pop: all.lag_matrix.filter((e) => e.from_pop === popId),
           lag_to_pop: all.lag_matrix.filter((e) => e.to_pop === popId),

@@ -56,6 +56,17 @@ function formatRoleLabel(role: string): string {
   return role === 'primary_ingress' ? 'Primary Ingress' : 'Edge POP';
 }
 
+function formatBackendValue(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    if (typeof o.backend === 'string') return o.backend;
+    if (typeof o.provider === 'string') return o.provider;
+    if (typeof o.type === 'string') return o.type;
+  }
+  return v == null ? '—' : String(v);
+}
+
 function formatCoastLabel(coast?: string): string {
   if (!coast) return '';
   if (coast === 'east') return 'East Coast';
@@ -466,7 +477,7 @@ export function ClustersPage({
                       </span>
                       {storageEntries.map(([k, v]) => (
                         <Badge key={k} variant="outline" className="font-mono text-[11px]">
-                          {k.toUpperCase()}: {v}
+                          {k.toUpperCase()}: {formatBackendValue(v)}
                         </Badge>
                       ))}
                     </div>
