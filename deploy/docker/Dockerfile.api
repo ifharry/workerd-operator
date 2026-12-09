@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile for workerd-api (Go Wrangler API + Edge Gateway + Web UI)
+# Multi-stage Dockerfile for workerd-api (Go Wrangler API + Edge Gateway + Anycast Router + Web UI)
 FROM node:24-slim AS ui-builder
 
 WORKDIR /src/ui
@@ -17,10 +17,14 @@ WORKDIR /src/api
 COPY api/go.mod api/go.sum* ./
 RUN go mod download
 COPY api/ ./
-RUN if [ -d ./cmd/api ]; then \
+RUN mkdir -p /out && \
+    if [ -d ./cmd/api ]; then \
       go build -trimpath -ldflags="-s -w" -o /out/workerd-api ./cmd/api; \
     else \
       go build -trimpath -ldflags="-s -w" -o /out/workerd-api ./cmd/server; \
+    fi && \
+    if [ -d ./cmd/anycast-router ]; then \
+      go build -trimpath -ldflags="-s -w" -o /out/anycast-router ./cmd/anycast-router; \
     fi
 
 FROM debian:bookworm-slim
@@ -30,7 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     useradd -u 65532 -m nonroot
 
 WORKDIR /app
-COPY --from=go-builder /out/workerd-api /app/workerd-api
+COPY --from=go-builder /out/ /app/
 COPY --from=ui-builder /src/ui/dist /app/ui/dist
 
 ENV API_PORT=8787 \

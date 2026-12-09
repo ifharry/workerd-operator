@@ -1,0 +1,5 @@
+{
+  "name": "all-bindings-showcase",
+  "runtime": "cloudflare/workerd",
+  "assets_binding": "DiskDirectory"
+}

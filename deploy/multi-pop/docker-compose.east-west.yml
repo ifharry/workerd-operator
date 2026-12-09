@@ -1,0 +1,304 @@
+# East Coast + West Coast Multi-POP + Anycast Live Stack
+#
+# Architecture:
+#   - Anycast Global Router (http://localhost:8787)
+#       Single Domain: edge.workerd.local (*.edge.workerd.local)
+#       Anycast VIPs:  198.51.100.10, 203.0.113.10
+#       Control Plane & Main Ingress -> US East Coast (pop-us-east) with automatic failover to West
+#       Worker Data Plane -> Geo-routed to nearest healthy POP (East or West)
+#   - East Coast POP (pop-us-east / us-east-1 / primary_ingress / priority 100):
+#       redis-east, rpc-east (:9091/:8081), api-east (:8788), workerd-east (:8080/:18081)
+#   - West Coast POP (pop-us-west / us-west-2 / edge / priority 90):
+#       redis-west, rpc-west (:9092/:8082), api-west (:8789), workerd-west (:8083/:18082)
+#
+# Start:  make east-west-up     (or ./scripts/spin-up-east-west.sh up)
+# Status: make east-west-status (or ./scripts/spin-up-east-west.sh status)
+# Stop:   make east-west-down   (or ./scripts/spin-up-east-west.sh down)
+
+x-rpc-common: &rpc-common
+  image: workerd-operator/rpc:latest
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.rpc
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+x-api-common: &api-common
+  image: workerd-operator/api:latest
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.api
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/v1/health"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+services:
+  # ==========================================================================
+  # Anycast Global Edge Router (Single Domain: edge.workerd.local)
+  # ==========================================================================
+  anycast-router:
+    image: workerd-operator/api:latest
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    entrypoint: ["/app/anycast-router"]
+    environment:
+      LISTEN_ADDR: ":8787"
+      ANYCAST_VIPS: "198.51.100.10,203.0.113.10"
+      ANYCAST_DOMAIN: "edge.workerd.local"
+      ANYCAST_POPS: "pop-us-east|us-east-1|east|primary_ingress|http://api-east:8787|http://workerd-east:8080,pop-us-west|us-west-2|west|edge|http://api-west:8787|http://workerd-west:8080"
+    ports:
+      - "8787:8787"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/anycast/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    depends_on:
+      api-east:
+        condition: service_healthy
+      api-west:
+        condition: service_healthy
+      workerd-east:
+        condition: service_started
+      workerd-west:
+        condition: service_started
+
+  # ==========================================================================
+  # East Coast POP: pop-us-east (us-east-1, Main Ingress, priority 100)
+  # ==========================================================================
+  redis-east:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  rpc-east:
+    <<: *rpc-common
+    environment:
+      RPC_TCP_PORT: "9090"
+      RPC_HTTP_PORT: "8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      POP_ID: "pop-us-east"
+      POP_NAME: "US East (Virginia)"
+      POP_REGION: "us-east-1"
+      POP_COAST: "east"
+      POP_ROLE: "primary_ingress"
+      POP_PRIORITY: "100"
+      POP_PUBLIC_URL: "http://localhost:8787"
+      ANYCAST_IPS: "198.51.100.10,203.0.113.10"
+      ANYCAST_DOMAIN: "edge.workerd.local"
+      FEDERATION_ENABLED: "true"
+      FEDERATION_SECRET: "workerd-east-west-secret"
+      FEDERATION_TOKEN: "workerd-east-west-secret"
+      FEDERATION_SYNC_INTERVAL_SEC: "3"
+      FEDERATION_SYNC_INTERVAL_MS: "3000"
+      FEDERATION_LEASE_TTL_SEC: "10"
+      FEDERATION_PEERS: '[{"id":"pop-us-west","region":"us-west-2","endpoint":"http://rpc-west:8081","priority":90}]'
+      SIMULATED_WAN_RTT_MS: "38"
+      KV_BACKEND: "redis"
+      KV_REDIS_URL: "redis://redis-east:6379/0"
+      R2_BACKEND: "filesystem"
+      R2_REQUIRE_BACKING_BUCKET: "false"
+      R2_DATA_DIR: "/data/r2"
+      D1_BACKEND: "sqlite"
+      D1_DATA_DIR: "/data/d1"
+      DO_BACKEND: "ets"
+      DO_DATA_DIR: "/data/do"
+      QUEUE_BACKEND: "redis"
+    volumes:
+      - rpc-east-data:/data
+    ports:
+      - "9091:9090"
+      - "8081:8081"
+    depends_on:
+      redis-east:
+        condition: service_healthy
+
+  api-east:
+    <<: *api-common
+    environment:
+      API_PORT: "8787"
+      API_TOKEN: "dev-token"
+      AUTH_MODE: "optional"
+      AUTH_ADMIN_USER: "admin"
+      AUTH_ADMIN_EMAIL: "admin@edge.workerd.local"
+      AUTH_ADMIN_PASSWORD: "admin"
+      ACCOUNT_ID: "default"
+      ACCOUNT_NAME: "workerd-operator"
+      SUBDOMAIN: "edge.workerd.local"
+      PUBLIC_BASE_URL: "http://localhost:8787"
+      PUBLIC_DOMAIN: "edge.workerd.local"
+      POP_ID: "pop-us-east"
+      POP_NAME: "US East (Virginia)"
+      POP_REGION: "us-east-1"
+      POP_COAST: "east"
+      POP_ROLE: "primary_ingress"
+      ANYCAST_VIPS: "198.51.100.10,203.0.113.10"
+      ANYCAST_DOMAIN: "edge.workerd.local"
+      CLUSTER_PEER_APIS: "pop-us-west=http://api-west:8787"
+      ANYCAST_ROUTER_URL: "http://anycast-router:8787"
+      BACKEND_MODE: "memory"
+      RPC_TCP_ADDR: "rpc-east:9090"
+      RPC_HTTP_URL: "http://rpc-east:8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      UI_DIST_DIR: "/app/ui/dist"
+      BRAND_NAME: "${BRAND_NAME:-Workerd Cloud}"
+      BRAND_TAGLINE: "${BRAND_TAGLINE:-Global Anycast Edge Workers Platform}"
+      BRAND_LOGO_URL: "${BRAND_LOGO_URL:-}"
+      BRAND_LOGO_DARK_URL: "${BRAND_LOGO_DARK_URL:-}"
+      BRAND_FAVICON_URL: "${BRAND_FAVICON_URL:-}"
+      BRAND_DOMAIN: "${BRAND_DOMAIN:-edge.workerd.local}"
+      BRAND_ACCENT_COLOR: "${BRAND_ACCENT_COLOR:-#F6821F}"
+      BRAND_SUPPORT_URL: "${BRAND_SUPPORT_URL:-}"
+    ports:
+      - "8788:8787"
+    depends_on:
+      rpc-east:
+        condition: service_healthy
+
+  workerd-east:
+    image: docker.io/cloudflare/workerd:1.20261207.1
+    entrypoint:
+      - /usr/local/bin/workerd
+      - serve
+      - /etc/workerd/config-east.capnp
+    environment:
+      WORKERD_SHUTDOWN_DELAY_MS: "1000"
+    volumes:
+      - ./workerd-all-bindings:/etc/workerd:ro
+    ports:
+      - "8080:8080"
+      - "18081:8081"
+    depends_on:
+      rpc-east:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  # ==========================================================================
+  # West Coast POP: pop-us-west (us-west-2, Edge POP, priority 90)
+  # ==========================================================================
+  redis-west:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  rpc-west:
+    <<: *rpc-common
+    environment:
+      RPC_TCP_PORT: "9090"
+      RPC_HTTP_PORT: "8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      POP_ID: "pop-us-west"
+      POP_NAME: "US West (Oregon)"
+      POP_REGION: "us-west-2"
+      POP_COAST: "west"
+      POP_ROLE: "edge"
+      POP_PRIORITY: "90"
+      POP_PUBLIC_URL: "http://localhost:8789"
+      ANYCAST_IPS: "198.51.100.10,203.0.113.10"
+      ANYCAST_DOMAIN: "edge.workerd.local"
+      FEDERATION_ENABLED: "true"
+      FEDERATION_SECRET: "workerd-east-west-secret"
+      FEDERATION_TOKEN: "workerd-east-west-secret"
+      FEDERATION_SYNC_INTERVAL_SEC: "3"
+      FEDERATION_SYNC_INTERVAL_MS: "3000"
+      FEDERATION_LEASE_TTL_SEC: "10"
+      FEDERATION_PEERS: '[{"id":"pop-us-east","region":"us-east-1","endpoint":"http://rpc-east:8081","priority":100}]'
+      SIMULATED_WAN_RTT_MS: "38"
+      KV_BACKEND: "redis"
+      KV_REDIS_URL: "redis://redis-west:6379/0"
+      R2_BACKEND: "filesystem"
+      R2_REQUIRE_BACKING_BUCKET: "false"
+      R2_DATA_DIR: "/data/r2"
+      D1_BACKEND: "sqlite"
+      D1_DATA_DIR: "/data/d1"
+      DO_BACKEND: "ets"
+      DO_DATA_DIR: "/data/do"
+      QUEUE_BACKEND: "redis"
+    volumes:
+      - rpc-west-data:/data
+    ports:
+      - "9092:9090"
+      - "8082:8081"
+    depends_on:
+      redis-west:
+        condition: service_healthy
+
+  api-west:
+    <<: *api-common
+    environment:
+      API_PORT: "8787"
+      API_TOKEN: "dev-token"
+      AUTH_MODE: "optional"
+      AUTH_ADMIN_USER: "admin"
+      AUTH_ADMIN_EMAIL: "admin@edge.workerd.local"
+      AUTH_ADMIN_PASSWORD: "admin"
+      ACCOUNT_ID: "default"
+      ACCOUNT_NAME: "workerd-operator"
+      SUBDOMAIN: "edge.workerd.local"
+      PUBLIC_BASE_URL: "http://localhost:8787"
+      PUBLIC_DOMAIN: "edge.workerd.local"
+      POP_ID: "pop-us-west"
+      POP_NAME: "US West (Oregon)"
+      POP_REGION: "us-west-2"
+      POP_COAST: "west"
+      POP_ROLE: "edge"
+      ANYCAST_VIPS: "198.51.100.10,203.0.113.10"
+      ANYCAST_DOMAIN: "edge.workerd.local"
+      CLUSTER_PEER_APIS: "pop-us-east=http://api-east:8787"
+      ANYCAST_ROUTER_URL: "http://anycast-router:8787"
+      BACKEND_MODE: "memory"
+      RPC_TCP_ADDR: "rpc-west:9090"
+      RPC_HTTP_URL: "http://rpc-west:8081"
+      RPC_AUTH_TOKEN: "dev-rpc-token"
+      UI_DIST_DIR: "/app/ui/dist"
+      BRAND_NAME: "${BRAND_NAME:-Workerd Cloud}"
+      BRAND_TAGLINE: "${BRAND_TAGLINE:-Global Anycast Edge Workers Platform}"
+      BRAND_LOGO_URL: "${BRAND_LOGO_URL:-}"
+      BRAND_LOGO_DARK_URL: "${BRAND_LOGO_DARK_URL:-}"
+      BRAND_FAVICON_URL: "${BRAND_FAVICON_URL:-}"
+      BRAND_DOMAIN: "${BRAND_DOMAIN:-edge.workerd.local}"
+      BRAND_ACCENT_COLOR: "${BRAND_ACCENT_COLOR:-#F6821F}"
+      BRAND_SUPPORT_URL: "${BRAND_SUPPORT_URL:-}"
+    ports:
+      - "8789:8787"
+    depends_on:
+      rpc-west:
+        condition: service_healthy
+
+  workerd-west:
+    image: docker.io/cloudflare/workerd:1.20261207.1
+    entrypoint:
+      - /usr/local/bin/workerd
+      - serve
+      - /etc/workerd/config-west.capnp
+    environment:
+      WORKERD_SHUTDOWN_DELAY_MS: "1000"
+    volumes:
+      - ./workerd-all-bindings:/etc/workerd:ro
+    ports:
+      - "8083:8080"
+      - "18082:8081"
+    depends_on:
+      rpc-west:
+        condition: service_healthy
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  rpc-east-data:
+  rpc-west-data:

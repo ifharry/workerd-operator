@@ -7,7 +7,9 @@ IMAGE_TAG      ?= latest
         build-rpc build-operator build-api build-ui \
         test-rpc test-operator test-api test-ui \
         docker-build deploy-crds deploy undeploy \
-        multi-pop-up multi-pop-down multi-pop-status
+        multi-pop-up multi-pop-down multi-pop-status \
+        east-west-up east-west-status east-west-verify east-west-down \
+        azure-east-west-up azure-east-west-down
 
 all: build
 
@@ -22,8 +24,11 @@ build-operator:
 	cd operator && go build -o ../bin/workerd-operator ./cmd/operator
 
 build-api:
-	@echo "==> Building Go Wrangler API & Gateway (api/)"
+	@echo "==> Building Go Wrangler API, Gateway & Anycast Router (api/)"
 	cd api && go build -o ../bin/workerd-api ./cmd/api
+	@if [ -d api/cmd/anycast-router ]; then \
+		cd api && go build -o ../bin/anycast-router ./cmd/anycast-router; \
+	fi
 
 build-ui:
 	@echo "==> Building Web UI (ui/)"
@@ -40,7 +45,7 @@ test-operator:
 	cd operator && go test -v ./...
 
 test-api:
-	@echo "==> Testing Go API & Gateway (api/)"
+	@echo "==> Testing Go API, Gateway & Anycast Router (api/)"
 	cd api && go test -v ./...
 
 test-ui:
@@ -51,6 +56,9 @@ docker-build:
 	docker build -f deploy/docker/Dockerfile.rpc -t $(IMAGE_REGISTRY)/rpc:$(IMAGE_TAG) .
 	docker build -f deploy/docker/Dockerfile.operator -t $(IMAGE_REGISTRY)/operator:$(IMAGE_TAG) .
 	docker build -f deploy/docker/Dockerfile.api -t $(IMAGE_REGISTRY)/api:$(IMAGE_TAG) .
+	@if [ -d api/cmd/anycast-router ]; then \
+		docker build -f deploy/docker/Dockerfile.anycast -t $(IMAGE_REGISTRY)/anycast-router:$(IMAGE_TAG) .; \
+	fi
 
 deploy-crds:
 	kubectl apply -f deploy/crds/
@@ -70,6 +78,24 @@ multi-pop-status:
 
 multi-pop-down:
 	./scripts/spin-up-pops.sh down
+
+east-west-up:
+	./scripts/spin-up-east-west.sh up
+
+east-west-status:
+	./scripts/spin-up-east-west.sh status
+
+east-west-verify:
+	./scripts/spin-up-east-west.sh verify
+
+east-west-down:
+	./scripts/spin-up-east-west.sh down
+
+azure-east-west-up:
+	./scripts/azure-east-west-up.sh
+
+azure-east-west-down:
+	./scripts/azure-east-west-down.sh
 
 clean:
 	rm -rf bin/ rpc/ebin/*.beam ui/dist/

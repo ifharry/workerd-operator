@@ -1,0 +1,28 @@
+# Standalone lightweight Dockerfile for workerd Anycast Edge Router (api/cmd/anycast-router)
+FROM golang:1.26-bookworm AS go-builder
+
+ENV GOTOOLCHAIN=auto \
+    CGO_ENABLED=0 \
+    GOOS=linux
+
+WORKDIR /src/api
+COPY api/go.mod api/go.sum* ./
+RUN go mod download
+COPY api/ ./
+RUN go build -trimpath -ldflags="-s -w" -o /out/anycast-router ./cmd/anycast-router
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd -u 65532 -m nonroot
+
+WORKDIR /app
+COPY --from=go-builder /out/anycast-router /app/anycast-router
+
+ENV LISTEN_ADDR=":8787"
+
+USER 65532:65532
+EXPOSE 8787
+
+ENTRYPOINT ["/app/anycast-router"]
