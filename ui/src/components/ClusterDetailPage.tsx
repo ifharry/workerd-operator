@@ -38,6 +38,17 @@ interface ClusterDetailPageProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
+function formatBackendValue(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    if (typeof o.backend === 'string') return o.backend;
+    if (typeof o.provider === 'string') return o.provider;
+    if (typeof o.type === 'string') return o.type;
+  }
+  return v == null ? '—' : String(v);
+}
+
 function lagVariant(ms: number, status?: string): 'success' | 'warning' | 'error' {
   if (status && status !== 'healthy') return 'error';
   if (ms <= 50) return 'success';
@@ -328,7 +339,7 @@ export function ClusterDetailPage({
                       {service.toUpperCase()}
                     </Text>
                     <Badge variant="blue" className="font-mono text-xs">
-                      {backend}
+                      {formatBackendValue(backend)}
                     </Badge>
                   </div>
                 ))}
