@@ -40,6 +40,54 @@ seed_initial_resources() {
       -H "Content-Type: application/json" \
       -d '{"provider":"filesystem","path":"/data/r2/assets-bucket"}' >/dev/null 2>&1 || true
   done
+
+  # Seed "all-bindings-showcase" into both East (:8788) and West (:8789) APIs so
+  # ListWorkers, Triggers, Scaling, Metrics, and the shadcn/ui dashboard are live immediately.
+  local showcase_js="${REPO_ROOT}/deploy/multi-pop/workerd-all-bindings/modules/index.js"
+  if command -v python3 >/dev/null 2>&1 && [[ -f "${showcase_js}" ]]; then
+    python3 - "${showcase_js}" <<'PY' || true
+import json, sys, urllib.request
+
+code = open(sys.argv[1], "r", encoding="utf-8").read()
+payload = json.dumps({
+    "name": "all-bindings-showcase",
+    "code": code,
+    "main_module": "index.js",
+    "compatibility_date": "2026-10-01",
+    "compatibility_flags": ["nodejs_compat"],
+    "crons": ["*/5 * * * *"],
+    "bindings": [
+        {"name": "APP_KV", "type": "kv_namespace", "namespace_id": "showcase-kv"},
+        {"name": "COUNTER", "type": "durable_object_namespace", "class_name": "EdgeCounter"},
+        {"name": "ASSETS_BUCKET", "type": "r2_bucket", "bucket_name": "assets-bucket"},
+        {"name": "APP_DB", "type": "d1", "database_id": "showcase-db", "database_name": "showcase-db"},
+        {"name": "JOBS", "type": "queue", "queue_name": "showcase-jobs"},
+        {"name": "METRICS", "type": "analytics_engine", "dataset": "showcase_metrics"},
+        {"name": "RATE_LIMITER", "type": "ratelimit", "namespace_id": "showcase-rl"},
+        {"name": "PG", "type": "hyperdrive", "id": "showcase-pg"},
+        {"name": "ASSETS", "type": "assets", "directory": "/etc/workerd/assets"},
+        {"name": "ECHO_SVC", "type": "service", "service": "echo-worker"},
+        {"name": "CUSTOM_ECHO", "type": "custom_echo"},
+    ],
+}).encode("utf-8")
+
+for port in (8788, 8789):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/v1/workers",
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer dev-token",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            _ = resp.read()
+    except Exception:
+        pass
+PY
+  fi
 }
 
 case "${CMD}" in

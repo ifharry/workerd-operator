@@ -303,7 +303,8 @@ async function safeRun(fn) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const p = url.pathname.replace(/\/+$/, "") || "/";
+    const rawPath = url.pathname.replace(/\/+$/, "") || "/";
+    const p = rawPath.startsWith("/api/") ? rawPath.slice(4) : rawPath;
 
     if (p === "/healthz") {
       return jsonResponse({ ok: true, pop: env.POP_ID, region: env.POP_REGION, role: env.POP_ROLE }, env);
