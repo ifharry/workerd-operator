@@ -100,12 +100,36 @@ export function WorkerSettingsTab({
   const [usageModel, setUsageModel] = useState(worker.settings.usage_model || 'standard');
   const [savingGeneral, setSavingGeneral] = useState(false);
 
-  // Scaling state
-  const [scaling, setScaling] = useState<WorkerScalingConfig>({ ...worker.scaling });
-  const [whatIfInFlight, setWhatIfInFlight] = useState<number>(
-    worker.scaling_status.in_flight_requests || 45
+  // Scaling state (keep string draft while typing to avoid snapping mid-keystroke)
+  const [scalingDraft, setScalingDraft] = useState({
+    min_isolates: String(worker.scaling.min_isolates),
+    max_isolates: String(worker.scaling.max_isolates),
+    max_requests_per_isolate: String(worker.scaling.max_requests_per_isolate),
+    scale_up_threshold_pct: worker.scaling.scale_up_threshold_pct,
+    scale_down_cooldown_seconds: String(worker.scaling.scale_down_cooldown_seconds),
+  });
+  const [whatIfInFlight, setWhatIfInFlight] = useState<string>(
+    String(worker.scaling_status.in_flight_requests || 45)
   );
   const [savingScaling, setSavingScaling] = useState(false);
+
+  const scaling: WorkerScalingConfig = useMemo(
+    () => ({
+      min_isolates: Math.max(0, Number(scalingDraft.min_isolates) || 0),
+      max_isolates: Math.max(1, Number(scalingDraft.max_isolates) || 1),
+      max_requests_per_isolate: Math.max(1, Number(scalingDraft.max_requests_per_isolate) || 1),
+      scale_up_threshold_pct: Math.min(100, Math.max(10, scalingDraft.scale_up_threshold_pct || 75)),
+      scale_down_cooldown_seconds: Math.min(
+        3600,
+        Math.max(5, Number(scalingDraft.scale_down_cooldown_seconds) || 60)
+      ),
+      target_concurrency: 0,
+    }),
+    [scalingDraft]
+  );
+
+  // Confirm secret delete
+  const [confirmDeleteSecret, setConfirmDeleteSecret] = useState<string | null>(null);
 
   // Variables & Secrets state
   const [varDialogOpen, setVarDialogOpen] = useState(false);
@@ -142,8 +166,14 @@ export function WorkerSettingsTab({
     setCompatFlags(worker.settings.compatibility_flags.join(', '));
     setPlacement(worker.settings.placement || 'off');
     setUsageModel(worker.settings.usage_model || 'standard');
-    setScaling({ ...worker.scaling });
-    setWhatIfInFlight(worker.scaling_status.in_flight_requests || 45);
+    setScalingDraft({
+      min_isolates: String(worker.scaling.min_isolates),
+      max_isolates: String(worker.scaling.max_isolates),
+      max_requests_per_isolate: String(worker.scaling.max_requests_per_isolate),
+      scale_up_threshold_pct: worker.scaling.scale_up_threshold_pct,
+      scale_down_cooldown_seconds: String(worker.scaling.scale_down_cooldown_seconds),
+    });
+    setWhatIfInFlight(String(worker.scaling_status.in_flight_requests || 45));
     setTailEnabled(worker.settings.tail_enabled);
     setLogpush(worker.settings.logpush);
   }, [worker]);
@@ -175,7 +205,7 @@ export function WorkerSettingsTab({
       computeScalingPreview(
         scaling,
         worker.scaling_status.active_isolates || 1,
-        whatIfInFlight
+        Math.max(0, Number(whatIfInFlight) || 0)
       ),
     [scaling, worker.scaling_status.active_isolates, whatIfInFlight]
   );
@@ -213,10 +243,28 @@ export function WorkerSettingsTab({
   };
 
   const handleSaveScaling = async () => {
-    if (scaling.min_isolates > scaling.max_isolates) {
+    const minIso = Number(scalingDraft.min_isolates);
+    const maxIso = Number(scalingDraft.max_isolates);
+    const maxReq = Number(scalingDraft.max_requests_per_isolate);
+    const cooldown = Number(scalingDraft.scale_down_cooldown_seconds);
+
+    if (Number.isNaN(minIso) || minIso < 0 || Number.isNaN(maxIso) || maxIso < 1) {
+      notify('error', 'Invalid isolate bounds', 'Min must be >= 0 and max must be >= 1.');
+      return;
+    }
+    if (minIso > maxIso) {
       notify('error', 'Invalid scaling bounds', 'Min isolates cannot exceed max isolates.');
       return;
     }
+    if (Number.isNaN(maxReq) || maxReq < 1 || maxReq > 10000) {
+      notify('error', 'Invalid concurrency limit', 'Max requests per isolate must be 1–10,000.');
+      return;
+    }
+    if (Number.isNaN(cooldown) || cooldown < 5 || cooldown > 3600) {
+      notify('error', 'Invalid cooldown', 'Scale-down cooldown must be 5–3600 seconds.');
+      return;
+    }
+
     setSavingScaling(true);
     try {
       await api.updateWorkerScaling(worker.name, scaling);
@@ -294,10 +342,14 @@ export function WorkerSettingsTab({
       let newBinding: WorkerBinding;
       if (pickedCustom) {
         let cfg: Record<string, unknown> | undefined;
-        try {
-          cfg = JSON.parse(bindingExtraJson || '{}') as Record<string, unknown>;
-        } catch {
-          cfg = undefined;
+        if (bindingExtraJson.trim()) {
+          try {
+            cfg = JSON.parse(bindingExtraJson) as Record<string, unknown>;
+          } catch {
+            notify('error', 'Invalid config JSON', 'Fix JSON syntax before attaching binding.');
+            setSavingBinding(false);
+            return;
+          }
         }
         newBinding = { name: vName, type: pickedCustom.binding_type, config: cfg };
       } else if (pickedCatalog) {
@@ -371,6 +423,8 @@ export function WorkerSettingsTab({
   };
 
   const handleSaveObservability = async (nextTail: boolean, nextLogpush: boolean) => {
+    const prevTail = tailEnabled;
+    const prevLogpush = logpush;
     setTailEnabled(nextTail);
     setLogpush(nextLogpush);
     try {
@@ -381,6 +435,8 @@ export function WorkerSettingsTab({
       });
       notify('success', 'Observability settings updated');
     } catch (err) {
+      setTailEnabled(prevTail);
+      setLogpush(prevLogpush);
       notify('error', 'Failed to update observability', err instanceof Error ? err.message : undefined);
     }
   };
@@ -558,9 +614,9 @@ export function WorkerSettingsTab({
                       type="number"
                       min={0}
                       max={200}
-                      value={scaling.min_isolates}
+                      value={scalingDraft.min_isolates}
                       onChange={(e) =>
-                        setScaling((s) => ({ ...s, min_isolates: Math.max(0, Number(e.target.value) || 0) }))
+                        setScalingDraft((s) => ({ ...s, min_isolates: e.target.value }))
                       }
                     />
                   </div>
@@ -571,9 +627,9 @@ export function WorkerSettingsTab({
                       type="number"
                       min={1}
                       max={500}
-                      value={scaling.max_isolates}
+                      value={scalingDraft.max_isolates}
                       onChange={(e) =>
-                        setScaling((s) => ({ ...s, max_isolates: Math.max(1, Number(e.target.value) || 1) }))
+                        setScalingDraft((s) => ({ ...s, max_isolates: e.target.value }))
                       }
                     />
                   </div>
@@ -582,22 +638,22 @@ export function WorkerSettingsTab({
 
               <div className="grid grid-cols-1 gap-3 px-4 py-3.5 sm:grid-cols-3 sm:items-center">
                 <div>
-                  <div className="text-xs font-medium text-foreground">Max requests per isolate</div>
+                  <Label htmlFor="sc-max-req" className="text-xs font-medium text-foreground">
+                    Max requests per isolate
+                  </Label>
                   <div className="text-xs text-muted-foreground">
                     Scale up when each isolate reaches N concurrent requests
                   </div>
                 </div>
                 <div className="sm:col-span-2 max-w-xs">
                   <Input
+                    id="sc-max-req"
                     type="number"
                     min={1}
                     max={10000}
-                    value={scaling.max_requests_per_isolate}
+                    value={scalingDraft.max_requests_per_isolate}
                     onChange={(e) =>
-                      setScaling((s) => ({
-                        ...s,
-                        max_requests_per_isolate: Math.max(1, Number(e.target.value) || 1),
-                      }))
+                      setScalingDraft((s) => ({ ...s, max_requests_per_isolate: e.target.value }))
                     }
                     className="font-mono"
                   />
@@ -606,46 +662,55 @@ export function WorkerSettingsTab({
 
               <div className="grid grid-cols-1 gap-3 px-4 py-3.5 sm:grid-cols-3 sm:items-center">
                 <div>
-                  <div className="text-xs font-medium text-foreground">Scale-up threshold (%)</div>
+                  <Label htmlFor="sc-threshold" className="text-xs font-medium text-foreground">
+                    Scale-up threshold (%)
+                  </Label>
                   <div className="text-xs text-muted-foreground">
                     Utilization percentage triggering immediate scale-up (10–100%)
                   </div>
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-3 max-w-sm">
                   <input
+                    id="sc-threshold"
                     type="range"
                     min={10}
                     max={100}
                     step={5}
-                    value={scaling.scale_up_threshold_pct}
+                    value={scalingDraft.scale_up_threshold_pct}
                     onChange={(e) =>
-                      setScaling((s) => ({ ...s, scale_up_threshold_pct: Number(e.target.value) }))
+                      setScalingDraft((s) => ({
+                        ...s,
+                        scale_up_threshold_pct: Number(e.target.value),
+                      }))
                     }
                     className="flex-1 accent-primary"
                   />
                   <span className="w-12 text-right font-mono text-xs font-medium tabular-nums">
-                    {scaling.scale_up_threshold_pct}%
+                    {scalingDraft.scale_up_threshold_pct}%
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 px-4 py-3.5 sm:grid-cols-3 sm:items-center">
                 <div>
-                  <div className="text-xs font-medium text-foreground">Scale-down cooldown</div>
+                  <Label htmlFor="sc-cooldown" className="text-xs font-medium text-foreground">
+                    Scale-down cooldown
+                  </Label>
                   <div className="text-xs text-muted-foreground">
                     Seconds to wait before removing idle isolates
                   </div>
                 </div>
                 <div className="sm:col-span-2 flex items-center gap-2 max-w-xs">
                   <Input
+                    id="sc-cooldown"
                     type="number"
                     min={5}
                     max={3600}
-                    value={scaling.scale_down_cooldown_seconds}
+                    value={scalingDraft.scale_down_cooldown_seconds}
                     onChange={(e) =>
-                      setScaling((s) => ({
+                      setScalingDraft((s) => ({
                         ...s,
-                        scale_down_cooldown_seconds: Math.max(5, Number(e.target.value) || 60),
+                        scale_down_cooldown_seconds: e.target.value,
                       }))
                     }
                     className="font-mono"
@@ -671,7 +736,7 @@ export function WorkerSettingsTab({
                     min={0}
                     max={50000}
                     value={whatIfInFlight}
-                    onChange={(e) => setWhatIfInFlight(Math.max(0, Number(e.target.value) || 0))}
+                    onChange={(e) => setWhatIfInFlight(e.target.value)}
                     className="h-7 w-24 font-mono text-xs"
                   />
                 </div>
@@ -734,6 +799,8 @@ cluster_ceiling    = ${scaling.max_isolates} max × ${scalingPreview.maxReq} = $
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           onClick={() => handleDeleteVar(v.name)}
+                          title={`Delete variable ${v.name}`}
+                          aria-label={`Delete variable ${v.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -754,7 +821,9 @@ cluster_ceiling    = ${scaling.max_isolates} max × ${scalingPreview.maxReq} = $
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          onClick={() => handleDeleteSecret(sec)}
+                          onClick={() => setConfirmDeleteSecret(sec)}
+                          title={`Delete secret ${sec}`}
+                          aria-label={`Delete secret ${sec}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -825,6 +894,8 @@ cluster_ceiling    = ${scaling.max_isolates} max × ${scalingPreview.maxReq} = $
                           size="icon"
                           className="h-7 w-7 text-muted-foreground hover:text-destructive"
                           onClick={() => handleDeleteVar(b.name)}
+                          title={`Detach binding ${b.name}`}
+                          aria-label={`Detach binding ${b.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -1181,6 +1252,36 @@ cluster_ceiling    = ${scaling.max_isolates} max × ${scalingPreview.maxReq} = $
               </DialogFooter>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Secret Deletion Dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteSecret)}
+        onOpenChange={(o) => !o && setConfirmDeleteSecret(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete secret {confirmDeleteSecret}?</DialogTitle>
+            <DialogDescription>
+              Encrypted values cannot be recovered after deletion.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDeleteSecret(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={async () => {
+                if (!confirmDeleteSecret) return;
+                await handleDeleteSecret(confirmDeleteSecret);
+                setConfirmDeleteSecret(null);
+              }}
+            >
+              Delete secret
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

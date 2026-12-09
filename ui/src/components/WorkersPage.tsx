@@ -152,7 +152,7 @@ export function WorkersPage({
                   >
                     <TableCell>
                       <div className="font-medium text-foreground">{w.name}</div>
-                      <div className="font-mono text-xs text-muted-foreground truncate max-w-[230px]">
+                      <div className="font-mono text-xs text-muted-foreground truncate max-w-[185px]">
                         {hostFromUrl(w.public_url)}
                       </div>
                     </TableCell>
@@ -162,7 +162,7 @@ export function WorkersPage({
                     <TableCell>
                       {primaryTrigger ? (
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-xs text-foreground truncate max-w-[200px]">
+                          <span className="font-mono text-xs text-foreground truncate max-w-[165px]">
                             {primaryTrigger}
                           </span>
                           {totalTriggers > 1 && (
@@ -179,14 +179,12 @@ export function WorkersPage({
                         </span>
                       )}
                     </TableCell>
-                    <TableCell>
-                      <div className="text-xs text-foreground tabular-nums">
-                        <span className="font-medium">
-                          {activeIso} / {maxIso}
-                        </span>{' '}
-                        <span className="text-muted-foreground">
-                          (max {maxReq} req/isolate)
-                        </span>
+                    <TableCell className="whitespace-nowrap">
+                      <div className="text-xs font-medium text-foreground tabular-nums">
+                        {activeIso} / {maxIso}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
+                        max {maxReq} req/isolate
                       </div>
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums text-foreground">

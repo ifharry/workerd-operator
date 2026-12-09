@@ -17,6 +17,18 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { formatRelativeTime } from '@/lib/utils';
 
+function describeCron(expr: string): string {
+  const e = expr.trim();
+  if (e === '* * * * *') return 'Every minute (UTC)';
+  const minStep = e.match(/^\*\/(\d+) \* \* \* \*$/);
+  if (minStep) return `Every ${minStep[1]} minutes (UTC)`;
+  if (e === '0 * * * *') return 'Every hour on the hour (UTC)';
+  if (e === '0 0 * * *') return 'Daily at 00:00 UTC';
+  const daily = e.match(/^(\d+) (\d+) \* \* \*$/);
+  if (daily) return `Daily at ${daily[2].padStart(2, '0')}:${daily[1].padStart(2, '0')} UTC`;
+  return 'UTC schedule';
+}
+
 export function WorkerTriggersTab({
   worker,
   primaryDomain,
@@ -50,6 +62,7 @@ export function WorkerTriggersTab({
   const [triggeringCron, setTriggeringCron] = useState<string | null>(null);
 
   const [togglingSubdomain, setTogglingSubdomain] = useState(false);
+  const [confirmDeleteDomain, setConfirmDeleteDomain] = useState<string | null>(null);
 
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +92,7 @@ export function WorkerTriggersTab({
   const handleDeleteDomain = async (host: string) => {
     try {
       await api.deleteCustomDomain(worker.name, host);
+      setConfirmDeleteDomain(null);
       await onReload();
       notify('success', 'Custom domain removed', host);
     } catch (err) {
@@ -223,8 +237,9 @@ export function WorkerTriggersTab({
                   variant="ghost"
                   size="icon"
                   className="text-muted-foreground hover:text-destructive"
-                  onClick={() => handleDeleteDomain(d.hostname)}
-                  title="Delete custom domain"
+                  onClick={() => setConfirmDeleteDomain(d.hostname)}
+                  title={`Delete custom domain ${d.hostname}`}
+                  aria-label={`Delete custom domain ${d.hostname}`}
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -270,7 +285,8 @@ export function WorkerTriggersTab({
                   size="icon"
                   className="text-muted-foreground hover:text-destructive"
                   onClick={() => handleDeleteRoute(rt.id, rt.pattern)}
-                  title="Delete route"
+                  title={`Delete route ${rt.pattern}`}
+                  aria-label={`Delete route ${rt.pattern}`}
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -334,7 +350,7 @@ export function WorkerTriggersTab({
                   <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-medium text-foreground">
                     {expr}
                   </code>
-                  <span className="text-xs text-muted-foreground">UTC schedule</span>
+                  <span className="text-xs text-muted-foreground">{describeCron(expr)}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button
@@ -351,6 +367,8 @@ export function WorkerTriggersTab({
                     size="icon"
                     className="text-muted-foreground hover:text-destructive"
                     onClick={() => handleDeleteCron(expr)}
+                    title={`Delete cron trigger ${expr}`}
+                    aria-label={`Delete cron trigger ${expr}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -495,6 +513,33 @@ export function WorkerTriggersTab({
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Delete Custom Domain Dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteDomain)}
+        onOpenChange={(o) => !o && setConfirmDeleteDomain(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove custom domain?</DialogTitle>
+            <DialogDescription>
+              Traffic to <code className="font-mono text-foreground">{confirmDeleteDomain}</code> will
+              no longer route to <code className="font-mono text-foreground">{worker.name}</code>.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDeleteDomain(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => confirmDeleteDomain && handleDeleteDomain(confirmDeleteDomain)}
+            >
+              Remove domain
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

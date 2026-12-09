@@ -117,10 +117,10 @@ export function WorkerMetricsCharts({ series }: { series: MetricPoint[] }) {
           <h3 className="text-xs font-medium text-foreground">Latency (ms)</h3>
           <div className="flex items-center gap-2.5 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
-              <span className="h-0.5 w-2.5 bg-muted-foreground" /> p50
+              <span className="h-0.5 w-2.5 bg-sky-500" /> p50
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-0.5 w-2.5 bg-foreground/70" /> p95
+              <span className="h-0.5 w-2.5 bg-foreground/75" /> p95
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="h-0.5 w-2.5 bg-primary" /> p99
@@ -142,14 +142,15 @@ export function WorkerMetricsCharts({ series }: { series: MetricPoint[] }) {
           ))}
           <polyline
             fill="none"
-            className="stroke-muted-foreground"
+            className="stroke-sky-500"
             strokeWidth="1.5"
             points={polyline(series.map((s) => s.p50_ms), maxLat)}
           />
           <polyline
             fill="none"
-            className="stroke-foreground/70"
+            className="stroke-foreground/75"
             strokeWidth="1.5"
+            strokeDasharray="4 2"
             points={polyline(series.map((s) => s.p95_ms), maxLat)}
           />
           <polyline

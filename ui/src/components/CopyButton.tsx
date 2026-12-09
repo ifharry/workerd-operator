@@ -33,6 +33,7 @@ export function CopyButton({
       onClick={handleCopy}
       className={cn(label ? 'h-7 px-2 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground', className)}
       title={copied ? 'Copied' : 'Copy to clipboard'}
+      aria-label={copied ? 'Copied to clipboard' : label ? `Copy ${label}` : 'Copy to clipboard'}
     >
       {copied ? (
         <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />

@@ -1,117 +1,91 @@
-# Web UI (`ui/`) — Cloudflare Kumo Design Control Plane
+# Web UI (`ui/`) — Cloudflare-Style `shadcn/ui` + gRPC-Web Control Plane
 
-The `workerd-operator` Web UI is a React 19 + TypeScript + Vite + Tailwind CSS v4 single-page application built with **Cloudflare Kumo Design** (`@cloudflare/kumo`) and `@phosphor-icons/react`. It provides a white-labelable Cloudflare Workers control plane for managing `cloudflare/workerd` deployments, East/West Coast Anycast Multi-POP clusters and inter-region lag, native Cloudflare resources, Custom Bindings, and Enterprise SSO (`wrangler login`, Okta/OIDC, SAML 2.0).
-
----
-
-## Cloudflare Kumo Design Architecture
-
-- **Component Library**: `@cloudflare/kumo` (`Button`, `Badge`, `Surface`, `LayerCard`, `Table`, `Tabs`, `Dialog`, `Input`, `InputArea`, `Select`, `Banner`, `Empty`, `Text`, `Tooltip`, `Meter`, `InlineCopyText`, `Toasty`).
-- **Icons**: `@phosphor-icons/react` aligned optically with first-line text (`h-lh flex items-center`).
-- **Styling & Semantic Tokens**: Tailwind CSS v4 (`@tailwindcss/vite`) configured in `ui/src/styles/theme.css`:
-  ```css
-  @source "../../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
-  @import "@cloudflare/kumo/styles/tailwind";
-  @import "tailwindcss";
-  ```
-  All surfaces, text, lines, and feedback states use Kumo semantic tokens (`bg-kumo-canvas`, `bg-kumo-base`, `bg-kumo-elevated`, `bg-kumo-recessed`, `text-kumo-strong`, `text-kumo-default`, `text-kumo-subtle`, `border-kumo-line`, `ring-kumo-line`).
-- **Light & Dark Theme Toggle**: Controlled via `<html data-mode="light" | "dark" data-theme="kumo">`, persisted in `localStorage` (`kumo_color_mode`), and overrideable via `?theme=light` or `?theme=dark` query parameters.
-- **Design Discipline**: Adheres to Cloudflare's `kumo-design` guidelines — 14px body text, sentence-case headings, `font-semibold` headings (no `font-bold`), no `tracking-*` overrides, instant hover backgrounds, no nested `LayerCard`s, sticky `border-b border-kumo-line` headers, and always-mounted `Dialog.Root` overlays.
+The `workerd-operator` Web UI is a React 19 + TypeScript + Vite + Tailwind CSS v4 single-page application built with canonical **`shadcn/ui`** (`https://ui.shadcn.com/`, Radix UI primitives + `class-variance-authority` + `lucide-react`) and talking **real 5-byte framed gRPC-Web** (`application/grpc-web+json`) to `workerd-api` (`/grpc/workerd.v1.<Service>/<Method>`).
 
 ---
 
-## White-Label Company Branding
+## 1. Design System & `shadcn/ui` Architecture
 
-The UI supports full organization white-labeling backed by `GET /api/v1/branding` (public, unauthenticated) and `PUT /api/v1/branding` (admin-protected when `AUTH_MODE=required`).
-
-### Runtime Branding Fields
-
-| Field | Env Var (API) | Description |
-|---|---|---|
-| `company_name` | `BRAND_NAME` | Organization name shown in Sidebar, Login, OAuth Consent, and `document.title` |
-| `tagline` | `BRAND_TAGLINE` | Subtitle shown under the brand name and in the page title |
-| `logo_url` | `BRAND_LOGO_URL` | Light/default logo URL or Base64 data URI (<= 512 KiB); crisp SVG emblem fallback when empty |
-| `logo_dark_url` | `BRAND_LOGO_DARK_URL` | Optional dark-mode logo override |
-| `favicon_url` | `BRAND_FAVICON_URL` | Dynamic browser tab favicon (defaults to `logo_url`) |
-| `primary_domain` | `BRAND_DOMAIN` | Single global Anycast domain (e.g. `edge.workerd.local`) |
-| `accent_color` | `BRAND_ACCENT_COLOR` | Hex accent color applied to the fallback emblem and `--brand-accent` |
-| `support_url` | `BRAND_SUPPORT_URL` | Optional organization support/status link |
-
-### In-App Branding Settings
-Admins can click **Branding settings** (paintbrush icon in the top bar or sidebar footer) to customize all branding fields, pick an accent preset, paste an HTTPS logo URL, or upload an SVG/PNG logo file (converted to a data URI) with live light/dark Navigation & Login previews.
+- **Removed legacy dependencies:** `@cloudflare/kumo` and `@phosphor-icons/react` are completely removed.
+- **Canonical `shadcn/ui` stack:** Tailwind CSS v4 (`@tailwindcss/vite`), Radix UI primitives (`@radix-ui/react-{tabs,dialog,select,switch,dropdown-menu,tooltip,separator,slot,label,progress}`), `class-variance-authority`, `clsx`, `tailwind-merge`, and `lucide-react`.
+- **Primitives (`ui/src/components/ui/*`):** `alert.tsx`, `badge.tsx`, `button.tsx`, `card.tsx`, `dialog.tsx`, `dropdown-menu.tsx`, `input.tsx`, `label.tsx`, `progress.tsx`, `select.tsx`, `separator.tsx`, `sheet.tsx`, `switch.tsx`, `table.tsx`, `tabs.tsx`, `textarea.tsx`, `toast.tsx`, `tooltip.tsx`.
+- **Theme Tokens (`ui/src/styles/theme.css`):**
+  - Clean light default (`:root`) + crisp zinc dark mode (`.dark`, toggled via `<html class="dark">` and `?theme=light|dark`, persisted in `localStorage` under `workerd_theme`).
+  - Cloudflare Orange primary accent (`#F6821F` / `oklch(0.723 0.172 53.8)`) with high-contrast dark foreground (`zinc-950`, 7.7:1 AA/AAA) and `#C2410C` (`--brand-text`, 5.18:1 AA) for orange links on light surfaces.
+  - Calm visual hierarchy: 1px hairline borders, flattened card/control shadows, generous whitespace, Inter/system sans + JetBrains Mono for routes, versions, and code.
+- **Shell Layout:**
+  - **220px left sidebar:** Company Logo + Name, grouped navigation (`Compute` → Workers; `Storage & Bindings` → Bindings & Resources; `Network` → Clusters & Lag; `Platform` → Custom Bindings, Settings / Branding).
+  - **48px top breadcrumb bar:** Clean text breadcrumbs, active POP leader status pill linking to `/clusters`, theme toggle, and user menu (Account/PATs/Users, Branding Settings, Demo toggle, Sign in/out).
 
 ---
 
-## Feature Views
+## 2. Real gRPC-Web Transport (`ui/src/api/grpcWebClient.ts` & `ui/src/lib/grpc.ts`)
 
-### 1. Clusters & Region Lag (`#clusters` and `#clusters/:popId`)
-Dedicated **Global edge** navigation section backed by `GET /api/v1/clusters` and `GET /api/v1/clusters/:popId` (with graceful fallback to `GET /api/v1/pop/status`):
-- **Global Anycast & Single-Domain Ingress Panel**: Displays Anycast BGP VIPs (e.g. `198.51.100.10`, `203.0.113.10`), Single Global Domain (`edge.workerd.local` / `*.edge.workerd.local`), Primary Ingress indicator (`pop-us-east` — East Coast Main Ingress), healthy POP count, average inter-region RTT, max KV lag, and per-POP traffic distribution `Meter` bars.
-- **Regional POP Cluster Cards**: East Coast (`pop-us-east`, `us-east-1`), West Coast (`pop-us-west`, `us-west-2`), and peer POP cards showing role (`Primary Ingress` / `Edge POP`), Global Leader election & term, `workerd` runtime health, Erlang/OTP node count, active Workers, CRDT KV keys, lag behind leader (`ms`), and pluggable storage backend pills.
-- **Inter-Region Replication & Network Lag Matrix**: Directional `From POP/Region -> To POP/Region` table showing color-coded **Network RTT (ms)**, **KV CRDT Lag (ms)**, **Worker Version Sync Lag (ms)**, **HLC Clock Drift (ms)**, **Version Parity**, and peer health (`<= 50 ms` green, `51–120 ms` amber, `> 120 ms` red).
-- **Cluster Detail View (`#clusters/:popId`)**: Inspects that POP's Erlang/OTP nodes, intra-POP & global leader leases/terms, pluggable storage backends, directional lag to every peer region, and local vs replicated Worker versions, with **Sync now** (`POST /api/v1/pop/sync`) and **Trigger failover** (`POST /api/v1/pop/failover`) actions.
+All management calls use `grpcUnary()` targeting `POST /grpc/workerd.v1.<Service>/<Method>` across all 6 services defined in [proto/workerd/v1/management.proto](../proto/workerd/v1/management.proto):
 
-### 2. Cluster Overview (`#overview`)
-- Kumo KPI summary cards (Cluster Runtime, Erlang/OTP RPC Hub, Deployed Workers, Custom Bindings).
-- **East & West Coast Anycast Edge Summary** linking directly to regional POP details and the lag matrix.
-- **Erlang/OTP RPC Node Topology** (`workerd-api` -> `workerd-rpc` -> `workerd pods`), process & route counters, active storage backend badges (handling both `raw.backends` and flat responses), connected Erlang nodes, and ETS active routes.
-- **Wrangler CLI Quickstart** featuring tokenless `wrangler login` (OAuth 2.0 + PKCE), API token / CI, and `wrangler.toml` snippets.
-
-### 3. Workers Manager & Anycast Invoke Playground (`#workers`, `#workers/:name`)
-- Searchable, phase-filterable Workers table with format, replicas, version, compatibility date, bindings/secrets summary, and copyable endpoints.
-- **Deploy / Upload Worker Dialog**: Line-numbered ES Module editor, `.js`/`.mjs` drag-and-drop upload, starter templates, all 16+ native Cloudflare bindings, Cron Triggers, and Erlang Custom Bindings.
-- **Worker Detail View (4 Tabs)**:
-  - **Invoke Playground**: Request builder with **`X-Client-Region` selector** (`Auto`, `us-east`, `us-west`, `eu-west`) to test East vs West Coast Anycast routing directly from the browser, surfacing `X-Served-By-POP`, `X-POP-Region`, and `X-Anycast-IP` response headers alongside pretty JSON/raw response and generated `curl`.
-  - **Bindings & Secrets**: Native bindings, Custom Bindings (with quick jump to RPC Tester), and encrypted Kubernetes Secrets CRUD.
-  - **Live Logs (SSE)**: Real-time stream on `/api/v1/workers/:name/logs/stream` with pause/resume, level filter, and search.
-  - **Code**: Multi-module editor with `.js`/`.mjs` upload and Save & Redeploy.
-
-### 4. Native Resources Explorer (`#resources`)
-6-tab explorer backed by `/api/v1/resources/*` and `/api/v1/storage/backends`:
-- **KV Namespaces**: Browse/put/delete keys with HLC CRDT versions (`wall_ms · logical`) and Origin POP badges.
-- **R2 Storage**: Per-bucket backing status (`S3`, `PVC`, or unconfigured warning), **Attach Backing Bucket** Kumo Dialog (`POST /api/v1/resources/r2/:bucket/backing`), object upload, viewer, and delete.
-- **D1 SQL Console**: Query presets, live SQL execution, tabular results, row count, and latency.
-- **Durable Objects**, **Queues** (with message producer), and **Analytics Engine**.
-
-### 5. Custom Bindings & Interactive Erlang RPC Tester (`#bindings`)
-- Registry of `CustomBinding` CRDs and built-in Erlang providers (`echo`, `kv`, `pubsub`, `redis`, `http_service`).
-- Create/Edit dialog with live `wrangler.toml` and JS usage previews.
-- Interactive Erlang RPC Tester (`POST /api/v1/bindings/:type/test`) with JSON args/config, RTT badge, syntax-highlighted result, and call history.
-
-### 6. Authentication, Okta/OIDC, SAML 2.0 & Wrangler OAuth Consent
-- **Login Screen (`#login`)**: Renders custom company logo/name, Okta/OIDC SSO, SAML 2.0 SSO, and local credentials.
-- **Wrangler OAuth Consent (`/oauth/consent?request_id=...`)**: Shows company logo paired with Wrangler CLI, authenticated user badge, requested scopes, and Approve/Deny actions.
-- **Account, PATs & Local Users Dialog**: Session profile, SAML SP Metadata link, Personal API Token generation/revocation, and admin RBAC user management.
+- **Request Framing (`encodeGrpcWebFrame`):** Sends real 5-byte gRPC-Web data frames (`0x00` flag + big-endian `uint32` payload length + UTF-8 JSON bytes) with `Content-Type: application/grpc-web+json`, `X-Grpc-Web: 1`, and `credentials: "include"`.
+- **Response Decoding (`decodeGrpcWebFrames`):** Parses consecutive 5-byte frames — `0x00` data frame(s) and `0x80` trailer frame (`grpc-status`, `grpc-message`), plus `application/grpc-web-text+json` and Connect-Web `application/json` support. Missing trailers throw `GrpcWebError(INTERNAL)`.
+- **Graceful REST Fallback (`grpcWithFallback`):** Automatically falls back to `/api/v1/*` only when the server returns `UNIMPLEMENTED (12)` or HTTP `404/405/501` (preserving real gRPC `NOT_FOUND` and permission errors).
+- **Services wired:** `WorkerService`, `TriggerService`, `BindingService`, `ResourceService`, `ClusterService`, `PlatformService`.
 
 ---
 
-## Development & Build
+## 3. Feature Views
 
-### Local Development (Vite Proxy)
-`ui/vite.config.ts` proxies `/api`, `/w`, `/client`, `/auth`, `/oauth2`, and `/anycast` to `http://localhost:8787`:
+### Workers List (`#workers`)
+- Searchable table showing Worker name + subdomain host, status dot, Custom Domains & Routes summary, **Active Isolates** (`active / max` + `max N req/isolate`), Requests, Compatibility Date, short Version ID, and Last Modified.
+- **Create Worker** slide-over `Sheet` (`DeployWorkerDrawer.tsx`) with starter templates, compatibility date, isolate concurrency bounds, and ES module code editor.
+
+### Worker Detail — Authentic Cloudflare 5-Tab Layout (`#workers/:name/:tab`)
+1. **Metrics (`metrics`)**: Time-window selector (`5m | 1h | 24h`), divided KPI strip (Requests, Errors & rate, Latency p50/p95/p99, Active Isolates, In-Flight Concurrency progress bar vs `maxRequestsPerIsolate`), responsive SVG charts (Requests & Errors, Latency percentiles, Isolates & In-Flight), Active Endpoints summary, and Recent Isolate Scale Events table.
+2. **Deployments (`deployments`)**: Version history table (`v#`, short version ID, Active traffic split, Origin POP, Compatibility Date, Author/Source, Created) with one-click **Rollback** confirmation dialog (`WorkerService/RollbackDeployment`).
+3. **Triggers (`triggers`)**:
+   - **Custom Domains**: List + Add Custom Domain dialog (`hostname`, `zoneName`, optional `tlsSecretRef`, override DNS toggle) + confirmed delete (`TriggerService/*`).
+   - **Routes**: List + Add Custom Route dialog (`pattern` e.g. `*.example.com/v1/*`, `zoneName`, `priority`) + delete.
+   - **Workers Subdomain**: Toggle default `<worker>.<domain>` routing.
+   - **Cron Triggers**: List with human-readable UTC schedules + Add/Remove + **Trigger now** (`TriggerService/TriggerCronNow`).
+   - **Queue Consumers**: Attached queue subscriptions.
+4. **Settings (`settings`)** — Left 180px sub-navigation:
+   - **General**: Name, Compatibility Date, Compatibility Flags, Placement (`off` / `smart`), Usage Model (`standard` / `unbound`) via `WorkerService/UpdateWorkerSettings`.
+   - **Scaling & Isolates**: Interactive configuration for `minIsolates`, `maxIsolates`, `maxRequestsPerIsolate`, `scaleUpThresholdPct`, and `scaleDownCooldownSeconds` with a **live concurrency formula preview** (mirroring `docs/PROTOCOL.md §12.2`) and What-If in-flight simulator, saved via `WorkerService/UpdateWorkerScaling`.
+   - **Variables & Secrets**: Plain-text vars, JSON vars, and encrypted Kubernetes Secrets (masked values, confirmed delete).
+   - **Bindings**: Attached bindings + Add Binding picker across all 26 official Cloudflare bindings (respecting live Helm `enabled`/`disabled` flags and downstream connector configuration) plus Custom Bindings.
+   - **Observability & Logs**: Tail & Logpush switches + live SSE tail viewer with pause/resume, clear, level filter, and expandable JSON traces.
+   - **Delete Worker**: Danger zone with type-the-name confirmation dialog.
+5. **Code & Playground (`code`)**: Multi-module code editor + Save & Deploy paired with the Anycast Invoke Playground (Custom Domain / Route host override selector, `X-Client-Region` East vs West selector, method/path/headers/body, `X-Served-By-POP` / `X-POP-Region` / `X-Anycast-IP` response telemetry, and Copy as `curl`).
+
+### Bindings & Resources (`#bindings`)
+- **Bindings Catalog (26):** Complete inventory of all 26 official Cloudflare Workers bindings fetched via `BindingService/ListBindingCatalog`, showing category filters, Wrangler block syntax, live Helm `Enabled` / `Disabled` status with copyable `--set bindings.<key>.enabled=true` flags, and downstream connector badges (**`Connected: ClickHouse`**, **`Connected: OpenAI / vLLM`**, **`Connected: Qdrant`**, **`Downstream required`**) with configuration hints.
+- **Live Resource Explorers:** Tabbed explorers for **KV** (with HLC CRDT timestamps & Origin POP), **R2** (with S3/PVC Backing Bucket attachment dialog & object CRUD), **D1 SQL** console, **Durable Objects**, **Queues** (with message producer), **Analytics Engine**, **Vectorize**, **Workflows**, **Secrets Store**, and an interactive **Native Binding Console** (`ResourceService/InvokeNativeBinding`).
+
+### Clusters & Region Lag (`#clusters` & `#clusters/:popId`)
+- Divided Anycast summary strip (Single Domain, Anycast VIPs, Primary Ingress POP, Healthy POPs).
+- Regional POP cards (East Coast Primary Ingress + West Coast Edge POP) with leader/term status, active workers, KV keys, lag metrics, and storage backends.
+- Directional **Inter-Region Lag Matrix** table (Network RTT, KV CRDT lag, Version lag, HLC drift, Version Parity, Health).
+- Per-POP Detail view with Erlang/OTP node inventory, **Sync now**, and confirmed **Trigger failover**.
+
+### Custom Bindings, Auth & White-Label Branding
+- **Custom Bindings (`#custom-bindings`)**: `CustomBinding` CRD registry, `wrangler.toml` snippet, and interactive Erlang RPC tester (`BindingService/TestCustomBinding`).
+- **Auth & OAuth**: Login page (`#login`, local credentials + Okta OIDC + SAML 2.0), Wrangler OAuth Consent (`/oauth/consent?request_id=...`), Account/PATs/Users dialog, and White-Label Branding Settings dialog (`PlatformService/*`).
+
+---
+
+## 4. Development & Build
+
+`ui/vite.config.ts` proxies `/grpc`, `/api`, `/w`, `/client`, `/auth`, `/oauth2`, and `/anycast` to `http://localhost:8787`.
 
 ```bash
 cd ui
 npm install
-npm run dev
-```
-
-### Demo Mode (`?demo=1`)
-Explore the complete Kumo dashboard without a running backend (East + West Coast Anycast Multi-POP cluster, inter-region lag matrix, white-label branding, Okta/SAML login, Wrangler OAuth consent, and native resources):
-
-- Overview (Light): `http://localhost:5173/?demo=1&theme=light#overview`
-- Clusters & Region Lag (Light / Dark): `http://localhost:5173/?demo=1&theme=dark#clusters`
-- Cluster Detail (`pop-us-west`): `http://localhost:5173/?demo=1#clusters/pop-us-west`
-- Worker Invoke Playground: `http://localhost:5173/?demo=1#workers/hello-custom-binding`
-- Native Resources Explorer (R2): `http://localhost:5173/?demo=1#resources?tab=r2`
-- Custom Bindings & RPC Tester: `http://localhost:5173/?demo=1#bindings`
-- Login Screen: `http://localhost:5173/?demo=1#login`
-- Wrangler OAuth Consent: `http://localhost:5173/?demo=1#oauth/consent?request_id=demo-req-wrangler`
-
-### Production Build
-
-```bash
-cd ui
+npm run dev         # Local dev server on http://localhost:5173
 npm run typecheck   # tsc --noEmit
 npm run build       # tsc --noEmit && vite build -> ui/dist/
 ```
+
+### Demo Mode (`?demo=1`)
+- Workers List (Light): `http://localhost:5173/?demo=1&theme=light#workers`
+- Worker Metrics & Isolate Scaling: `http://localhost:5173/?demo=1&theme=light#workers/api-gateway/metrics`
+- Worker Triggers (Domains / Routes / Crons): `http://localhost:5173/?demo=1&theme=light#workers/api-gateway/triggers`
+- Worker Settings (Dark): `http://localhost:5173/?demo=1&theme=dark#workers/api-gateway/settings`
+- 26-Binding Catalog & Explorers: `http://localhost:5173/?demo=1&theme=light#bindings`
+- Clusters & Lag Matrix (Dark): `http://localhost:5173/?demo=1&theme=dark#clusters`

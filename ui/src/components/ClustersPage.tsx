@@ -251,7 +251,7 @@ export function ClustersPage({
                     )}
                   </TableCell>
                   <TableCell>
-                    <StatusDot status={row.status} label={row.status} />
+                    <StatusDot status={row.status} />
                   </TableCell>
                 </TableRow>
               ))}

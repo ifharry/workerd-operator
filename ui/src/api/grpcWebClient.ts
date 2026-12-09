@@ -36,7 +36,6 @@ export class GrpcWebError extends Error {
   get isUnavailableOrUnimplemented(): boolean {
     return (
       this.code === GRPC_STATUS_UNIMPLEMENTED ||
-      this.code === GRPC_STATUS_NOT_FOUND ||
       this.httpStatus === 404 ||
       this.httpStatus === 405 ||
       this.httpStatus === 501
@@ -226,7 +225,14 @@ export async function grpcUnary<Req extends object, Res>(
     }
 
     const { data, trailers } = decodeGrpcWebFrames<Res>(rawBytes);
-    const statusStr = trailers['grpc-status'] ?? res.headers.get('grpc-status') ?? '0';
+    const statusStr = trailers['grpc-status'] ?? res.headers.get('grpc-status');
+    if (statusStr === undefined || statusStr === null || statusStr === '') {
+      throw new GrpcWebError(
+        GRPC_STATUS_INTERNAL,
+        'Truncated gRPC-Web response: missing grpc-status trailer',
+        res.status
+      );
+    }
     const grpcCode = Number(statusStr);
     if (grpcCode !== GRPC_STATUS_OK) {
       const rawMsg = trailers['grpc-message'] ?? res.headers.get('grpc-message') ?? '';
@@ -300,19 +306,19 @@ export async function grpcWithFallback<Out, Req extends object = Record<string, 
   mapGrpc: (res: GrpcRes) => NoInfer<Out>,
   restFallback: () => Promise<Out>
 ): Promise<Out> {
+  let grpcRes: GrpcRes;
   try {
-    const res = await grpcUnary<Req, GrpcRes>(service, method, request);
-    return mapGrpc(res);
+    grpcRes = await grpcUnary<Req, GrpcRes>(service, method, request);
   } catch (err) {
     if (err instanceof GrpcWebError && err.isUnavailableOrUnimplemented) {
       recordRestFallback();
       return restFallback();
     }
-    // Also fall back if server returned network/HTML error on /grpc route
     if (err instanceof TypeError) {
       recordRestFallback();
       return restFallback();
     }
     throw err;
   }
+  return mapGrpc(grpcRes);
 }
