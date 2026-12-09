@@ -11,6 +11,22 @@
     route_list/0,
     route_list/1,
     route_count/0,
+    route_match/2,
+    route_match/3,
+    %% Phase 6: Custom Domains & Custom Routes
+    domain_upsert/1,
+    domain_delete/1,
+    domain_delete/2,
+    domain_list/0,
+    domain_list/1,
+    domain_export_all/0,
+    domain_merge_crdt/1,
+    route_pattern_upsert/1,
+    route_pattern_delete/1,
+    route_pattern_list/0,
+    route_pattern_list/1,
+    route_pattern_export_all/0,
+    route_pattern_merge_crdt/1,
     %% Custom Bindings
     binding_register/1,
     binding_unregister/2,
@@ -60,6 +76,8 @@
 -define(CLUSTER_GROUP, {cluster, registry}).
 
 -define(ROUTES_TAB, workerd_rpc_routes).
+-define(CUSTOM_DOMAINS_TAB, workerd_rpc_custom_domains).
+-define(CUSTOM_ROUTES_TAB, workerd_rpc_custom_routes).
 -define(BINDINGS_TAB, workerd_rpc_bindings).
 -define(KV_TAB, workerd_rpc_kv).
 -define(QUEUE_TAB, workerd_rpc_queues).
@@ -136,6 +154,156 @@ route_list(NsFilter) ->
 
 route_count() ->
     ets:info(?ROUTES_TAB, size).
+
+%% --- Phase 6: Custom Domains, Custom Routes & Cloudflare Route Matching ---
+
+domain_upsert(Params) when is_map(Params) ->
+    gen_server:call(?MODULE, {domain_upsert, Params}).
+
+domain_delete(Params) when is_map(Params) ->
+    Worker = norm_filter(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    Hostname = normalize_hostname(maps:get(<<"hostname">>, Params, maps:get(<<"domain">>, Params, <<>>))),
+    domain_delete(Worker, Hostname);
+domain_delete(Hostname) ->
+    domain_delete(<<>>, normalize_hostname(Hostname)).
+
+domain_delete(Worker, Hostname) ->
+    gen_server:call(?MODULE, {domain_delete, norm_filter(Worker), normalize_hostname(Hostname)}).
+
+domain_list() ->
+    domain_list(<<>>).
+
+domain_list(WorkerFilter) ->
+    Filter = norm_filter(WorkerFilter),
+    All = case ets:whereis(?CUSTOM_DOMAINS_TAB) of
+        undefined -> [];
+        _ -> [format_public_domain(D) || {_H, D} <- ets:tab2list(?CUSTOM_DOMAINS_TAB), maps:get(<<"deleted">>, D, false) =/= true]
+    end,
+    Filtered = case Filter of
+        <<>> -> All;
+        W -> [D || D <- All, maps:get(<<"worker">>, D, <<>>) =:= W]
+    end,
+    lists:sort(fun(A, B) -> maps:get(<<"hostname">>, A, <<>>) =< maps:get(<<"hostname">>, B, <<>>) end, Filtered).
+
+domain_export_all() ->
+    case ets:whereis(?CUSTOM_DOMAINS_TAB) of
+        undefined -> [];
+        _ -> [D || {_H, D} <- ets:tab2list(?CUSTOM_DOMAINS_TAB)]
+    end.
+
+domain_merge_crdt(Domains) when is_list(Domains) ->
+    gen_server:call(?MODULE, {domain_merge_crdt, Domains}).
+
+route_pattern_upsert(Params) when is_map(Params) ->
+    gen_server:call(?MODULE, {route_pattern_upsert, Params}).
+
+route_pattern_delete(Params) when is_map(Params) ->
+    gen_server:call(?MODULE, {route_pattern_delete, Params});
+route_pattern_delete(Id) ->
+    gen_server:call(?MODULE, {route_pattern_delete, #{<<"id">> => workerd_rpc_config:to_binary(Id)}}).
+
+route_pattern_list() ->
+    route_pattern_list(<<>>).
+
+route_pattern_list(WorkerFilter) ->
+    Filter = norm_filter(WorkerFilter),
+    All = case ets:whereis(?CUSTOM_ROUTES_TAB) of
+        undefined -> [];
+        _ -> [format_public_custom_route(R) || {_Id, R} <- ets:tab2list(?CUSTOM_ROUTES_TAB), maps:get(<<"deleted">>, R, false) =/= true]
+    end,
+    Filtered = case Filter of
+        <<>> -> All;
+        W -> [R || R <- All, maps:get(<<"worker">>, R, <<>>) =:= W]
+    end,
+    sort_custom_routes(Filtered).
+
+route_pattern_export_all() ->
+    case ets:whereis(?CUSTOM_ROUTES_TAB) of
+        undefined -> [];
+        _ -> [R || {_Id, R} <- ets:tab2list(?CUSTOM_ROUTES_TAB)]
+    end.
+
+route_pattern_merge_crdt(Routes) when is_list(Routes) ->
+    gen_server:call(?MODULE, {route_pattern_merge_crdt, Routes}).
+
+route_match(Host, Path) ->
+    route_match(Host, Path, #{}).
+
+route_match(Host, Path, Opts) when is_map(Opts) ->
+    NormHost = normalize_hostname(Host),
+    NormPath = normalize_request_path(Path),
+    %% 1. Exact Custom Domain match
+    case match_custom_domain(NormHost) of
+        {ok, Domain} ->
+            Worker = maps:get(<<"worker">>, Domain),
+            Ns = maps:get(<<"namespace">>, Domain, <<"default">>),
+            Route = lookup_route_or_null(Ns, Worker),
+            #{
+                <<"matched">> => true,
+                <<"match_type">> => <<"custom_domain">>,
+                <<"route_match">> => <<"custom-domain:", NormHost/binary>>,
+                <<"worker">> => Worker,
+                <<"namespace">> => Ns,
+                <<"hostname">> => NormHost,
+                <<"domain">> => Domain,
+                <<"route">> => Route
+            };
+        not_found ->
+            %% 2. Priority-sorted wildcard Custom Route match
+            case match_custom_route(NormHost, NormPath) of
+                {ok, CustomRoute} ->
+                    Worker = maps:get(<<"worker">>, CustomRoute),
+                    Ns = maps:get(<<"namespace">>, CustomRoute, <<"default">>),
+                    Pattern = maps:get(<<"pattern">>, CustomRoute),
+                    Route = lookup_route_or_null(Ns, Worker),
+                    #{
+                        <<"matched">> => true,
+                        <<"match_type">> => <<"custom_route">>,
+                        <<"route_match">> => <<"route:", Pattern/binary>>,
+                        <<"worker">> => Worker,
+                        <<"namespace">> => Ns,
+                        <<"pattern">> => Pattern,
+                        <<"priority">> => maps:get(<<"priority">>, CustomRoute, 100),
+                        <<"custom_route">> => CustomRoute,
+                        <<"route">> => Route
+                    };
+                not_found ->
+                    %% 3. Worker subdomain (<worker>.<domain>)
+                    case match_worker_subdomain(NormHost, NormPath, Opts) of
+                        {ok, Worker, Ns, Route} ->
+                            #{
+                                <<"matched">> => true,
+                                <<"match_type">> => <<"subdomain">>,
+                                <<"route_match">> => <<"subdomain:", NormHost/binary>>,
+                                <<"worker">> => Worker,
+                                <<"namespace">> => Ns,
+                                <<"route">> => Route
+                            };
+                        not_found ->
+                            %% 4. Path prefix (/w/<worker>/*)
+                            case match_path_prefix(NormPath) of
+                                {ok, Worker, Ns, StrippedPath, Route} ->
+                                    #{
+                                        <<"matched">> => true,
+                                        <<"match_type">> => <<"path_prefix">>,
+                                        <<"route_match">> => <<"path:/w/", Worker/binary>>,
+                                        <<"worker">> => Worker,
+                                        <<"namespace">> => Ns,
+                                        <<"stripped_path">> => StrippedPath,
+                                        <<"route">> => Route
+                                    };
+                                not_found ->
+                                    #{
+                                        <<"matched">> => false,
+                                        <<"match_type">> => null,
+                                        <<"worker">> => null,
+                                        <<"namespace">> => null,
+                                        <<"route">> => null
+                                    }
+                            end
+                    end
+            end
+    end.
 
 %% --- Bindings ---
 
@@ -403,6 +571,8 @@ sync_peers() ->
 export_snapshot() ->
     #{
         routes => ets:tab2list(?ROUTES_TAB),
+        custom_domains => ets:tab2list(?CUSTOM_DOMAINS_TAB),
+        custom_routes => ets:tab2list(?CUSTOM_ROUTES_TAB),
         bindings => [B || B = {_K, Spec} <- ets:tab2list(?BINDINGS_TAB), maps:get(<<"builtin">>, Spec, false) =/= true],
         kv => ets:tab2list(?KV_TAB)
     }.
@@ -413,6 +583,8 @@ export_snapshot() ->
 
 init([]) ->
     ets:new(?ROUTES_TAB, [named_table, set, protected, {read_concurrency, true}]),
+    ets:new(?CUSTOM_DOMAINS_TAB, [named_table, set, protected, {read_concurrency, true}]),
+    ets:new(?CUSTOM_ROUTES_TAB, [named_table, set, protected, {read_concurrency, true}]),
     ets:new(?BINDINGS_TAB, [named_table, set, protected, {read_concurrency, true}]),
     ets:new(?KV_TAB, [named_table, set, protected, {read_concurrency, true}]),
     ets:new(?QUEUE_TAB, [named_table, ordered_set, protected, {read_concurrency, true}]),
@@ -447,6 +619,160 @@ handle_call({route_delete, Ns, Worker}, _From, State) ->
     ets:delete(?ROUTES_TAB, Key),
     broadcast_sync({route_delete, Key}),
     {reply, ok, State};
+
+handle_call({domain_upsert, Params}, _From, #state{hlc = PrevHlc} = State) ->
+    Hostname = normalize_hostname(maps:get(<<"hostname">>, Params, maps:get(<<"domain">>, Params, <<>>))),
+    Worker = norm_filter(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    OverrideDns = maps:get(<<"override_existing_dns">>, Params,
+                    maps:get(<<"overrideExistingDNS">>, Params, false)) =:= true,
+    case {Hostname, Worker} of
+        {<<>>, _} ->
+            {reply, {error, <<"invalid_params">>, <<"hostname is required">>}, State};
+        {_, <<>>} ->
+            {reply, {error, <<"invalid_params">>, <<"worker is required">>}, State};
+        _ ->
+            case ets:lookup(?CUSTOM_DOMAINS_TAB, Hostname) of
+                [{_, #{<<"deleted">> := false, <<"worker">> := ExistingWorker}}]
+                  when ExistingWorker =/= Worker, not OverrideDns ->
+                    {reply, {error, <<"domain_conflict">>,
+                        <<"Hostname '", Hostname/binary, "' is already bound to worker '", ExistingWorker/binary, "'">>}, State};
+                ExistingOpt ->
+                    PopId = workerd_rpc_config:pop_id(),
+                    Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
+                    ExistingCreatedAt = case ExistingOpt of
+                        [{_, #{<<"created_at">> := CA}}] when CA =/= <<>> -> CA;
+                        _ -> workerd_rpc_config:iso8601_now()
+                    end,
+                    Domain = normalize_custom_domain(Params, Hostname, Worker, ExistingCreatedAt, Hlc),
+                    ets:insert(?CUSTOM_DOMAINS_TAB, {Hostname, Domain}),
+                    broadcast_sync({custom_domain_crdt, Domain}),
+                    notify_federation_routing([Domain], []),
+                    {reply, {ok, format_public_domain(Domain)}, State#state{hlc = Hlc}}
+            end
+    end;
+
+handle_call({domain_delete, Worker, Hostname}, _From, #state{hlc = PrevHlc} = State) ->
+    case Hostname of
+        <<>> ->
+            {reply, {error, <<"invalid_params">>, <<"hostname is required">>}, State};
+        _ ->
+            case ets:lookup(?CUSTOM_DOMAINS_TAB, Hostname) of
+                [{_, #{<<"deleted">> := false, <<"worker">> := Owner} = Existing}]
+                  when Worker =:= <<>> orelse Owner =:= Worker ->
+                    PopId = workerd_rpc_config:pop_id(),
+                    Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
+                    Tomb = Existing#{
+                        <<"deleted">> => true,
+                        <<"hlc">> => Hlc,
+                        <<"updated_at">> => erlang:system_time(millisecond)
+                    },
+                    ets:insert(?CUSTOM_DOMAINS_TAB, {Hostname, Tomb}),
+                    broadcast_sync({custom_domain_crdt, Tomb}),
+                    notify_federation_routing([Tomb], []),
+                    {reply, {ok, true}, State#state{hlc = Hlc}};
+                _ ->
+                    {reply, {ok, false}, State}
+            end
+    end;
+
+handle_call({domain_merge_crdt, Domains}, _From, #state{hlc = PrevHlc} = State) ->
+    PopId = workerd_rpc_config:pop_id(),
+    {Applied, Skipped, NewHlc} = lists:foldl(
+        fun(D, {App, Skip, HAcc}) when is_map(D) ->
+            Hostname = normalize_hostname(maps:get(<<"hostname">>, D, <<>>)),
+            case Hostname of
+                <<>> -> {App, Skip + 1, HAcc};
+                _ ->
+                    RHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, D, #{}), <<"remote">>),
+                    H1 = workerd_rpc_hlc:receive_hlc(HAcc, RHlc, PopId),
+                    Norm = D#{<<"hostname">> => Hostname, <<"hlc">> => RHlc},
+                    case merge_custom_domain(Norm) of
+                        applied ->
+                            broadcast_sync({custom_domain_crdt, Norm}),
+                            {App + 1, Skip, H1};
+                        skipped ->
+                            {App, Skip + 1, H1}
+                    end
+            end;
+           (_, Acc) -> Acc
+        end,
+        {0, 0, PrevHlc},
+        Domains
+    ),
+    {reply, #{<<"applied">> => Applied, <<"skipped">> => Skipped}, State#state{hlc = NewHlc}};
+
+handle_call({route_pattern_upsert, Params}, _From, #state{hlc = PrevHlc} = State) ->
+    Pattern = string:trim(workerd_rpc_config:to_binary(maps:get(<<"pattern">>, Params, <<>>))),
+    Worker = norm_filter(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case {Pattern, Worker} of
+        {<<>>, _} ->
+            {reply, {error, <<"invalid_params">>, <<"pattern is required">>}, State};
+        {_, <<>>} ->
+            {reply, {error, <<"invalid_params">>, <<"worker is required">>}, State};
+        _ ->
+            PopId = workerd_rpc_config:pop_id(),
+            Hlc = workerd_rpc_hlc:tick(PrevHlc, PopId),
+            {Id, CreatedAt} = resolve_route_pattern_id(Params, Worker, Pattern),
+            RouteRec = normalize_custom_route(Params, Id, Pattern, Worker, CreatedAt, Hlc),
+            ets:insert(?CUSTOM_ROUTES_TAB, {Id, RouteRec}),
+            broadcast_sync({custom_route_crdt, RouteRec}),
+            notify_federation_routing([], [RouteRec]),
+            {reply, {ok, format_public_custom_route(RouteRec)}, State#state{hlc = Hlc}}
+    end;
+
+handle_call({route_pattern_delete, Params}, _From, #state{hlc = PrevHlc} = State) ->
+    Id = norm_filter(maps:get(<<"id">>, Params, <<>>)),
+    Pattern = norm_filter(maps:get(<<"pattern">>, Params, <<>>)),
+    Worker = norm_filter(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    Targets = find_route_patterns_to_delete(Id, Worker, Pattern),
+    PopId = workerd_rpc_config:pop_id(),
+    {DeletedCount, Tombs, NewHlc} = lists:foldl(
+        fun(Existing, {Cnt, TAcc, HAcc}) ->
+            H1 = workerd_rpc_hlc:tick(HAcc, PopId),
+            Tomb = Existing#{
+                <<"deleted">> => true,
+                <<"hlc">> => H1,
+                <<"updated_at">> => erlang:system_time(millisecond)
+            },
+            RId = maps:get(<<"id">>, Tomb),
+            ets:insert(?CUSTOM_ROUTES_TAB, {RId, Tomb}),
+            broadcast_sync({custom_route_crdt, Tomb}),
+            {Cnt + 1, [Tomb | TAcc], H1}
+        end,
+        {0, [], PrevHlc},
+        Targets
+    ),
+    case Tombs of
+        [] -> ok;
+        _ -> notify_federation_routing([], Tombs)
+    end,
+    {reply, {ok, DeletedCount > 0}, State#state{hlc = NewHlc}};
+
+handle_call({route_pattern_merge_crdt, Routes}, _From, #state{hlc = PrevHlc} = State) ->
+    PopId = workerd_rpc_config:pop_id(),
+    {Applied, Skipped, NewHlc} = lists:foldl(
+        fun(R, {App, Skip, HAcc}) when is_map(R) ->
+            RId = norm_filter(maps:get(<<"id">>, R, <<>>)),
+            case RId of
+                <<>> -> {App, Skip + 1, HAcc};
+                _ ->
+                    RHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, R, #{}), <<"remote">>),
+                    H1 = workerd_rpc_hlc:receive_hlc(HAcc, RHlc, PopId),
+                    Norm = R#{<<"id">> => RId, <<"hlc">> => RHlc},
+                    case merge_custom_route(Norm) of
+                        applied ->
+                            broadcast_sync({custom_route_crdt, Norm}),
+                            {App + 1, Skip, H1};
+                        skipped ->
+                            {App, Skip + 1, H1}
+                    end
+            end;
+           (_, Acc) -> Acc
+        end,
+        {0, 0, PrevHlc},
+        Routes
+    ),
+    {reply, #{<<"applied">> => Applied, <<"skipped">> => Skipped}, State#state{hlc = NewHlc}};
 
 handle_call({binding_register, Params}, _From, State) ->
     Spec = normalize_binding(Params),
@@ -598,6 +924,16 @@ handle_cast({sync_op, {route_upsert, Key, Route}}, State) ->
 handle_cast({sync_op, {route_delete, Key}}, State) ->
     ets:delete(?ROUTES_TAB, Key),
     {noreply, State};
+handle_cast({sync_op, {custom_domain_crdt, Domain}}, #state{hlc = PrevHlc} = State) ->
+    RemoteHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, Domain, #{}), <<"remote">>),
+    NewHlc = workerd_rpc_hlc:receive_hlc(PrevHlc, RemoteHlc, workerd_rpc_config:pop_id()),
+    _ = merge_custom_domain(Domain#{<<"hlc">> => RemoteHlc}),
+    {noreply, State#state{hlc = NewHlc}};
+handle_cast({sync_op, {custom_route_crdt, RouteRec}}, #state{hlc = PrevHlc} = State) ->
+    RemoteHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, RouteRec, #{}), <<"remote">>),
+    NewHlc = workerd_rpc_hlc:receive_hlc(PrevHlc, RemoteHlc, workerd_rpc_config:pop_id()),
+    _ = merge_custom_route(RouteRec#{<<"hlc">> => RemoteHlc}),
+    {noreply, State#state{hlc = NewHlc}};
 handle_cast({sync_op, {binding_register, Key, Spec}}, State) ->
     merge_binding(Key, Spec),
     {noreply, State};
@@ -953,8 +1289,10 @@ pull_snapshot_from(PeerPid) ->
             ok
     end.
 
-apply_snapshot(#{routes := Routes, bindings := Bindings, kv := KvEntries}) ->
+apply_snapshot(#{routes := Routes, bindings := Bindings, kv := KvEntries} = Snap) ->
     lists:foreach(fun({K, R}) -> merge_route(K, R) end, Routes),
+    lists:foreach(fun({_H, D}) -> _ = merge_custom_domain(D) end, maps:get(custom_domains, Snap, [])),
+    lists:foreach(fun({_Id, R}) -> _ = merge_custom_route(R) end, maps:get(custom_routes, Snap, [])),
     lists:foreach(fun({K, B}) -> merge_binding(K, B) end, Bindings),
     lists:foreach(fun(E) -> merge_kv(E) end, KvEntries),
     ok.
@@ -1066,6 +1404,424 @@ notify_federation_kv(Entry) ->
     case whereis(workerd_rpc_federation) of
         undefined -> ok;
         Pid -> gen_server:cast(Pid, {replicate_kv, [encode_kv_wire_entry(Entry)]})
+    end.
+
+notify_federation_routing(Domains, CustomRoutes) ->
+    case whereis(workerd_rpc_federation) of
+        undefined -> ok;
+        Pid -> gen_server:cast(Pid, {replicate_routing, Domains, CustomRoutes})
+    end.
+
+%%%===================================================================
+%%% Phase 6: Custom Domains, Custom Routes & Route Matching Helpers
+%%%===================================================================
+
+normalize_hostname(Raw) ->
+    S0 = string:lowercase(string:trim(workerd_rpc_config:to_binary(Raw))),
+    S1 = strip_url_scheme(S0),
+    S2 = case binary:split(S1, <<"/">>) of
+        [HostPort | _] -> HostPort;
+        _ -> S1
+    end,
+    strip_port(S2).
+
+strip_url_scheme(<<"https://", Rest/binary>>) -> Rest;
+strip_url_scheme(<<"http://", Rest/binary>>) -> Rest;
+strip_url_scheme(Bin) -> Bin.
+
+strip_port(<<"[", Rest/binary>>) ->
+    case binary:split(Rest, <<"]">>) of
+        [Ipv6, _] -> <<"[", Ipv6/binary, "]">>;
+        _ -> <<"[", Rest/binary>>
+    end;
+strip_port(HostPort) ->
+    case binary:split(HostPort, <<":">>) of
+        [Host, _Port] -> Host;
+        _ -> HostPort
+    end.
+
+normalize_request_path(Raw) ->
+    S0 = string:trim(workerd_rpc_config:to_binary(Raw)),
+    S1 = case binary:split(S0, <<"?">>) of
+        [P | _] -> P;
+        _ -> S0
+    end,
+    case S1 of
+        <<>> -> <<"/">>;
+        <<"/", _/binary>> -> S1;
+        _ -> <<"/", S1/binary>>
+    end.
+
+normalize_custom_domain(Params, Hostname, Worker, CreatedAt, Hlc) ->
+    Ns = norm_ns(maps:get(<<"namespace">>, Params, <<"default">>)),
+    ZoneName = workerd_rpc_config:to_binary(
+        maps:get(<<"zone_name">>, Params, maps:get(<<"zoneName">>, Params, infer_zone_name(Hostname)))
+    ),
+    TlsSecret = workerd_rpc_config:to_binary(
+        maps:get(<<"tls_secret">>, Params,
+            maps:get(<<"tls_secret_ref">>, Params,
+                maps:get(<<"tlsSecretRef">>, Params, <<>>)))
+    ),
+    OverrideDns = maps:get(<<"override_existing_dns">>, Params,
+                    maps:get(<<"overrideExistingDNS">>, Params, false)) =:= true,
+    Status = case norm_filter(maps:get(<<"status">>, Params, <<>>)) of
+        <<>> -> <<"active">>;
+        S -> S
+    end,
+    Id = case norm_filter(maps:get(<<"id">>, Params, <<>>)) of
+        <<>> -> <<"dom-", Hostname/binary>>;
+        GivenId -> GivenId
+    end,
+    #{
+        <<"id">> => Id,
+        <<"hostname">> => Hostname,
+        <<"worker">> => Worker,
+        <<"worker_name">> => Worker,
+        <<"namespace">> => Ns,
+        <<"zone_name">> => ZoneName,
+        <<"tls_secret">> => TlsSecret,
+        <<"tls_secret_ref">> => TlsSecret,
+        <<"override_existing_dns">> => OverrideDns,
+        <<"status">> => Status,
+        <<"created_at">> => CreatedAt,
+        <<"updated_at">> => erlang:system_time(millisecond),
+        <<"hlc">> => Hlc,
+        <<"deleted">> => false
+    }.
+
+format_public_domain(D) ->
+    Tls = maps:get(<<"tls_secret">>, D, maps:get(<<"tls_secret_ref">>, D, <<>>)),
+    Worker = maps:get(<<"worker">>, D, <<>>),
+    #{
+        <<"id">> => maps:get(<<"id">>, D, <<>>),
+        <<"hostname">> => maps:get(<<"hostname">>, D, <<>>),
+        <<"worker">> => Worker,
+        <<"worker_name">> => Worker,
+        <<"namespace">> => maps:get(<<"namespace">>, D, <<"default">>),
+        <<"zone_name">> => maps:get(<<"zone_name">>, D, <<>>),
+        <<"tls_secret">> => Tls,
+        <<"tls_secret_ref">> => Tls,
+        <<"override_existing_dns">> => maps:get(<<"override_existing_dns">>, D, false),
+        <<"status">> => maps:get(<<"status">>, D, <<"active">>),
+        <<"created_at">> => maps:get(<<"created_at">>, D, <<>>)
+    }.
+
+resolve_route_pattern_id(Params, Worker, Pattern) ->
+    case norm_filter(maps:get(<<"id">>, Params, <<>>)) of
+        <<>> ->
+            case find_active_route_by_worker_pattern(Worker, Pattern) of
+                {ok, Existing} ->
+                    {maps:get(<<"id">>, Existing), maps:get(<<"created_at">>, Existing, workerd_rpc_config:iso8601_now())};
+                not_found ->
+                    Rand = binary:encode_hex(crypto:strong_rand_bytes(8), lowercase),
+                    {<<"rt-", Rand/binary>>, workerd_rpc_config:iso8601_now()}
+            end;
+        GivenId ->
+            CreatedAt = case ets:lookup(?CUSTOM_ROUTES_TAB, GivenId) of
+                [{_, #{<<"created_at">> := CA}}] when CA =/= <<>> -> CA;
+                _ -> workerd_rpc_config:iso8601_now()
+            end,
+            {GivenId, CreatedAt}
+    end.
+
+find_active_route_by_worker_pattern(Worker, Pattern) ->
+    Matches = [
+        R || {_Id, R} <- ets:tab2list(?CUSTOM_ROUTES_TAB),
+        maps:get(<<"deleted">>, R, false) =/= true,
+        maps:get(<<"worker">>, R, <<>>) =:= Worker,
+        maps:get(<<"pattern">>, R, <<>>) =:= Pattern
+    ],
+    case Matches of
+        [First | _] -> {ok, First};
+        [] -> not_found
+    end.
+
+normalize_custom_route(Params, Id, Pattern, Worker, CreatedAt, Hlc) ->
+    Ns = norm_ns(maps:get(<<"namespace">>, Params, <<"default">>)),
+    ZoneName = workerd_rpc_config:to_binary(
+        maps:get(<<"zone_name">>, Params, maps:get(<<"zoneName">>, Params, <<>>))
+    ),
+    Priority = workerd_rpc_config:to_integer(maps:get(<<"priority">>, Params, 100), 100),
+    CustomDom = maps:get(<<"custom_domain">>, Params, maps:get(<<"customDomain">>, Params, false)) =:= true,
+    #{
+        <<"id">> => Id,
+        <<"pattern">> => Pattern,
+        <<"worker">> => Worker,
+        <<"worker_name">> => Worker,
+        <<"namespace">> => Ns,
+        <<"zone_name">> => ZoneName,
+        <<"priority">> => Priority,
+        <<"custom_domain">> => CustomDom,
+        <<"created_at">> => CreatedAt,
+        <<"updated_at">> => erlang:system_time(millisecond),
+        <<"hlc">> => Hlc,
+        <<"deleted">> => false
+    }.
+
+format_public_custom_route(R) ->
+    Worker = maps:get(<<"worker">>, R, <<>>),
+    #{
+        <<"id">> => maps:get(<<"id">>, R, <<>>),
+        <<"pattern">> => maps:get(<<"pattern">>, R, <<>>),
+        <<"worker">> => Worker,
+        <<"worker_name">> => Worker,
+        <<"namespace">> => maps:get(<<"namespace">>, R, <<"default">>),
+        <<"zone_name">> => maps:get(<<"zone_name">>, R, <<>>),
+        <<"priority">> => maps:get(<<"priority">>, R, 100),
+        <<"custom_domain">> => maps:get(<<"custom_domain">>, R, false),
+        <<"created_at">> => maps:get(<<"created_at">>, R, <<>>)
+    }.
+
+find_route_patterns_to_delete(<<>>, _Worker, <<>>) ->
+    [];
+find_route_patterns_to_delete(Id, Worker, _Pattern) when Id =/= <<>> ->
+    case ets:lookup(?CUSTOM_ROUTES_TAB, Id) of
+        [{_, R}] ->
+            case maps:get(<<"deleted">>, R, false) =/= true andalso
+                 (Worker =:= <<>> orelse maps:get(<<"worker">>, R, <<>>) =:= Worker) of
+                true -> [R];
+                false -> []
+            end;
+        [] ->
+            []
+    end;
+find_route_patterns_to_delete(<<>>, Worker, Pattern) ->
+    [
+        R || {_Id, R} <- ets:tab2list(?CUSTOM_ROUTES_TAB),
+        maps:get(<<"deleted">>, R, false) =/= true,
+        maps:get(<<"pattern">>, R, <<>>) =:= Pattern,
+        (Worker =:= <<>> orelse maps:get(<<"worker">>, R, <<>>) =:= Worker)
+    ].
+
+merge_custom_domain(Domain) ->
+    Hostname = normalize_hostname(maps:get(<<"hostname">>, Domain, <<>>)),
+    RemoteHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, Domain, #{}), <<"remote">>),
+    case ets:lookup(?CUSTOM_DOMAINS_TAB, Hostname) of
+        [{_, Local}] ->
+            LocalHlc = maps:get(<<"hlc">>, Local, #{}),
+            case workerd_rpc_hlc:compare(RemoteHlc, LocalHlc) of
+                gt ->
+                    ets:insert(?CUSTOM_DOMAINS_TAB, {Hostname, Domain}),
+                    applied;
+                _ ->
+                    skipped
+            end;
+        [] ->
+            ets:insert(?CUSTOM_DOMAINS_TAB, {Hostname, Domain}),
+            applied
+    end.
+
+merge_custom_route(RouteRec) ->
+    RId = maps:get(<<"id">>, RouteRec),
+    RemoteHlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, RouteRec, #{}), <<"remote">>),
+    case ets:lookup(?CUSTOM_ROUTES_TAB, RId) of
+        [{_, Local}] ->
+            LocalHlc = maps:get(<<"hlc">>, Local, #{}),
+            case workerd_rpc_hlc:compare(RemoteHlc, LocalHlc) of
+                gt ->
+                    ets:insert(?CUSTOM_ROUTES_TAB, {RId, RouteRec}),
+                    applied;
+                _ ->
+                    skipped
+            end;
+        [] ->
+            ets:insert(?CUSTOM_ROUTES_TAB, {RId, RouteRec}),
+            applied
+    end.
+
+match_custom_domain(<<>>) ->
+    not_found;
+match_custom_domain(Host) ->
+    case ets:whereis(?CUSTOM_DOMAINS_TAB) of
+        undefined -> not_found;
+        _ ->
+            case ets:lookup(?CUSTOM_DOMAINS_TAB, Host) of
+                [{_, D}] ->
+                    case maps:get(<<"deleted">>, D, false) of
+                        true -> not_found;
+                        false -> {ok, format_public_domain(D)}
+                    end;
+                [] ->
+                    not_found
+            end
+    end.
+
+match_custom_route(Host, Path) ->
+    Candidates = [
+        R || R <- route_pattern_list(),
+        matches_route_pattern(maps:get(<<"pattern">>, R, <<>>), Host, Path)
+    ],
+    case Candidates of
+        [Best | _] -> {ok, Best};
+        [] -> not_found
+    end.
+
+sort_custom_routes(Routes) ->
+    lists:sort(
+        fun(A, B) ->
+            route_sort_key(A) =< route_sort_key(B)
+        end,
+        Routes
+    ).
+
+route_sort_key(R) ->
+    Pattern = maps:get(<<"pattern">>, R, <<>>),
+    Prio = maps:get(<<"priority">>, R, 100),
+    {HostPat, PathPat} = split_route_pattern(Pattern),
+    HostWild = case binary:match(HostPat, <<"*">>) of nomatch -> 0; _ -> 1 end,
+    PathWild = case binary:match(PathPat, <<"*">>) of nomatch -> 0; _ -> 1 end,
+    HostLitLen = literal_len(HostPat),
+    PathLitLen = literal_len(PathPat),
+    {Prio, HostWild, -HostLitLen, PathWild, -PathLitLen, Pattern, maps:get(<<"id">>, R, <<>>)}.
+
+literal_len(Bin) ->
+    Parts = binary:split(Bin, <<"*">>, [global]),
+    lists:sum([byte_size(P) || P <- Parts]).
+
+split_route_pattern(RawPattern) ->
+    P0 = strip_url_scheme(string:trim(workerd_rpc_config:to_binary(RawPattern))),
+    case binary:split(P0, <<"/">>) of
+        [HostPat, PathRest] ->
+            {string:lowercase(strip_port(HostPat)), <<"/", PathRest/binary>>};
+        [HostPat] ->
+            {string:lowercase(strip_port(HostPat)), <<"/*">>}
+    end.
+
+matches_route_pattern(Pattern, Host, Path) ->
+    {HostPat, PathPat} = split_route_pattern(Pattern),
+    wildcard_match(HostPat, Host) andalso wildcard_match(PathPat, Path).
+
+wildcard_match(Pattern, Subject) ->
+    case binary:split(Pattern, <<"*">>, [global]) of
+        [Exact] ->
+            Subject =:= Exact;
+        [First | Rest] ->
+            Last = lists:last(Rest),
+            Middles = lists:droplast(Rest),
+            FLen = byte_size(First),
+            LLen = byte_size(Last),
+            SLen = byte_size(Subject),
+            case SLen >= FLen + LLen andalso
+                 binary:part(Subject, 0, FLen) =:= First andalso
+                 binary:part(Subject, SLen - LLen, LLen) =:= Last of
+                true ->
+                    MidSlice = binary:part(Subject, FLen, SLen - FLen - LLen),
+                    match_middle_segments(Middles, MidSlice);
+                false ->
+                    false
+            end
+    end.
+
+match_middle_segments([], _Slice) ->
+    true;
+match_middle_segments([<<>> | Rest], Slice) ->
+    match_middle_segments(Rest, Slice);
+match_middle_segments([Seg | Rest], Slice) ->
+    case binary:match(Slice, Seg) of
+        {Pos, Len} ->
+            NextStart = Pos + Len,
+            NextSlice = binary:part(Slice, NextStart, byte_size(Slice) - NextStart),
+            match_middle_segments(Rest, NextSlice);
+        nomatch ->
+            false
+    end.
+
+match_worker_subdomain(<<>>, _Path, _Opts) ->
+    not_found;
+match_worker_subdomain(Host, Path, Opts) ->
+    BaseDomain = resolve_base_domain(Opts),
+    case BaseDomain of
+        <<>> ->
+            case binary:split(Host, <<".">>, [global]) of
+                [Sub | Rest] when Sub =/= <<>>, length(Rest) >= 2 ->
+                    case route_resolve(Sub) of
+                        {ok, Route} ->
+                            {ok, Sub, maps:get(<<"namespace">>, Route, <<"default">>), Route};
+                        {error, not_found} ->
+                            not_found
+                    end;
+                _ ->
+                    not_found
+            end;
+        _ ->
+            Suffix = <<".", BaseDomain/binary>>,
+            SuffixLen = byte_size(Suffix),
+            HostLen = byte_size(Host),
+            case HostLen > SuffixLen andalso binary:part(Host, HostLen - SuffixLen, SuffixLen) =:= Suffix of
+                true ->
+                    Sub = binary:part(Host, 0, HostLen - SuffixLen),
+                    case Sub =/= <<>> andalso binary:match(Sub, <<".">>) =:= nomatch of
+                        true ->
+                            case route_resolve(Sub) of
+                                {ok, Route} ->
+                                    {ok, Sub, maps:get(<<"namespace">>, Route, <<"default">>), Route};
+                                {error, not_found} ->
+                                    case is_path_prefix_request(Path) of
+                                        true -> not_found;
+                                        false -> {ok, Sub, <<"default">>, null}
+                                    end
+                            end;
+                        false ->
+                            not_found
+                    end;
+                false ->
+                    not_found
+            end
+    end.
+
+resolve_base_domain(Opts) ->
+    case normalize_hostname(maps:get(<<"domain">>, Opts, maps:get(domain, Opts, <<>>))) of
+        <<>> ->
+            case normalize_hostname(workerd_rpc_config:public_domain()) of
+                <<>> ->
+                    normalize_hostname(workerd_rpc_config:pop_public_url());
+                D ->
+                    D
+            end;
+        D ->
+            D
+    end.
+
+is_path_prefix_request(Path) ->
+    case [P || P <- binary:split(Path, <<"/">>, [global]), P =/= <<>>] of
+        [<<"w">>, Worker | _] when Worker =/= <<>> -> true;
+        _ -> false
+    end.
+
+match_path_prefix(Path) ->
+    case [P || P <- binary:split(Path, <<"/">>, [global]), P =/= <<>>] of
+        [<<"w">>, Worker | Rest] when Worker =/= <<>> ->
+            Stripped = case Rest of
+                [] -> <<"/">>;
+                _ -> <<"/", (iolist_to_binary(lists:join(<<"/">>, Rest)))/binary>>
+            end,
+            case route_resolve(Worker) of
+                {ok, Route} ->
+                    {ok, Worker, maps:get(<<"namespace">>, Route, <<"default">>), Stripped, Route};
+                {error, not_found} ->
+                    {ok, Worker, <<"default">>, Stripped, null}
+            end;
+        _ ->
+            not_found
+    end.
+
+lookup_route_or_null(Ns, Worker) ->
+    case route_resolve(Ns, Worker) of
+        {ok, Route} -> Route;
+        {error, not_found} ->
+            case route_resolve(Worker) of
+                {ok, Route} -> Route;
+                {error, not_found} -> null
+            end
+    end.
+
+infer_zone_name(Hostname) ->
+    case binary:split(Hostname, <<".">>, [global]) of
+        Parts when length(Parts) >= 2 ->
+            LastTwo = lists:nthtail(length(Parts) - 2, Parts),
+            iolist_to_binary(lists:join(<<".">>, LastTwo));
+        _ ->
+            Hostname
     end.
 
 maybe_persist_kv_to_redis(Entry = {{Ns, Key}, _Val, Exp, _Hlc, _Del}) ->

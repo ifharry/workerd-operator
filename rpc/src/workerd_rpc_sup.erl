@@ -36,6 +36,8 @@ init([]) ->
         worker_spec(workerd_rpc_ratelimit),
         worker_spec(workerd_rpc_hyperdrive),
         worker_spec(workerd_rpc_cron),
+        worker_spec(workerd_native_bindings),
+        worker_spec(workerd_rpc_autoscaler),
         worker_spec(workerd_rpc_tcp),
         worker_spec(workerd_rpc_http)
     ],
