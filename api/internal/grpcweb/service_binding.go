@@ -49,59 +49,12 @@ func (h *Handler) registerBindingService() {
 	})
 }
 
-// enrichedCatalogResponse wraps pb.ListBindingCatalogResponse so binary protobuf encoding
-// uses the exact generated proto message while JSON encoding also surfaces the Phase 6
-// downstream configuration fields (requiresDownstream, downstreamConfigured, downstreamProvider, downstreamHint).
-type enrichedCatalogResponse struct {
-	*pb.ListBindingCatalogResponse
-	entries []model.BindingCatalogEntry
-}
-
-func (r *enrichedCatalogResponse) MarshalGRPCWebJSON() ([]byte, error) {
-	items := make([]map[string]any, 0, len(r.entries))
-	for _, e := range r.entries {
-		wTypes := e.WranglerTypes
-		if wTypes == nil {
-			wTypes = []string{}
-		}
-		methods := e.Methods
-		if methods == nil {
-			methods = []string{}
-		}
-		items = append(items, map[string]any{
-			"key":                  e.Key,
-			"name":                 e.Name,
-			"category":             e.Category,
-			"description":          e.Description,
-			"wranglerTypes":        wTypes,
-			"tomlBlock":            e.TomlBlock,
-			"helmFlag":             e.HelmFlag,
-			"enabled":              e.Enabled,
-			"backend":              e.Backend,
-			"workerCount":          e.WorkerCount,
-			"resourceCount":        e.ResourceCount,
-			"docsUrl":              e.DocsURL,
-			"methods":              methods,
-			"requiresDownstream":   e.RequiresDownstream,
-			"downstreamConfigured": e.DownstreamConfigured,
-			"downstreamProvider":   e.DownstreamProvider,
-			"downstreamHint":       e.DownstreamHint,
-		})
-	}
-	return json.Marshal(map[string]any{
-		"bindings":     items,
-		"totalCount":   r.GetTotalCount(),
-		"enabledCount": r.GetEnabledCount(),
-	})
-}
-
 func (h *Handler) bindingListCatalog(rc *rpcContext, req proto.Message) (proto.Message, error) {
 	in := req.(*pb.ListBindingCatalogRequest)
 	catFilter := strings.TrimSpace(in.GetCategory())
 
 	all := h.ui.BuildBindingCatalog(rc.ctx)
 	enabledCount := int32(0)
-	filteredModel := make([]model.BindingCatalogEntry, 0, len(all))
 	filteredProto := make([]*pb.BindingCatalogEntry, 0, len(all))
 
 	for _, e := range all {
@@ -114,31 +67,31 @@ func (h *Handler) bindingListCatalog(rc *rpcContext, req proto.Message) (proto.M
 		if in.GetOnlyEnabled() && !e.Enabled {
 			continue
 		}
-		filteredModel = append(filteredModel, e)
 		filteredProto = append(filteredProto, &pb.BindingCatalogEntry{
-			Key:           e.Key,
-			Name:          e.Name,
-			Category:      e.Category,
-			Description:   e.Description,
-			WranglerTypes: e.WranglerTypes,
-			TomlBlock:     e.TomlBlock,
-			HelmFlag:      e.HelmFlag,
-			Enabled:       e.Enabled,
-			Backend:       e.Backend,
-			WorkerCount:   int32(e.WorkerCount),
-			ResourceCount: int32(e.ResourceCount),
-			DocsUrl:       e.DocsURL,
-			Methods:       e.Methods,
+			Key:                  e.Key,
+			Name:                 e.Name,
+			Category:             e.Category,
+			Description:          e.Description,
+			WranglerTypes:        e.WranglerTypes,
+			TomlBlock:            e.TomlBlock,
+			HelmFlag:             e.HelmFlag,
+			Enabled:              e.Enabled,
+			Backend:              e.Backend,
+			WorkerCount:          int32(e.WorkerCount),
+			ResourceCount:        int32(e.ResourceCount),
+			DocsUrl:              e.DocsURL,
+			Methods:              e.Methods,
+			RequiresDownstream:   e.RequiresDownstream,
+			DownstreamConfigured: e.DownstreamConfigured,
+			DownstreamProvider:   e.DownstreamProvider,
+			DownstreamHint:       e.DownstreamHint,
 		})
 	}
 
-	return &enrichedCatalogResponse{
-		ListBindingCatalogResponse: &pb.ListBindingCatalogResponse{
-			Bindings:     filteredProto,
-			TotalCount:   int32(len(all)),
-			EnabledCount: enabledCount,
-		},
-		entries: filteredModel,
+	return &pb.ListBindingCatalogResponse{
+		Bindings:     filteredProto,
+		TotalCount:   int32(len(all)),
+		EnabledCount: enabledCount,
 	}, nil
 }
 
