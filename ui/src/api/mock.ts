@@ -5,6 +5,10 @@ import type {
   AuthUser,
   BindingTestRequest,
   BindingTestResponse,
+  BrandingConfig,
+  ClusterDetailResponse,
+  ClusterPopInfo,
+  ClustersResponse,
   CreateBindingRequest,
   CreateTokenResponse,
   CreateWorkerRequest,
@@ -25,6 +29,7 @@ import type {
   R2BackingConfig,
   R2BucketInfo,
   R2ObjectEntry,
+  RegionLagEntry,
   ReplicatedWorkerVersion,
   RpcStatusResponse,
   StorageBackendsResponse,
@@ -33,6 +38,7 @@ import type {
   WorkerDetail,
   WorkerSummary,
 } from './types';
+import { DEFAULT_BRANDING } from './types';
 
 const START_TIME = Date.now() - 4 * 3600 * 1000 - 27 * 60 * 1000;
 
@@ -59,6 +65,9 @@ interface MockState {
   popStatus: PopStatusResponse;
   replicatedVersions: ReplicatedWorkerVersion[];
   storageBackends: StorageBackendsResponse;
+  // Phase 5 Branding & Multi-Region Clusters
+  branding: BrandingConfig;
+  requestsByPop: Record<string, number>;
 }
 
 const HELLO_WORKER_CODE = `export default {
@@ -162,7 +171,7 @@ function createInitialState(): MockState {
         active_version_id: 'a7c0659e-b091-48be-9f92-e6431e4ba565',
         service_url: 'http://worker-hello-custom-binding.default.svc.cluster.local:8080',
         public_url: `${origin}/w/hello-custom-binding`,
-        origin_pop: 'pop-iad',
+        origin_pop: 'pop-us-east',
         crons: ['*/5 * * * *'],
         bindings: [
           { name: 'GREETING', type: 'plain_text', text: 'Hello from workerd-operator on Kubernetes!' },
@@ -176,8 +185,8 @@ function createInitialState(): MockState {
         message: 'Deployment ready (2/2 replicas)',
         modules: [{ name: 'index.js', type: 'esm', content: HELLO_WORKER_CODE }],
         versions: [
-          { id: 'a7c0659e-b091-48be-9f92-e6431e4ba565', number: 4, origin_pop: 'pop-iad', created_on: new Date(now - 6 * 60 * 1000).toISOString() },
-          { id: '4f18d21a-7c4e-41e0-98a4-12904ac8b001', number: 3, origin_pop: 'pop-lhr', created_on: new Date(now - 84 * 60 * 1000).toISOString() },
+          { id: 'a7c0659e-b091-48be-9f92-e6431e4ba565', number: 4, origin_pop: 'pop-us-east', created_on: new Date(now - 6 * 60 * 1000).toISOString() },
+          { id: '4f18d21a-7c4e-41e0-98a4-12904ac8b001', number: 3, origin_pop: 'pop-us-west', created_on: new Date(now - 84 * 60 * 1000).toISOString() },
         ],
         deployments: [
           {
@@ -204,7 +213,7 @@ function createInitialState(): MockState {
         active_version_id: 'e31b890f-9a21-4d33-bc19-0018a912cd41',
         service_url: 'http://worker-edge-auth-gateway.default.svc.cluster.local:8080',
         public_url: `${origin}/w/edge-auth-gateway`,
-        origin_pop: 'pop-iad',
+        origin_pop: 'pop-us-east',
         bindings: [
           { name: 'EDGE_REGION', type: 'plain_text', text: 'us-east-k8s-1' },
           { name: 'JWT_SECRET', type: 'secret_text' },
@@ -233,7 +242,7 @@ function createInitialState(): MockState {
         active_version_id: '77b12c9a-310e-4d19-b530-91a30f8e1201',
         service_url: 'http://worker-edge-storefront.default.svc.cluster.local:8080',
         public_url: `${origin}/w/edge-storefront`,
-        origin_pop: 'pop-lhr',
+        origin_pop: 'pop-us-west',
         bindings: [
           { name: 'ORDERS_DB', type: 'd1', databaseId: 'd1-orders-prod', databaseName: 'orders-db' },
           { name: 'MEDIA_BUCKET', type: 'r2_bucket', bucketName: 'media-assets' },
@@ -243,7 +252,7 @@ function createInitialState(): MockState {
         ],
         secret_names: [],
         updated_at: new Date(now - 52 * 60 * 1000).toISOString(),
-        message: 'Deployment ready (replicated from pop-lhr)',
+        message: 'Deployment ready (replicated from pop-us-west)',
         modules: [{ name: 'index.js', type: 'esm', content: STOREFRONT_WORKER_CODE }],
       },
     ],
@@ -261,7 +270,7 @@ function createInitialState(): MockState {
         active_version_id: '9c044fa1-552e-4f10-8102-772b0f3e1911',
         service_url: 'http://worker-webhook-fanout.default.svc.cluster.local:8080',
         public_url: `${origin}/w/webhook-fanout`,
-        origin_pop: 'pop-nrt',
+        origin_pop: 'pop-eu-west',
         bindings: [
           { name: 'EMAIL_QUEUE', type: 'queue', queueName: 'email-jobs' },
           { name: 'EVENTS', type: 'custom_pubsub', config: { namespace: 'webhooks' } },
@@ -479,8 +488,8 @@ function createInitialState(): MockState {
             {
               name: 'feature:banner',
               value: JSON.stringify({ enabled: true, text: 'Multi-POP Edge Federation Live' }),
-              origin_pop: 'pop-iad',
-              hlc: { wall_ms: now - 120000, logical: 2, pop_id: 'pop-iad' },
+              origin_pop: 'pop-us-east',
+              hlc: { wall_ms: now - 120000, logical: 2, pop_id: 'pop-us-east' },
             },
           ],
           [
@@ -488,8 +497,8 @@ function createInitialState(): MockState {
             {
               name: 'config:rate-limit',
               value: '{"rpm": 1200, "burst": 200}',
-              origin_pop: 'pop-lhr',
-              hlc: { wall_ms: now - 48000, logical: 0, pop_id: 'pop-lhr' },
+              origin_pop: 'pop-us-west',
+              hlc: { wall_ms: now - 48000, logical: 0, pop_id: 'pop-us-west' },
             },
           ],
           [
@@ -497,8 +506,8 @@ function createInitialState(): MockState {
             {
               name: 'pricing:currency-eur',
               value: '0.924',
-              origin_pop: 'pop-lhr',
-              hlc: { wall_ms: now - 19000, logical: 1, pop_id: 'pop-lhr' },
+              origin_pop: 'pop-us-west',
+              hlc: { wall_ms: now - 19000, logical: 1, pop_id: 'pop-us-west' },
             },
           ],
           [
@@ -506,8 +515,8 @@ function createInitialState(): MockState {
             {
               name: 'edge:canary-cohort',
               value: 'apac-beta-2026',
-              origin_pop: 'pop-nrt',
-              hlc: { wall_ms: now - 6500, logical: 0, pop_id: 'pop-nrt' },
+              origin_pop: 'pop-eu-west',
+              hlc: { wall_ms: now - 6500, logical: 0, pop_id: 'pop-eu-west' },
             },
           ],
         ]),
@@ -524,8 +533,8 @@ function createInitialState(): MockState {
               name: 'sess:9f21a0',
               value: '{"user":"alice@acme.io","role":"developer"}',
               expiration: Math.floor(now / 1000) + 3600,
-              origin_pop: 'pop-iad',
-              hlc: { wall_ms: now - 90000, logical: 0, pop_id: 'pop-iad' },
+              origin_pop: 'pop-us-east',
+              hlc: { wall_ms: now - 90000, logical: 0, pop_id: 'pop-us-east' },
             },
           ],
           [
@@ -534,8 +543,8 @@ function createInitialState(): MockState {
               name: 'sess:4c88b2',
               value: '{"user":"bob@acme.io","role":"viewer"}',
               expiration: Math.floor(now / 1000) + 1800,
-              origin_pop: 'pop-nrt',
-              hlc: { wall_ms: now - 31000, logical: 3, pop_id: 'pop-nrt' },
+              origin_pop: 'pop-eu-west',
+              hlc: { wall_ms: now - 31000, logical: 3, pop_id: 'pop-eu-west' },
             },
           ],
         ]),
@@ -621,7 +630,7 @@ function createInitialState(): MockState {
               etag: '551e9a81cc103f29',
               content_type: 'application/json',
               uploaded: new Date(now - 90 * 60 * 1000).toISOString(),
-              body: JSON.stringify({ snapshot: '2026-12-08', pops: ['pop-iad', 'pop-lhr', 'pop-nrt'] }, null, 2),
+              body: JSON.stringify({ snapshot: '2026-12-08', pops: ['pop-us-east', 'pop-us-west', 'pop-eu-west'] }, null, 2),
             },
           ],
         ]),
@@ -697,62 +706,62 @@ function createInitialState(): MockState {
     [
       'edge_requests',
       [
-        { dataset: 'edge_requests', timestamp_ms: now - 4000, indexes: ['edge-auth-gateway'], blobs: ['/v1/me', 'GET', 'pop-iad'], doubles: [200, 1.4] },
-        { dataset: 'edge_requests', timestamp_ms: now - 9500, indexes: ['edge-storefront'], blobs: ['/checkout', 'POST', 'pop-lhr'], doubles: [201, 4.8] },
-        { dataset: 'edge_requests', timestamp_ms: now - 16000, indexes: ['hello-custom-binding'], blobs: ['/', 'GET', 'pop-nrt'], doubles: [200, 0.9] },
-        { dataset: 'edge_requests', timestamp_ms: now - 24000, indexes: ['edge-auth-gateway'], blobs: ['/v1/token', 'POST', 'pop-iad'], doubles: [429, 0.5] },
+        { dataset: 'edge_requests', timestamp_ms: now - 4000, indexes: ['edge-auth-gateway'], blobs: ['/v1/me', 'GET', 'pop-us-east'], doubles: [200, 1.4] },
+        { dataset: 'edge_requests', timestamp_ms: now - 9500, indexes: ['edge-storefront'], blobs: ['/checkout', 'POST', 'pop-us-west'], doubles: [201, 4.8] },
+        { dataset: 'edge_requests', timestamp_ms: now - 16000, indexes: ['hello-custom-binding'], blobs: ['/', 'GET', 'pop-eu-west'], doubles: [200, 0.9] },
+        { dataset: 'edge_requests', timestamp_ms: now - 24000, indexes: ['edge-auth-gateway'], blobs: ['/v1/token', 'POST', 'pop-us-east'], doubles: [429, 0.5] },
       ],
     ],
   ]);
 
-  // Phase 4 Multi-POP Federation state (3 POPs)
+  // Phase 4 & 5 Multi-POP Federation state (East Coast Primary Ingress + West Coast + EU West Edge POPs)
   const popStatus: PopStatusResponse = {
-    pop_id: 'pop-iad',
-    region: 'us-east',
+    pop_id: 'pop-us-east',
+    region: 'us-east-1',
     priority: 100,
     public_url: origin,
     federation_enabled: true,
-    local_leader: 'workerd_rpc@workerd-rpc-0.workerd-system.svc.cluster.local',
+    local_leader: 'workerd_rpc@rpc-east-0.us-east-1.svc.cluster.local',
     is_local_leader: true,
-    local_term: 3,
-    global_leader_pop: 'pop-iad',
+    local_term: 4,
+    global_leader_pop: 'pop-us-east',
     is_global_leader: true,
-    global_term: 7,
+    global_term: 9,
     lease_expires_at_ms: now + 14500,
     peers: [
       {
-        id: 'pop-lhr',
-        region: 'eu-west',
-        endpoint: 'https://pop-lhr-rpc.edge.example.com:8081',
+        id: 'pop-us-west',
+        region: 'us-west-2',
+        endpoint: 'http://rpc-west.us-west-2.svc.cluster.local:8081',
         priority: 90,
         status: 'healthy',
-        latency_ms: 74,
-        last_seen_ms: now - 1200,
+        latency_ms: 38,
+        last_seen_ms: now - 900,
         is_global_leader: false,
         kv_digest: 'sha256:9f2a8c1e',
-        kv_lag_ms: 82,
+        kv_lag_ms: 42,
         replicated_versions: 4,
       },
       {
-        id: 'pop-nrt',
-        region: 'ap-northeast',
-        endpoint: 'https://pop-nrt-rpc.edge.example.com:8081',
+        id: 'pop-eu-west',
+        region: 'eu-west-2',
+        endpoint: 'http://rpc-eu.eu-west-2.svc.cluster.local:8081',
         priority: 80,
         status: 'healthy',
-        latency_ms: 148,
-        last_seen_ms: now - 1800,
+        latency_ms: 76,
+        last_seen_ms: now - 1400,
         is_global_leader: false,
         kv_digest: 'sha256:9f2a8c1e',
-        kv_lag_ms: 156,
+        kv_lag_ms: 84,
         replicated_versions: 4,
       },
     ],
     kv_stats: {
       entries: 6,
       tombstones: 1,
-      sync_count: 148,
+      sync_count: 248,
       digest: 'sha256:9f2a8c1e',
-      last_sync_ms: now - 2100,
+      last_sync_ms: now - 1200,
     },
     version_count: 4,
   };
@@ -763,8 +772,8 @@ function createInitialState(): MockState {
       namespace: 'default',
       version_id: 'a7c0659e-b091-48be-9f92-e6431e4ba565',
       format: 'esm',
-      origin_pop: 'pop-iad',
-      hlc: { wall_ms: now - 6 * 60 * 1000, logical: 1, pop_id: 'pop-iad' },
+      origin_pop: 'pop-us-east',
+      hlc: { wall_ms: now - 6 * 60 * 1000, logical: 1, pop_id: 'pop-us-east' },
       replicas: 2,
     },
     {
@@ -772,8 +781,8 @@ function createInitialState(): MockState {
       namespace: 'default',
       version_id: 'e31b890f-9a21-4d33-bc19-0018a912cd41',
       format: 'esm',
-      origin_pop: 'pop-iad',
-      hlc: { wall_ms: now - 28 * 60 * 1000, logical: 0, pop_id: 'pop-iad' },
+      origin_pop: 'pop-us-east',
+      hlc: { wall_ms: now - 28 * 60 * 1000, logical: 0, pop_id: 'pop-us-east' },
       replicas: 3,
     },
     {
@@ -781,8 +790,8 @@ function createInitialState(): MockState {
       namespace: 'default',
       version_id: '77b12c9a-310e-4d19-b530-91a30f8e1201',
       format: 'esm',
-      origin_pop: 'pop-lhr',
-      hlc: { wall_ms: now - 52 * 60 * 1000, logical: 2, pop_id: 'pop-lhr' },
+      origin_pop: 'pop-us-west',
+      hlc: { wall_ms: now - 52 * 60 * 1000, logical: 2, pop_id: 'pop-us-west' },
       replicas: 2,
     },
     {
@@ -790,8 +799,8 @@ function createInitialState(): MockState {
       namespace: 'default',
       version_id: '9c044fa1-552e-4f10-8102-772b0f3e1911',
       format: 'esm',
-      origin_pop: 'pop-nrt',
-      hlc: { wall_ms: now - 2 * 3600 * 1000, logical: 0, pop_id: 'pop-nrt' },
+      origin_pop: 'pop-eu-west',
+      hlc: { wall_ms: now - 2 * 3600 * 1000, logical: 0, pop_id: 'pop-eu-west' },
       replicas: 1,
     },
   ];
@@ -806,6 +815,15 @@ function createInitialState(): MockState {
     kv_redis_url: 'redis://redis-master.cache.svc.cluster.local:6379',
     d1_data_dir: '/data/d1',
     r2_data_dir: '/data/r2',
+  };
+
+  const branding: BrandingConfig = {
+    ...DEFAULT_BRANDING,
+    company_name: 'workerd-operator',
+    tagline: 'Multi-POP Edge Workers Control Plane',
+    primary_domain: 'edge.workerd.local',
+    accent_color: '#f6821f',
+    support_url: 'https://github.com/ifharry/workerd-operator',
   };
 
   return {
@@ -828,6 +846,12 @@ function createInitialState(): MockState {
     popStatus,
     replicatedVersions,
     storageBackends,
+    branding,
+    requestsByPop: {
+      'pop-us-east': 18420,
+      'pop-us-west': 14290,
+      'pop-eu-west': 6810,
+    },
   };
 }
 
@@ -935,6 +959,8 @@ export const mockApi = {
       popStatus: { ...s.popStatus, lease_expires_at_ms: Date.now() + 13200 },
       replicatedVersions: [...s.replicatedVersions],
       storageBackends: { ...s.storageBackends },
+      branding: { ...s.branding },
+      clusters: this.getClustersSync(),
     };
   },
 
@@ -1059,12 +1085,26 @@ export const mockApi = {
 
     s.hitCounter += 1;
     const path = req.path.startsWith('/') ? req.path : `/${req.path}`;
+    const hdrEntries = Object.entries(req.headers ?? {});
+    const regionHdr = hdrEntries.find(([k]) => k.toLowerCase() === 'x-client-region')?.[1]?.toLowerCase() || '';
+    const servedPop =
+      regionHdr.includes('west') && !regionHdr.includes('eu')
+        ? { id: 'pop-us-west', region: 'us-west-2', role: 'edge', vip: '203.0.113.10', rtt: '38' }
+        : regionHdr.includes('eu')
+          ? { id: 'pop-eu-west', region: 'eu-west-2', role: 'edge', vip: '203.0.113.10', rtt: '76' }
+          : { id: 'pop-us-east', region: 'us-east-1', role: 'primary_ingress', vip: '198.51.100.10', rtt: '4' };
+
+    s.requestsByPop[servedPop.id] = (s.requestsByPop[servedPop.id] ?? 0) + 1;
+
     const payload =
       path === '/health'
-        ? { ok: true, worker: name, pop: s.popStatus.pop_id }
+        ? { ok: true, worker: name, pop: servedPop.id, region: servedPop.region }
         : {
             worker: name,
-            pop: s.popStatus.pop_id,
+            pop: servedPop.id,
+            region: servedPop.region,
+            ingressRole: servedPop.role,
+            anycastDomain: s.branding.primary_domain || 'edge.workerd.local',
             method: req.method.toUpperCase(),
             path,
             hits: s.hitCounter,
@@ -1081,7 +1121,7 @@ export const mockApi = {
         request: { method: req.method.toUpperCase(), url: `${w.public_url}${path}`, headers: req.headers },
         response: { status: 200 },
       },
-      logs: [{ level: 'log', message: [`[${name}] ${req.method.toUpperCase()} ${path} (${duration_ms}ms)`], timestamp: Date.now() }],
+      logs: [{ level: 'log', message: [`[${name}] ${req.method.toUpperCase()} ${path} via ${servedPop.id} (${duration_ms}ms)`], timestamp: Date.now() }],
       exceptions: [],
     };
     const list = s.logs.get(name) ?? [];
@@ -1093,7 +1133,12 @@ export const mockApi = {
       headers: {
         'content-type': 'application/json; charset=utf-8',
         'x-workerd-worker': name,
-        'x-workerd-pop': s.popStatus.pop_id,
+        'x-anycast-ip': servedPop.vip,
+        'x-served-by-pop': servedPop.id,
+        'x-pop-region': servedPop.region,
+        'x-ingress-role': servedPop.role,
+        'x-anycast-failover': 'false',
+        'x-edge-rtt-ms': servedPop.rtt,
       },
       body: JSON.stringify(payload, null, 2),
       duration_ms,
@@ -1615,5 +1660,305 @@ export const mockApi = {
       last_seen_ms: Date.now(),
     }));
     return { ...s.popStatus };
+  },
+
+  /* ==================== Phase 5 Branding ==================== */
+  getBrandingSync(): BrandingConfig {
+    return { ...getState().branding };
+  },
+
+  async getBranding(): Promise<BrandingConfig> {
+    return { ...getState().branding };
+  },
+
+  async updateBranding(cfg: BrandingConfig): Promise<BrandingConfig> {
+    await delay(110);
+    const s = getState();
+    s.branding = { ...s.branding, ...cfg };
+    return { ...s.branding };
+  },
+
+  /* ==================== Phase 5 Clusters & Inter-Region Lag ==================== */
+  getClustersSync(): ClustersResponse {
+    const s = getState();
+    const now = Date.now();
+    const leaderId = s.popStatus.global_leader_pop || 'pop-us-east';
+    const domain = s.branding.primary_domain || 'edge.workerd.local';
+    const vips = ['198.51.100.10', '203.0.113.10'];
+
+    const storageEast = {
+      kv: s.storageBackends.kv,
+      r2: 'filesystem',
+      d1: s.storageBackends.d1,
+      do: 'ets',
+      queues: s.storageBackends.queues,
+    };
+    const storageWest = {
+      kv: s.storageBackends.kv,
+      r2: 'filesystem',
+      d1: s.storageBackends.d1,
+      do: 'ets',
+      queues: s.storageBackends.queues,
+    };
+    const storageEu = {
+      kv: s.storageBackends.kv,
+      r2: 's3',
+      d1: s.storageBackends.d1,
+      do: 'redis',
+      queues: s.storageBackends.queues,
+    };
+
+    const peerWest = s.popStatus.peers.find((p) => p.id === 'pop-us-west');
+    const peerEu = s.popStatus.peers.find((p) => p.id === 'pop-eu-west');
+    const westRtt = peerWest?.latency_ms ?? 38;
+    const westKvLag = peerWest?.kv_lag_ms ?? 42;
+    const euRtt = peerEu?.latency_ms ?? 76;
+    const euKvLag = peerEu?.kv_lag_ms ?? 84;
+
+    const eastCluster: ClusterPopInfo = {
+      pop_id: 'pop-us-east',
+      name: 'US East (Virginia)',
+      region: 'us-east-1',
+      coast: 'east',
+      role: 'primary_ingress',
+      status: 'healthy',
+      public_url: `https://us-east.${domain}`,
+      api_url: 'http://localhost:8788',
+      anycast_ips: vips,
+      is_global_leader: leaderId === 'pop-us-east',
+      global_leader_pop: leaderId,
+      global_term: s.popStatus.global_term,
+      intra_pop_leader: 'workerd_rpc@rpc-east-0.us-east-1.svc.cluster.local',
+      is_local_leader: true,
+      local_term: s.popStatus.local_term,
+      lease_expires_at_ms: now + 14200,
+      erlang_nodes: [
+        'workerd_rpc@rpc-east-0.us-east-1.svc.cluster.local',
+        'workerd_rpc@rpc-east-1.us-east-1.svc.cluster.local',
+      ],
+      workerd_healthy: true,
+      active_workers: s.workers.size,
+      replicated_versions: s.replicatedVersions.length,
+      kv_keys: s.popStatus.kv_stats.entries,
+      storage_backends: storageEast,
+      lag_behind_leader_ms: leaderId === 'pop-us-east' ? 0 : westRtt,
+      kv_lag_ms: leaderId === 'pop-us-east' ? 0 : westKvLag,
+      version_lag_ms: leaderId === 'pop-us-east' ? 0 : westRtt + 5,
+      hlc_drift_ms: 0,
+      peers: [
+        {
+          pop_id: 'pop-us-west',
+          region: 'us-west-2',
+          url: 'http://rpc-west:8081',
+          status: peerWest?.status ?? 'healthy',
+          rtt_ms: westRtt,
+          kv_lag_ms: westKvLag,
+          kv_pending_keys: 0,
+          hlc_drift_ms: 2,
+          version_lag_ms: westRtt + 6,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 900,
+        },
+        {
+          pop_id: 'pop-eu-west',
+          region: 'eu-west-2',
+          url: 'http://rpc-eu:8081',
+          status: peerEu?.status ?? 'healthy',
+          rtt_ms: euRtt,
+          kv_lag_ms: euKvLag,
+          kv_pending_keys: 0,
+          hlc_drift_ms: 4,
+          version_lag_ms: euRtt + 9,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 1400,
+        },
+      ],
+    };
+
+    const westCluster: ClusterPopInfo = {
+      pop_id: 'pop-us-west',
+      name: 'US West (Oregon)',
+      region: 'us-west-2',
+      coast: 'west',
+      role: 'edge',
+      status: peerWest?.status ?? 'healthy',
+      public_url: `https://us-west.${domain}`,
+      api_url: 'http://localhost:8789',
+      anycast_ips: vips,
+      is_global_leader: leaderId === 'pop-us-west',
+      global_leader_pop: leaderId,
+      global_term: s.popStatus.global_term,
+      intra_pop_leader: 'workerd_rpc@rpc-west-0.us-west-2.svc.cluster.local',
+      is_local_leader: true,
+      local_term: 3,
+      lease_expires_at_ms: now + 13900,
+      erlang_nodes: [
+        'workerd_rpc@rpc-west-0.us-west-2.svc.cluster.local',
+        'workerd_rpc@rpc-west-1.us-west-2.svc.cluster.local',
+      ],
+      workerd_healthy: true,
+      active_workers: s.workers.size,
+      replicated_versions: s.replicatedVersions.length,
+      kv_keys: s.popStatus.kv_stats.entries,
+      storage_backends: storageWest,
+      lag_behind_leader_ms: leaderId === 'pop-us-west' ? 0 : westKvLag,
+      kv_lag_ms: leaderId === 'pop-us-west' ? 0 : westKvLag,
+      version_lag_ms: leaderId === 'pop-us-west' ? 0 : westRtt + 6,
+      hlc_drift_ms: 2,
+      peers: [
+        {
+          pop_id: 'pop-us-east',
+          region: 'us-east-1',
+          url: 'http://rpc-east:8081',
+          status: 'healthy',
+          rtt_ms: westRtt + 1,
+          kv_lag_ms: westKvLag + 2,
+          kv_pending_keys: 0,
+          hlc_drift_ms: -2,
+          version_lag_ms: westRtt + 5,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 850,
+        },
+        {
+          pop_id: 'pop-eu-west',
+          region: 'eu-west-2',
+          url: 'http://rpc-eu:8081',
+          status: peerEu?.status ?? 'healthy',
+          rtt_ms: 112,
+          kv_lag_ms: 124,
+          kv_pending_keys: 0,
+          hlc_drift_ms: 5,
+          version_lag_ms: 128,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 1700,
+        },
+      ],
+    };
+
+    const euCluster: ClusterPopInfo = {
+      pop_id: 'pop-eu-west',
+      name: 'EU West (London)',
+      region: 'eu-west-2',
+      coast: 'eu',
+      role: 'edge',
+      status: peerEu?.status ?? 'healthy',
+      public_url: `https://eu-west.${domain}`,
+      api_url: 'http://localhost:8790',
+      anycast_ips: vips,
+      is_global_leader: leaderId === 'pop-eu-west',
+      global_leader_pop: leaderId,
+      global_term: s.popStatus.global_term,
+      intra_pop_leader: 'workerd_rpc@rpc-eu-0.eu-west-2.svc.cluster.local',
+      is_local_leader: true,
+      local_term: 2,
+      lease_expires_at_ms: now + 13500,
+      erlang_nodes: ['workerd_rpc@rpc-eu-0.eu-west-2.svc.cluster.local'],
+      workerd_healthy: true,
+      active_workers: s.workers.size,
+      replicated_versions: s.replicatedVersions.length,
+      kv_keys: s.popStatus.kv_stats.entries,
+      storage_backends: storageEu,
+      lag_behind_leader_ms: leaderId === 'pop-eu-west' ? 0 : euKvLag,
+      kv_lag_ms: leaderId === 'pop-eu-west' ? 0 : euKvLag,
+      version_lag_ms: leaderId === 'pop-eu-west' ? 0 : euRtt + 9,
+      hlc_drift_ms: 4,
+      peers: [
+        {
+          pop_id: 'pop-us-east',
+          region: 'us-east-1',
+          url: 'http://rpc-east:8081',
+          status: 'healthy',
+          rtt_ms: euRtt,
+          kv_lag_ms: euKvLag,
+          kv_pending_keys: 0,
+          hlc_drift_ms: -4,
+          version_lag_ms: euRtt + 8,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 1300,
+        },
+        {
+          pop_id: 'pop-us-west',
+          region: 'us-west-2',
+          url: 'http://rpc-west:8081',
+          status: peerWest?.status ?? 'healthy',
+          rtt_ms: 114,
+          kv_lag_ms: 129,
+          kv_pending_keys: 0,
+          hlc_drift_ms: -3,
+          version_lag_ms: 132,
+          version_parity: true,
+          missing_versions: 0,
+          last_sync_ms: now - 1900,
+        },
+      ],
+    };
+
+    const clusters = [eastCluster, westCluster, euCluster];
+    const lag_matrix: RegionLagEntry[] = [];
+    for (const c of clusters) {
+      for (const p of c.peers) {
+        lag_matrix.push({
+          from_pop: c.pop_id,
+          from_region: c.region,
+          to_pop: p.pop_id,
+          to_region: p.region,
+          rtt_ms: p.rtt_ms,
+          kv_lag_ms: p.kv_lag_ms,
+          version_lag_ms: p.version_lag_ms,
+          hlc_drift_ms: p.hlc_drift_ms,
+          version_parity: p.version_parity,
+          missing_versions: p.missing_versions ?? 0,
+          status: p.status,
+        });
+      }
+    }
+
+    const healthyCount = clusters.filter((c) => c.status === 'healthy').length;
+    return {
+      primary_ingress_pop: 'pop-us-east',
+      single_domain: domain,
+      anycast: {
+        enabled: true,
+        vips,
+        single_domain: domain,
+        primary_ingress_pop: 'pop-us-east',
+        router_url: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8787',
+        healthy_pops: healthyCount,
+        total_pops: clusters.length,
+        routing_policy: 'East Coast Primary Ingress + Geo-Nearest Data Plane',
+        requests_by_pop: { ...s.requestsByPop },
+      },
+      clusters,
+      lag_matrix,
+      measured_at_ms: now,
+    };
+  },
+
+  async getClusters(): Promise<ClustersResponse> {
+    return this.getClustersSync();
+  },
+
+  getClusterDetailSync(popId: string): ClusterDetailResponse | null {
+    const all = this.getClustersSync();
+    const cluster = all.clusters.find((c) => c.pop_id === popId);
+    if (!cluster) return null;
+    return {
+      cluster,
+      anycast: all.anycast,
+      lag_from_pop: all.lag_matrix.filter((e) => e.from_pop === popId),
+      lag_to_pop: all.lag_matrix.filter((e) => e.to_pop === popId),
+      versions: [...getState().replicatedVersions],
+    };
+  },
+
+  async getClusterDetail(popId: string): Promise<ClusterDetailResponse> {
+    const detail = this.getClusterDetailSync(popId);
+    if (!detail) throw new Error(`Cluster POP "${popId}" not found`);
+    return detail;
   },
 };

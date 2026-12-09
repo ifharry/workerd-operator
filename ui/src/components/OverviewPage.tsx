@@ -1,17 +1,29 @@
 import { useState } from 'react';
 import {
-  Activity,
-  ArrowUpRight,
-  Boxes,
-  Cpu,
-  ExternalLink,
-  Layers,
-  Network,
-  Plus,
-  Server,
-  Terminal,
-} from 'lucide-react';
+  Badge,
+  Button,
+  Empty,
+  InlineCopyText,
+  LayerCard,
+  Surface,
+  Table,
+  Tabs,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowUpRightIcon,
+  BroadcastIcon,
+  CpuIcon,
+  CubeIcon,
+  GlobeHemisphereWestIcon,
+  HardDrivesIcon,
+  PlusIcon,
+  StackIcon,
+  TerminalWindowIcon,
+} from '@phosphor-icons/react';
 import type {
+  BrandingConfig,
+  ClustersResponse,
   CustomBinding,
   HealthResponse,
   RpcStatusResponse,
@@ -23,23 +35,29 @@ import { formatUptime, shortVersion } from '../utils/format';
 import { CopyButton } from './CopyButton';
 
 interface OverviewPageProps {
+  branding: BrandingConfig;
   health: HealthResponse | null;
   rpcStatus: RpcStatusResponse | null;
   storageBackends: StorageBackendsResponse | null;
+  clustersData: ClustersResponse | null;
   workers: WorkerSummary[];
   bindings: CustomBinding[];
   onSelectWorker: (name: string) => void;
+  onSelectCluster: (popId: string) => void;
   onOpenDeployDrawer: () => void;
-  onNavigate: (page: 'workers' | 'bindings' | 'resources') => void;
+  onNavigate: (page: 'workers' | 'bindings' | 'resources' | 'clusters') => void;
 }
 
 export function OverviewPage({
+  branding,
   health,
   rpcStatus,
   storageBackends,
+  clustersData,
   workers,
   bindings,
   onSelectWorker,
+  onSelectCluster,
   onOpenDeployDrawer,
   onNavigate,
 }: OverviewPageProps) {
@@ -70,6 +88,19 @@ export function OverviewPage({
   const otpRelease = rpcInfo?.otp_release || health?.rpc?.otp_release || '29';
   const connectedNodes = rpcInfo?.connected_nodes?.length ? rpcInfo.connected_nodes : [rpcNode];
   const etsRoutes = rpcStatus?.routes ?? [];
+
+  const anycast = clustersData?.anycast;
+  const clusters = clustersData?.clusters ?? [];
+  const eastWestLag = clustersData?.lag_matrix?.find(
+    (e) =>
+      (e.from_pop.includes('east') && e.to_pop.includes('west')) ||
+      (e.from_region.includes('east') && e.to_region.includes('west'))
+  );
+  const singleDomain =
+    anycast?.single_domain ||
+    clustersData?.single_domain ||
+    branding.primary_domain ||
+    'edge.workerd.local';
 
   const loginSnippet = `# Tokenless OAuth 2.0 + PKCE login (recommended)
 export CLOUDFLARE_API_BASE_URL="${apiBaseUrl}"
@@ -118,450 +149,583 @@ type = "custom_echo"`;
         : tomlSnippet;
 
   return (
-    <>
-      {/* Live Status KPI Cards */}
-      <div className="kpi-grid">
-        <div className="kpi-card" style={{ '--kpi-accent': '#f6821f' } as React.CSSProperties}>
-          <div className="kpi-top">
-            <span>Cluster Mode</span>
-            <div className="kpi-icon">
-              <Server size={16} />
-            </div>
+    <div className="grid gap-6">
+      {/* Top KPI Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Surface className="grid gap-3 rounded-xl px-5 py-4 ring ring-kumo-line">
+          <div className="flex items-center justify-between gap-2">
+            <Text variant="secondary" size="sm">
+              Cluster runtime
+            </Text>
+            <HardDrivesIcon size={17} className="text-kumo-brand" />
           </div>
-          <div className="kpi-value">{clusterMode}</div>
-          <div className="kpi-meta">
-            <span className={`badge ${health?.status === 'ok' ? 'badge-green' : 'badge-amber'}`}>
-              <span className={`dot ${health?.status === 'ok' ? 'dot-green' : 'dot-amber'}`} />
-              {health?.status === 'ok' ? 'Control Plane Healthy' : 'Checking...'}
-            </span>
+          <Text as="p" variant="heading" size="lg">
+            {clusterMode}
+          </Text>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={health?.status === 'ok' ? 'success' : 'warning'}>
+              {health?.status === 'ok' ? 'Control plane healthy' : 'Checking'}
+            </Badge>
             {health?.wrangler?.subdomain && (
-              <span className="mono text-xs text-muted">{health.wrangler.subdomain}</span>
+              <span className="font-mono text-xs text-kumo-subtle">{health.wrangler.subdomain}</span>
             )}
           </div>
-        </div>
+        </Surface>
 
-        <div className="kpi-card" style={{ '--kpi-accent': '#38bdf8' } as React.CSSProperties}>
-          <div className="kpi-top">
-            <span>Erlang/OTP RPC Hub</span>
-            <div className="kpi-icon">
-              <Network size={16} />
-            </div>
+        <Surface className="grid gap-3 rounded-xl px-5 py-4 ring ring-kumo-line">
+          <div className="flex items-center justify-between gap-2">
+            <Text variant="secondary" size="sm">
+              Erlang/OTP RPC hub
+            </Text>
+            <CpuIcon size={17} className="text-kumo-info" />
           </div>
-          <div className="kpi-value">{rpcConnected ? `OTP ${otpRelease}` : 'Offline'}</div>
-          <div className="kpi-meta">
-            <span className={`badge ${rpcConnected ? 'badge-blue' : 'badge-red'}`}>
-              <span className={`dot ${rpcConnected ? 'dot-green dot-pulse' : 'dot-red'}`} />
-              {rpcConnected ? `${connectedNodes.length} node${connectedNodes.length > 1 ? 's' : ''} online` : 'Disconnected'}
-            </span>
+          <Text as="p" variant="heading" size="lg">
+            {rpcConnected ? `OTP ${otpRelease}` : 'Offline'}
+          </Text>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={rpcConnected ? 'info' : 'error'}>
+              {rpcConnected
+                ? `${connectedNodes.length} node${connectedNodes.length > 1 ? 's' : ''} online`
+                : 'Disconnected'}
+            </Badge>
             {rpcInfo?.uptime_ms && (
-              <span className="mono text-xs text-muted">up {formatUptime(rpcInfo.uptime_ms)}</span>
+              <span className="font-mono text-xs text-kumo-subtle">
+                up {formatUptime(rpcInfo.uptime_ms)}
+              </span>
             )}
           </div>
-        </div>
+        </Surface>
 
-        <div
-          className="kpi-card"
-          style={{ '--kpi-accent': '#10b981', cursor: 'pointer' } as React.CSSProperties}
+        <button
+          type="button"
           onClick={() => onNavigate('workers')}
+          className="grid gap-3 rounded-xl bg-kumo-base px-5 py-4 text-left ring ring-kumo-line hover:bg-kumo-elevated cursor-pointer"
         >
-          <div className="kpi-top">
-            <span>Deployed Workers</span>
-            <div className="kpi-icon">
-              <Boxes size={16} />
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <Text variant="secondary" size="sm">
+              Deployed Workers
+            </Text>
+            <CubeIcon size={17} className="text-kumo-success" />
           </div>
-          <div className="kpi-value">{workers.length}</div>
-          <div className="kpi-meta">
-            <span className="badge badge-green">{readyWorkers} Ready</span>
-            <span className="text-xs text-muted mono">
+          <Text as="p" variant="heading" size="lg">
+            {workers.length}
+          </Text>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="success">{readyWorkers} ready</Badge>
+            <span className="font-mono text-xs text-kumo-subtle">
               {rpcInfo?.active_routes ?? etsRoutes.length} ETS routes
             </span>
           </div>
-        </div>
+        </button>
 
-        <div
-          className="kpi-card"
-          style={{ '--kpi-accent': '#a78bfa', cursor: 'pointer' } as React.CSSProperties}
+        <button
+          type="button"
           onClick={() => onNavigate('bindings')}
+          className="grid gap-3 rounded-xl bg-kumo-base px-5 py-4 text-left ring ring-kumo-line hover:bg-kumo-elevated cursor-pointer"
         >
-          <div className="kpi-top">
-            <span>Custom Bindings</span>
-            <div className="kpi-icon">
-              <Layers size={16} />
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <Text variant="secondary" size="sm">
+              Custom Bindings
+            </Text>
+            <StackIcon size={17} className="text-kumo-subtle" />
           </div>
-          <div className="kpi-value">{bindings.length}</div>
-          <div className="kpi-meta">
-            <span className="badge badge-purple">{crdBindings} CRD</span>
-            <span className="badge badge-slate">{builtinBindings} Built-in</span>
+          <Text as="p" variant="heading" size="lg">
+            {bindings.length}
+          </Text>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="purple">{crdBindings} CRD</Badge>
+            <Badge variant="secondary">{builtinBindings} built-in</Badge>
           </div>
-        </div>
+        </button>
       </div>
 
-      {/* Main Split: Erlang RPC Topology + Wrangler Quickstart */}
-      <div className="grid-sidebar-split">
-        {/* Erlang RPC Node Topology & ETS Routes */}
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                <Cpu size={16} color="#38bdf8" />
-                Erlang/OTP RPC Node Topology
-              </h2>
-              <p className="card-subtitle">
-                Fault-isolated TCP :9090 control-plane &amp; HTTP :8081 workerd binding bridge
-              </p>
-            </div>
-            <span className={`badge ${rpcConnected ? 'badge-green' : 'badge-red'}`}>
-              <span className={`dot ${rpcConnected ? 'dot-green dot-pulse' : 'dot-red'}`} />
-              {rpcConnected ? 'Connected' : 'Unreachable'}
+      {/* East / West Coast Anycast Status Summary */}
+      <LayerCard>
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="h-lh flex items-center text-kumo-brand">
+              <BroadcastIcon size={17} weight="fill" />
+            </span>
+            <Text as="h2" variant="heading">
+              East &amp; West Coast Anycast edge summary
+            </Text>
+            <Badge variant="success">
+              {anycast?.healthy_pops ?? clusters.length}/{anycast?.total_pops ?? Math.max(1, clusters.length)} POPs healthy
+            </Badge>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<GlobeHemisphereWestIcon size={14} />}
+            onClick={() => onNavigate('clusters')}
+          >
+            Open clusters &amp; region lag
+          </Button>
+        </LayerCard.Secondary>
+
+        <LayerCard.Primary className="grid gap-4 px-5 py-4 lg:grid-cols-4">
+          <div className="grid gap-1 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3">
+            <Text variant="secondary" size="xs">
+              Single global domain
+            </Text>
+            <InlineCopyText value={singleDomain} className="font-mono text-[0.9em] font-medium text-kumo-strong">
+              {singleDomain}
+            </InlineCopyText>
+            <span className="font-mono text-xs text-kumo-subtle">
+              VIPs: {(anycast?.vips ?? ['198.51.100.10', '203.0.113.10']).join(', ')}
             </span>
           </div>
 
-          <div className="card-body">
-            <div className="topology-strip">
-              <div className="topo-node">
-                <div className="topo-node-title">
-                  <span>workerd-api</span>
-                  <span className="badge badge-orange">Go :8787</span>
-                </div>
-                <div className="topo-node-sub">/client/v4 • /api/v1 • /w/*</div>
-                <div className="text-xs text-muted">Wrangler v4 + Edge Gateway</div>
-              </div>
-
-              <div className="topo-node highlight">
-                <div className="topo-node-title">
-                  <span>workerd-rpc</span>
-                  <span className="badge badge-blue">OTP {otpRelease}</span>
-                </div>
-                <div className="topo-node-sub" title={rpcNode}>
-                  {rpcNode}
-                </div>
-                <div className="text-xs text-muted">
-                  TCP :9090 JSON-RPC • HTTP :8081
-                </div>
-              </div>
-
-              <div className="topo-node">
-                <div className="topo-node-title">
-                  <span>workerd Pods</span>
-                  <span className="badge badge-green">{readyWorkers}/{workers.length} Ready</span>
-                </div>
-                <div className="topo-node-sub">cloudflare/workerd :8080</div>
-                <div className="text-xs text-muted">Wrapped proxy bindings + Tail</div>
-              </div>
+          <div className="grid gap-1 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3">
+            <Text variant="secondary" size="xs">
+              Primary ingress &amp; failover
+            </Text>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="orange" className="font-mono text-xs">
+                {anycast?.primary_ingress_pop || 'pop-us-east'}
+              </Badge>
+              <Badge variant="secondary">Main Ingress</Badge>
             </div>
-
-            <div className="metrics-bar">
-              <div className="metric-cell">
-                <span className="metric-label">Erlang Processes</span>
-                <span className="metric-val">{rpcInfo?.processes ?? health?.rpc?.processes ?? '—'}</span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">ETS Worker Routes</span>
-                <span className="metric-val">{rpcInfo?.active_routes ?? etsRoutes.length}</span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">Registered Bindings</span>
-                <span className="metric-val">{rpcInfo?.registered_bindings ?? bindings.length}</span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">Live Tail Subscribers</span>
-                <span className="metric-val">{rpcInfo?.tail_subscribers ?? 0}</span>
-              </div>
-            </div>
-
-            {storageBackends && (
-              <div style={{ marginBottom: 14 }}>
-                <div className="flex-between" style={{ marginBottom: 6 }}>
-                  <span className="text-xs text-muted">Active Storage Backends</span>
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-ghost"
-                    onClick={() => onNavigate('resources')}
-                  >
-                    Configure R2 / Explorer <ArrowUpRight size={12} />
-                  </button>
-                </div>
-                <div className="flex-wrap">
-                  <span className="badge badge-green mono">KV: {storageBackends.kv}</span>
-                  <span className="badge badge-blue mono">R2: {storageBackends.r2}</span>
-                  <span className="badge badge-purple mono">D1: {storageBackends.d1}</span>
-                  <span className="badge badge-orange mono">DO: {storageBackends.do}</span>
-                  <span className="badge badge-slate mono">Queues: {storageBackends.queues}</span>
-                </div>
-              </div>
-            )}
-
-            {connectedNodes.length > 0 && (
-              <div style={{ marginBottom: 14 }}>
-                <div className="text-xs text-muted" style={{ marginBottom: 6 }}>
-                  Connected Erlang Nodes
-                </div>
-                <div className="flex-wrap">
-                  {connectedNodes.map((node) => (
-                    <span key={node} className="badge badge-slate mono">
-                      <span className="dot dot-green" />
-                      {node}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex-between" style={{ marginBottom: 8 }}>
-              <span className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                ETS Active Worker Routes ({etsRoutes.length})
-              </span>
-              <button type="button" className="btn btn-xs btn-ghost" onClick={() => onNavigate('workers')}>
-                Manage Workers <ArrowUpRight size={13} />
-              </button>
-            </div>
-
-            {etsRoutes.length === 0 ? (
-              <div className="empty-state" style={{ padding: '22px 16px' }}>
-                <Activity size={20} />
-                <span className="text-sm">No active ETS routes yet. Deploy your first Worker to register a route.</span>
-                <button type="button" className="btn btn-primary btn-sm" onClick={onOpenDeployDrawer}>
-                  <Plus size={14} /> Deploy Worker
-                </button>
-              </div>
-            ) : (
-              <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 10 }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Worker</th>
-                      <th>Upstream Service</th>
-                      <th>Version</th>
-                      <th>State</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {etsRoutes.map((route) => (
-                      <tr
-                        key={`${route.namespace}/${route.worker}`}
-                        className="clickable"
-                        onClick={() => onSelectWorker(route.worker)}
-                      >
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{route.worker}</div>
-                          <div className="text-xs text-muted mono">{route.namespace || 'default'}</div>
-                        </td>
-                        <td className="mono text-xs text-secondary" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {route.service_url}
-                        </td>
-                        <td className="mono text-xs text-muted">{shortVersion(route.version_id)}</td>
-                        <td>
-                          <span className={`badge ${route.ready ? 'badge-green' : 'badge-amber'}`}>
-                            <span className={`dot ${route.ready ? 'dot-green' : 'dot-amber'}`} />
-                            {route.ready ? 'Ready' : 'Syncing'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Wrangler CLI Quickstart Panel */}
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">
-                <Terminal size={16} color="#f6821f" />
-                Wrangler CLI Quickstart
-              </h2>
-              <p className="card-subtitle">
-                Drop-in Wrangler v4 compatibility pointed directly at this cluster
-              </p>
-            </div>
-            <CopyButton text={activeSnippet} label="Copy" size="sm" />
+            <Text variant="secondary" size="xs">
+              {eastWestLag
+                ? `East <-> West RTT ${eastWestLag.rtt_ms} ms · KV lag ${eastWestLag.kv_lag_ms} ms`
+                : 'Multi-POP CRDT replication active'}
+            </Text>
           </div>
 
-          <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="pill-tabs" style={{ alignSelf: 'flex-start' }}>
+          <div className="grid gap-2 sm:grid-cols-2 lg:col-span-2">
+            {(clusters.length > 0 ? clusters.slice(0, 2) : []).map((c) => (
               <button
+                key={c.pop_id}
                 type="button"
-                className={`pill-tab ${quickstartTab === 'login' ? 'active' : ''}`}
-                onClick={() => setQuickstartTab('login')}
+                onClick={() => onSelectCluster(c.pop_id)}
+                className="flex items-center justify-between gap-2 rounded-lg border border-kumo-line bg-kumo-base px-4 py-3 text-left hover:bg-kumo-tint cursor-pointer"
               >
-                wrangler login (OAuth)
+                <div className="grid gap-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        c.status === 'healthy' ? 'bg-kumo-success' : 'bg-kumo-danger'
+                      }`}
+                    />
+                    <span className="truncate font-medium text-kumo-strong">{c.name || c.pop_id}</span>
+                  </div>
+                  <span className="font-mono text-xs text-kumo-subtle">
+                    {c.pop_id} · {c.region}
+                  </span>
+                </div>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <Badge variant={c.role === 'primary_ingress' ? 'orange' : 'blue'}>
+                    {c.role === 'primary_ingress' ? 'Ingress' : 'Edge'}
+                  </Badge>
+                  <span className="font-mono text-xs text-kumo-subtle">
+                    {c.is_global_leader ? 'Leader' : `${c.lag_behind_leader_ms} ms lag`}
+                  </span>
+                </div>
               </button>
-              <button
-                type="button"
-                className={`pill-tab ${quickstartTab === 'token' ? 'active' : ''}`}
-                onClick={() => setQuickstartTab('token')}
-              >
-                API Token / CI
-              </button>
-              <button
-                type="button"
-                className={`pill-tab ${quickstartTab === 'toml' ? 'active' : ''}`}
-                onClick={() => setQuickstartTab('toml')}
-              >
-                wrangler.toml
-              </button>
-            </div>
+            ))}
+          </div>
+        </LayerCard.Primary>
+      </LayerCard>
 
-            <div className="code-block">
-              <div className="code-block-header">
-                <span>
-                  {quickstartTab === 'login'
-                    ? 'wrangler login (tokenless OAuth2 + PKCE)'
-                    : quickstartTab === 'token'
-                      ? 'wrangler v4 api token'
-                      : 'wrangler.toml'}
-                </span>
-                <CopyButton text={activeSnippet} />
+      {/* Main Split: Erlang RPC Topology + Wrangler Quickstart */}
+      <div className="grid gap-6 xl:grid-cols-12">
+        {/* Erlang/OTP RPC Topology & Active Storage Backends */}
+        <div className="xl:col-span-7">
+          <LayerCard>
+            <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div className="grid gap-0.5">
+                <Text as="h2" variant="heading">
+                  Erlang/OTP RPC node topology
+                </Text>
+                <Text variant="secondary" size="sm">
+                  Fault-isolated TCP :9090 control-plane and HTTP :8081 workerd binding bridge.
+                </Text>
               </div>
-              <pre>{activeSnippet}</pre>
-            </div>
+              <Badge variant={rpcConnected ? 'success' : 'error'}>
+                {rpcConnected ? 'Connected' : 'Unreachable'}
+              </Badge>
+            </LayerCard.Secondary>
 
-            <div
-              style={{
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: 10,
-                padding: '12px 14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Detected Cluster Endpoints
+            <LayerCard.Primary className="grid gap-5 px-5 py-4">
+              {/* 3-tier Architecture Strip */}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-1 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Text size="sm" bold>
+                      workerd-api
+                    </Text>
+                    <Badge variant="orange" className="font-mono text-[11px]">
+                      Go :8787
+                    </Badge>
+                  </div>
+                  <span className="font-mono text-xs text-kumo-subtle">/client/v4 · /api/v1 · /w/*</span>
+                  <Text variant="secondary" size="xs">
+                    Wrangler v4 &amp; Edge Gateway
+                  </Text>
+                </div>
+
+                <div className="grid gap-1 rounded-lg border border-kumo-info bg-kumo-info-tint px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Text size="sm" bold>
+                      workerd-rpc
+                    </Text>
+                    <Badge variant="blue" className="font-mono text-[11px]">
+                      OTP {otpRelease}
+                    </Badge>
+                  </div>
+                  <span className="truncate font-mono text-xs text-kumo-default" title={rpcNode}>
+                    {rpcNode}
+                  </span>
+                  <Text variant="secondary" size="xs">
+                    TCP :9090 JSON-RPC · HTTP :8081
+                  </Text>
+                </div>
+
+                <div className="grid gap-1 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Text size="sm" bold>
+                      workerd pods
+                    </Text>
+                    <Badge variant="success" className="font-mono text-[11px]">
+                      {readyWorkers}/{workers.length} ready
+                    </Badge>
+                  </div>
+                  <span className="font-mono text-xs text-kumo-subtle">cloudflare/workerd :8080</span>
+                  <Text variant="secondary" size="xs">
+                    Wrapped bindings &amp; Tail logs
+                  </Text>
+                </div>
               </div>
-              <div className="flex-between text-xs">
-                <span className="text-secondary">API Base URL</span>
-                <span className="mono text-primary">{apiBaseUrl}</span>
+
+              {/* Metrics Bar */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid gap-0.5 rounded-lg border border-kumo-hairline bg-kumo-elevated px-3.5 py-2.5">
+                  <Text variant="secondary" size="xs">
+                    Erlang processes
+                  </Text>
+                  <span className="font-mono text-base font-semibold text-kumo-strong">
+                    {rpcInfo?.processes ?? health?.rpc?.processes ?? '—'}
+                  </span>
+                </div>
+                <div className="grid gap-0.5 rounded-lg border border-kumo-hairline bg-kumo-elevated px-3.5 py-2.5">
+                  <Text variant="secondary" size="xs">
+                    ETS Worker routes
+                  </Text>
+                  <span className="font-mono text-base font-semibold text-kumo-strong">
+                    {rpcInfo?.active_routes ?? etsRoutes.length}
+                  </span>
+                </div>
+                <div className="grid gap-0.5 rounded-lg border border-kumo-hairline bg-kumo-elevated px-3.5 py-2.5">
+                  <Text variant="secondary" size="xs">
+                    Registered bindings
+                  </Text>
+                  <span className="font-mono text-base font-semibold text-kumo-strong">
+                    {rpcInfo?.registered_bindings ?? bindings.length}
+                  </span>
+                </div>
+                <div className="grid gap-0.5 rounded-lg border border-kumo-hairline bg-kumo-elevated px-3.5 py-2.5">
+                  <Text variant="secondary" size="xs">
+                    Tail subscribers
+                  </Text>
+                  <span className="font-mono text-base font-semibold text-kumo-strong">
+                    {rpcInfo?.tail_subscribers ?? 0}
+                  </span>
+                </div>
               </div>
-              <div className="flex-between text-xs">
-                <span className="text-secondary">Account ID</span>
-                <span className="mono text-primary">{accountId}</span>
-              </div>
-              <div className="flex-between text-xs">
-                <span className="text-secondary">Path Gateway</span>
-                <span className="mono text-primary">{origin}/w/&lt;worker&gt;</span>
-              </div>
-              {health?.wrangler?.public_domain && (
-                <div className="flex-between text-xs">
-                  <span className="text-secondary">Subdomain Gateway</span>
-                  <span className="mono text-primary">*.{health.wrangler.public_domain}</span>
+
+              {/* Active Storage Backends */}
+              {storageBackends && (
+                <div className="grid gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Text variant="secondary" size="xs">
+                      Active storage backends
+                    </Text>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon={<ArrowUpRightIcon size={12} />}
+                      onClick={() => onNavigate('resources')}
+                    >
+                      Configure R2 / Explorer
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant="green" className="font-mono text-xs">
+                      KV: {storageBackends.kv}
+                    </Badge>
+                    <Badge variant="blue" className="font-mono text-xs">
+                      R2: {storageBackends.r2}
+                    </Badge>
+                    <Badge variant="purple" className="font-mono text-xs">
+                      D1: {storageBackends.d1}
+                    </Badge>
+                    <Badge variant="orange" className="font-mono text-xs">
+                      DO: {storageBackends.do}
+                    </Badge>
+                    <Badge variant="secondary" className="font-mono text-xs">
+                      Queues: {storageBackends.queues}
+                    </Badge>
+                  </div>
                 </div>
               )}
-            </div>
 
-            <div className="flex-between" style={{ paddingTop: 4 }}>
-              <span className="text-xs text-secondary">Prefer deploying directly from the browser?</span>
-              <button type="button" className="btn btn-primary btn-sm" onClick={onOpenDeployDrawer}>
-                <Plus size={14} /> Upload Worker
-              </button>
-            </div>
-          </div>
+              {/* Connected Erlang Nodes */}
+              {connectedNodes.length > 0 && (
+                <div className="grid gap-2">
+                  <Text variant="secondary" size="xs">
+                    Connected Erlang/OTP nodes
+                  </Text>
+                  <div className="flex flex-wrap gap-1.5">
+                    {connectedNodes.map((node) => (
+                      <Badge key={node} variant="outline" className="font-mono text-xs">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-kumo-success" />
+                          {node}
+                        </span>
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ETS Active Routes Table */}
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Text as="h3" size="sm" bold>
+                    ETS active Worker routes ({etsRoutes.length})
+                  </Text>
+                  <Button size="xs" variant="ghost" onClick={() => onNavigate('workers')}>
+                    Manage Workers
+                  </Button>
+                </div>
+
+                {etsRoutes.length === 0 ? (
+                  <Empty
+                    size="sm"
+                    title="No active ETS routes yet"
+                    description="Deploy your first Worker to register an edge route."
+                    contents={
+                      <Button size="sm" variant="primary" icon={<PlusIcon size={14} />} onClick={onOpenDeployDrawer}>
+                        Deploy Worker
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                    <Table>
+                      <Table.Header>
+                        <Table.Row>
+                          <Table.Head>Worker</Table.Head>
+                          <Table.Head>Upstream service</Table.Head>
+                          <Table.Head>Version</Table.Head>
+                          <Table.Head>State</Table.Head>
+                        </Table.Row>
+                      </Table.Header>
+                      <Table.Body>
+                        {etsRoutes.map((route) => (
+                          <Table.Row
+                            key={`${route.namespace}/${route.worker}`}
+                            className="cursor-pointer hover:bg-kumo-tint"
+                            onClick={() => onSelectWorker(route.worker)}
+                          >
+                            <Table.Cell>
+                              <div className="font-medium text-kumo-strong">{route.worker}</div>
+                              <div className="font-mono text-xs text-kumo-subtle">
+                                {route.namespace || 'default'}
+                              </div>
+                            </Table.Cell>
+                            <Table.Cell className="max-w-[200px] truncate font-mono text-xs text-kumo-subtle">
+                              {route.service_url}
+                            </Table.Cell>
+                            <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                              {shortVersion(route.version_id)}
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Badge variant={route.ready ? 'success' : 'warning'}>
+                                {route.ready ? 'Ready' : 'Syncing'}
+                              </Badge>
+                            </Table.Cell>
+                          </Table.Row>
+                        ))}
+                      </Table.Body>
+                    </Table>
+                  </div>
+                )}
+              </div>
+            </LayerCard.Primary>
+          </LayerCard>
+        </div>
+
+        {/* Wrangler CLI Quickstart */}
+        <div className="xl:col-span-5">
+          <LayerCard>
+            <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <div className="grid gap-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="h-lh flex items-center text-kumo-brand">
+                    <TerminalWindowIcon size={17} />
+                  </span>
+                  <Text as="h2" variant="heading">
+                    Wrangler CLI quickstart
+                  </Text>
+                </div>
+                <Text variant="secondary" size="sm">
+                  Tokenless OAuth 2.0 + PKCE login pointed directly at this control plane.
+                </Text>
+              </div>
+              <CopyButton text={activeSnippet} label="Copy" size="sm" />
+            </LayerCard.Secondary>
+
+            <LayerCard.Primary className="grid gap-4 px-5 py-4">
+              <Tabs
+                variant="segmented"
+                size="sm"
+                value={quickstartTab}
+                onValueChange={(v) => setQuickstartTab(v as 'login' | 'token' | 'toml')}
+                tabs={[
+                  { value: 'login', label: 'wrangler login' },
+                  { value: 'token', label: 'API token / CI' },
+                  { value: 'toml', label: 'wrangler.toml' },
+                ]}
+              />
+
+              <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
+                <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
+                  <span className="font-mono text-xs text-kumo-subtle">
+                    {quickstartTab === 'login'
+                      ? 'wrangler login (tokenless OAuth2 + PKCE)'
+                      : quickstartTab === 'token'
+                        ? 'wrangler v4 api token'
+                        : 'wrangler.toml'}
+                  </span>
+                  <CopyButton text={activeSnippet} />
+                </div>
+                <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-xs leading-relaxed text-kumo-default">
+                  {activeSnippet}
+                </pre>
+              </div>
+
+              <div className="grid gap-2 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3">
+                <Text size="xs" bold>
+                  Detected cluster endpoints
+                </Text>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-kumo-subtle">API base URL</span>
+                  <span className="truncate font-mono text-kumo-default">{apiBaseUrl}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-kumo-subtle">Account ID</span>
+                  <span className="font-mono text-kumo-default">{accountId}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-kumo-subtle">Path gateway</span>
+                  <span className="font-mono text-kumo-default">{origin}/w/&lt;worker&gt;</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-kumo-subtle">Anycast domain</span>
+                  <span className="font-mono text-kumo-default">*.{singleDomain}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <Text variant="secondary" size="xs">
+                  Prefer deploying directly from the browser?
+                </Text>
+                <Button size="sm" variant="primary" icon={<PlusIcon size={14} />} onClick={onOpenDeployDrawer}>
+                  Upload Worker
+                </Button>
+              </div>
+            </LayerCard.Primary>
+          </LayerCard>
         </div>
       </div>
 
-      {/* Recent Workers Quick Strip */}
+      {/* Active Workers Snapshot */}
       {workers.length > 0 && (
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Active Workers Snapshot</h2>
-            <button type="button" className="btn btn-sm" onClick={() => onNavigate('workers')}>
-              View All Workers
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Worker</th>
-                  <th>Status</th>
-                  <th>Bindings</th>
-                  <th>Endpoint</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
+        <LayerCard>
+          <LayerCard.Secondary className="flex items-center justify-between gap-3 px-5 py-3.5">
+            <Text as="h2" variant="heading">
+              Active Workers snapshot
+            </Text>
+            <Button size="sm" variant="secondary" onClick={() => onNavigate('workers')}>
+              View all Workers
+            </Button>
+          </LayerCard.Secondary>
+          <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+            <Table>
+              <Table.Header>
+                <Table.Row>
+                  <Table.Head>Worker</Table.Head>
+                  <Table.Head>Status</Table.Head>
+                  <Table.Head>Bindings</Table.Head>
+                  <Table.Head>Endpoint</Table.Head>
+                  <Table.Head className="text-right">Action</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
                 {workers.slice(0, 5).map((w) => (
-                  <tr key={w.name} className="clickable" onClick={() => onSelectWorker(w.name)}>
-                    <td>
-                      <span style={{ fontWeight: 600 }}>{w.name}</span>
-                      <span className="badge badge-slate mono" style={{ marginLeft: 8 }}>
-                        {w.format || 'esm'}
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          w.phase === 'Ready'
-                            ? 'badge-green'
-                            : w.phase === 'Failed'
-                              ? 'badge-red'
-                              : 'badge-amber'
-                        }`}
+                  <Table.Row
+                    key={w.name}
+                    className="cursor-pointer hover:bg-kumo-tint"
+                    onClick={() => onSelectWorker(w.name)}
+                  >
+                    <Table.Cell>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-kumo-strong">{w.name}</span>
+                        <Badge variant="secondary" className="font-mono text-[11px]">
+                          {w.format || 'esm'}
+                        </Badge>
+                      </div>
+                    </Table.Cell>
+                    <Table.Cell>
+                      <Badge
+                        variant={
+                          w.phase === 'Ready' ? 'success' : w.phase === 'Failed' ? 'error' : 'warning'
+                        }
                       >
-                        <span
-                          className={`dot ${
-                            w.phase === 'Ready'
-                              ? 'dot-green'
-                              : w.phase === 'Failed'
-                                ? 'dot-red'
-                                : 'dot-amber dot-pulse'
-                          }`}
-                        />
                         {w.phase} ({w.ready_replicas}/{w.replicas})
-                      </span>
-                    </td>
-                    <td>
-                      <div className="flex-wrap">
+                      </Badge>
+                    </Table.Cell>
+                    <Table.Cell>
+                      <div className="flex flex-wrap gap-1">
                         {(w.bindings ?? []).slice(0, 4).map((b) => (
-                          <span
+                          <Badge
                             key={`${b.name}-${b.type}`}
-                            className={`badge mono ${b.type.startsWith('custom_') ? 'badge-purple' : 'badge-slate'}`}
+                            variant={b.type.startsWith('custom_') ? 'purple' : 'secondary'}
+                            className="font-mono text-[11px]"
                           >
                             {b.name}
-                          </span>
+                          </Badge>
                         ))}
                         {(w.bindings?.length ?? 0) > 4 && (
-                          <span className="badge badge-slate">+{w.bindings.length - 4}</span>
+                          <Badge variant="secondary">+{(w.bindings?.length ?? 0) - 4}</Badge>
                         )}
                       </div>
-                    </td>
-                    <td>
+                    </Table.Cell>
+                    <Table.Cell onClick={(e) => e.stopPropagation()}>
                       <a
                         href={w.public_url || `/w/${w.name}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="mono text-xs flex-row"
-                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 font-mono text-xs text-kumo-link hover:underline"
                       >
                         /w/{w.name}
-                        <ExternalLink size={12} />
+                        <ArrowUpRightIcon size={12} />
                       </a>
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-xs"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectWorker(w.name);
-                        }}
-                      >
+                    </Table.Cell>
+                    <Table.Cell className="text-right" onClick={(e) => e.stopPropagation()}>
+                      <Button size="xs" variant="secondary" onClick={() => onSelectWorker(w.name)}>
                         Inspect
-                      </button>
-                    </td>
-                  </tr>
+                      </Button>
+                    </Table.Cell>
+                  </Table.Row>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+              </Table.Body>
+            </Table>
+          </LayerCard.Primary>
+        </LayerCard>
       )}
-    </>
+    </div>
   );
 }

@@ -1,23 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
-  Boxes,
-  CheckCircle2,
-  Crown,
-  Database,
-  FlaskConical,
-  Globe,
-  Info,
-  Layers,
-  LayoutDashboard,
-  LogIn,
-  Plus,
-  RefreshCw,
-  User,
-  X,
-  XCircle,
-  Zap,
-} from 'lucide-react';
+  Badge,
+  Banner,
+  Button,
+  Dialog,
+  Text,
+  Tooltip,
+  useKumoToastManager,
+} from '@cloudflare/kumo';
+import {
+  ArrowsClockwiseIcon,
+  CrownIcon,
+  CubeIcon,
+  DatabaseIcon,
+  FlaskIcon,
+  GlobeHemisphereWestIcon,
+  MoonIcon,
+  PaintBrushIcon,
+  PlusIcon,
+  SignInIcon,
+  SquaresFourIcon,
+  StackIcon,
+  SunIcon,
+  UserCircleIcon,
+  WarningIcon,
+} from '@phosphor-icons/react';
 import {
   api,
   initDemoModeFromUrl,
@@ -29,6 +36,8 @@ import type {
   AuthMeResponse,
   AuthProvidersResponse,
   AuthUser,
+  BrandingConfig,
+  ClustersResponse,
   CreateBindingRequest,
   CreateWorkerRequest,
   CustomBinding,
@@ -37,25 +46,35 @@ import type {
   ReplicatedWorkerVersion,
   RpcStatusResponse,
   StorageBackendsResponse,
-  ToastMessage,
   WorkerSummary,
 } from './api/types';
+import { DEFAULT_BRANDING } from './api/types';
 import { AuthSettingsModal } from './components/AuthSettingsModal';
 import { BindingsPage } from './components/BindingsPage';
+import { BrandLogo } from './components/BrandLogo';
+import { BrandingSettingsDialog } from './components/BrandingSettingsDialog';
+import { ClusterDetailPage } from './components/ClusterDetailPage';
+import { ClustersPage } from './components/ClustersPage';
 import { DeployWorkerDrawer } from './components/DeployWorkerDrawer';
 import { LoginPage } from './components/LoginPage';
 import { OAuthConsentPage } from './components/OAuthConsentPage';
 import { OverviewPage } from './components/OverviewPage';
-import { PopsPage } from './components/PopsPage';
 import { ResourcesPage } from './components/ResourcesPage';
 import { WorkerDetailPage } from './components/WorkerDetailPage';
 import { WorkersPage } from './components/WorkersPage';
+import {
+  applyBrandingToDocument,
+  applyColorMode,
+  getInitialColorMode,
+} from './utils/theme';
+import type { ColorMode } from './utils/theme';
 
-type NavPage = 'overview' | 'workers' | 'resources' | 'bindings' | 'pops';
+type NavPage = 'overview' | 'workers' | 'resources' | 'bindings' | 'clusters';
 
 function parseRoute(): {
   page: NavPage;
   worker?: string;
+  cluster?: string;
   oauthRequestId?: string;
   loginView?: boolean;
 } {
@@ -72,6 +91,18 @@ function parseRoute(): {
   if (pathname === '/login' || rawHash === 'login') {
     return { page: 'overview', loginView: true };
   }
+  if (pathname.startsWith('/clusters/')) {
+    const popId = decodeURIComponent(pathname.slice('/clusters/'.length));
+    if (popId) return { page: 'clusters', cluster: popId };
+  }
+  if (pathname === '/clusters') {
+    return { page: 'clusters' };
+  }
+  if (rawHash.startsWith('clusters/')) {
+    const popId = decodeURIComponent(rawHash.slice('clusters/'.length));
+    if (popId) return { page: 'clusters', cluster: popId };
+  }
+  if (rawHash === 'clusters' || rawHash === 'pops') return { page: 'clusters' };
   if (rawHash.startsWith('workers/')) {
     const name = decodeURIComponent(rawHash.slice('workers/'.length));
     if (name) return { page: 'workers', worker: name };
@@ -79,17 +110,24 @@ function parseRoute(): {
   if (rawHash === 'workers') return { page: 'workers' };
   if (rawHash === 'resources' || rawHash.startsWith('resources?')) return { page: 'resources' };
   if (rawHash === 'bindings') return { page: 'bindings' };
-  if (rawHash === 'pops') return { page: 'pops' };
   return { page: 'overview' };
 }
 
 export function App() {
+  const toastManager = useKumoToastManager();
   const [demo, setDemo] = useState<boolean>(() => initDemoModeFromUrl());
   const initialDemoSnap = demo ? mockApi.getInitialSnapshot() : null;
   const initialRoute = parseRoute();
 
+  const [colorMode, setColorMode] = useState<ColorMode>(() => getInitialColorMode());
+  const [branding, setBranding] = useState<BrandingConfig>(
+    () => initialDemoSnap?.branding ?? { ...DEFAULT_BRANDING }
+  );
+  const [brandingDialogOpen, setBrandingDialogOpen] = useState(false);
+
   const [page, setPage] = useState<NavPage>(initialRoute.page);
   const [selectedWorker, setSelectedWorker] = useState<string | null>(initialRoute.worker ?? null);
+  const [selectedCluster, setSelectedCluster] = useState<string | null>(initialRoute.cluster ?? null);
   const [oauthRequestId, setOauthRequestId] = useState<string | null>(initialRoute.oauthRequestId ?? null);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(Boolean(initialRoute.loginView));
   const [workerTab, setWorkerTab] = useState<'invoke' | 'bindings' | 'logs' | 'code'>('invoke');
@@ -106,8 +144,11 @@ export function App() {
   const [storageBackends, setStorageBackends] = useState<StorageBackendsResponse | null>(
     () => initialDemoSnap?.storageBackends ?? null
   );
+  const [clustersData, setClustersData] = useState<ClustersResponse | null>(
+    () => initialDemoSnap?.clusters ?? null
+  );
 
-  // Phase 4 Auth state
+  // Auth state
   const [authProviders, setAuthProviders] = useState<AuthProvidersResponse | null>(
     () => initialDemoSnap?.authProviders ?? null
   );
@@ -119,18 +160,37 @@ export function App() {
   const [loading, setLoading] = useState(() => !initialDemoSnap);
   const [apiError, setApiError] = useState<string | null>(null);
   const [deployOpen, setDeployOpen] = useState(false);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback(
-    (type: ToastMessage['type'], title: string, detail?: string) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, type, title, detail }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
+    (type: 'success' | 'error' | 'info', title: string, detail?: string) => {
+      toastManager.add({
+        title,
+        description: detail,
+        variant: type === 'error' ? 'error' : type === 'success' ? 'success' : 'info',
+      });
     },
-    []
+    [toastManager]
   );
+
+  // Sync Kumo color mode to <html data-mode="...">
+  useEffect(() => {
+    applyColorMode(colorMode);
+  }, [colorMode]);
+
+  // Sync branding title, accent, and favicon
+  useEffect(() => {
+    applyBrandingToDocument(branding);
+  }, [branding]);
+
+  // Fetch public branding on boot (even when unauthenticated)
+  const refreshBranding = useCallback(async () => {
+    try {
+      const b = await api.getBranding();
+      setBranding(b);
+    } catch {
+      // keep defaults
+    }
+  }, []);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -141,7 +201,7 @@ export function App() {
       if (providers) setAuthProviders(providers);
       if (me) setAuthMe(me);
     } catch {
-      // ignore if backend does not support auth endpoints yet
+      // ignore if backend does not support auth endpoints
     }
   }, []);
 
@@ -150,8 +210,8 @@ export function App() {
       if (!silent) setLoading(true);
       setApiError(null);
       try {
-        await refreshAuth();
-        const [h, rpc, wks, bds, pop, vers, sBackends] = await Promise.all([
+        await Promise.all([refreshBranding(), refreshAuth()]);
+        const [h, rpc, wks, bds, pop, vers, sBackends, clus] = await Promise.all([
           api.getHealth(),
           api.getRpcStatus().catch(() => null),
           api.listWorkers(),
@@ -159,6 +219,7 @@ export function App() {
           api.getPopStatus().catch(() => null),
           api.getPopVersions().catch(() => []),
           api.getStorageBackends().catch(() => null),
+          api.getClusters().catch(() => null),
         ]);
         setHealth(h);
         setRpcStatus(rpc);
@@ -167,6 +228,7 @@ export function App() {
         setPopStatus(pop);
         setReplicatedVersions(vers);
         setStorageBackends(sBackends);
+        setClustersData(clus);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to reach workerd-api';
         setApiError(msg);
@@ -174,20 +236,22 @@ export function App() {
         setLoading(false);
       }
     },
-    [refreshAuth]
+    [refreshAuth, refreshBranding]
   );
 
   useEffect(() => {
     void refreshAll();
   }, [refreshAll, demo]);
 
-  // Keep hash synchronized with navigation (unless on /oauth/consent or /login)
+  // Keep hash synchronized with navigation
   useEffect(() => {
     if (oauthRequestId || loginModalOpen) return;
     const target =
       page === 'workers' && selectedWorker
         ? `#workers/${encodeURIComponent(selectedWorker)}`
-        : `#${page}`;
+        : page === 'clusters' && selectedCluster
+          ? `#clusters/${encodeURIComponent(selectedCluster)}`
+          : `#${page}`;
     if (window.location.hash !== target) {
       window.history.replaceState(
         null,
@@ -195,7 +259,7 @@ export function App() {
         `${window.location.pathname}${window.location.search}${target}`
       );
     }
-  }, [page, selectedWorker, oauthRequestId, loginModalOpen]);
+  }, [page, selectedWorker, selectedCluster, oauthRequestId, loginModalOpen]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -204,6 +268,7 @@ export function App() {
       setLoginModalOpen(Boolean(next.loginView));
       setPage(next.page);
       setSelectedWorker(next.worker ?? null);
+      setSelectedCluster(next.cluster ?? null);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -215,11 +280,17 @@ export function App() {
     setDemo(next);
     notify(
       'info',
-      next ? 'Demo Mode enabled' : 'Connected to Live API',
+      next ? 'Demo mode enabled' : 'Connected to live API',
       next
-        ? 'Using realistic in-browser 3-POP cluster, SSO & native resource data.'
+        ? 'Using realistic East & West Coast Anycast multi-POP, SSO, and native resource data.'
         : 'Fetching live data from /api/v1/*.'
     );
+  };
+
+  const handleSaveBranding = async (cfg: BrandingConfig) => {
+    const saved = await api.updateBranding(cfg);
+    setBranding(saved);
+    notify('success', 'Branding updated', `Now showing ${saved.company_name}.`);
   };
 
   const handleUserLoggedIn = (user: AuthUser) => {
@@ -240,7 +311,14 @@ export function App() {
   ) => {
     setWorkerTab(tab);
     setSelectedWorker(name);
+    setSelectedCluster(null);
     setPage('workers');
+  };
+
+  const handleSelectCluster = (popId: string) => {
+    setSelectedCluster(popId);
+    setSelectedWorker(null);
+    setPage('clusters');
   };
 
   const handleDeployWorker = async (req: CreateWorkerRequest) => {
@@ -277,10 +355,12 @@ export function App() {
     await refreshAll(true);
   };
 
-  // Dedicated full-screen Wrangler OAuth Consent view (/oauth/consent?request_id=...)
+  // Dedicated full-screen Wrangler OAuth Consent view
   if (oauthRequestId) {
     return (
       <OAuthConsentPage
+        branding={branding}
+        colorMode={colorMode}
         requestId={oauthRequestId}
         providers={authProviders}
         currentUser={authMe?.user ?? null}
@@ -293,7 +373,7 @@ export function App() {
     );
   }
 
-  // Automatic full-screen Login Gate when auth_mode === 'required' and unauthenticated
+  // Full-screen Login Gate when auth_mode === 'required'
   const authRequired =
     (authProviders?.auth_mode === 'required' || authMe?.auth_mode === 'required') &&
     authMe !== null &&
@@ -302,6 +382,8 @@ export function App() {
   if (authRequired) {
     return (
       <LoginPage
+        branding={branding}
+        colorMode={colorMode}
         providers={authProviders}
         required
         nextUrl={window.location.pathname + window.location.search + window.location.hash}
@@ -310,10 +392,13 @@ export function App() {
     );
   }
 
-  // Dedicated full-screen Login preview when navigated to #login
-  if (loginModalOpen && window.location.hash === '#login') {
+  // Dedicated full-screen Login preview (#login)
+  const isFullScreenLogin = loginModalOpen && window.location.hash === '#login';
+  if (isFullScreenLogin) {
     return (
       <LoginPage
+        branding={branding}
+        colorMode={colorMode}
         providers={authProviders}
         required
         nextUrl="/"
@@ -331,313 +416,383 @@ export function App() {
 
   const rpcOnline = Boolean(rpcStatus?.connected ?? health?.rpc?.connected);
   const currentUser = authMe?.user ?? null;
-  const popId = popStatus?.pop_id || health?.pop?.pop_id;
+  const popId = popStatus?.pop_id || health?.pop?.pop_id || clustersData?.primary_ingress_pop;
   const isGlobalLeader = Boolean(popStatus?.is_global_leader ?? health?.pop?.is_global_leader);
+  const popCount = clustersData?.clusters?.length ?? 1 + (popStatus?.peers?.length ?? 0);
 
   const pageTitle =
     page === 'overview'
-      ? 'Cluster Overview'
+      ? 'Cluster overview'
       : page === 'resources'
-        ? 'Native Resources Explorer'
+        ? 'Native resources explorer'
         : page === 'bindings'
-          ? 'Custom Bindings & Erlang RPC'
-          : page === 'pops'
-            ? 'POPs & Global Federation'
+          ? 'Custom bindings & Erlang RPC'
+          : page === 'clusters'
+            ? selectedCluster
+              ? `Clusters / ${selectedCluster}`
+              : 'Clusters & region lag'
             : selectedWorker
               ? `Workers / ${selectedWorker}`
               : 'Workers';
 
+  const navItems: Array<{
+    section: 'Control plane' | 'Global edge';
+    id: NavPage;
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+  }> = [
+    { section: 'Control plane', id: 'overview', label: 'Overview', icon: <SquaresFourIcon size={17} /> },
+    { section: 'Control plane', id: 'workers', label: 'Workers', icon: <CubeIcon size={17} />, count: workers.length },
+    { section: 'Control plane', id: 'resources', label: 'Native resources', icon: <DatabaseIcon size={17} /> },
+    { section: 'Control plane', id: 'bindings', label: 'Custom bindings', icon: <StackIcon size={17} />, count: bindings.length },
+    {
+      section: 'Global edge',
+      id: 'clusters',
+      label: 'Clusters & region lag',
+      icon: <GlobeHemisphereWestIcon size={17} />,
+      count: popCount,
+    },
+  ];
+
   return (
-    <div className="app-shell">
+    <div className="flex min-h-screen bg-kumo-canvas text-kumo-default">
       {/* Sidebar */}
-      <aside className="sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-mark">
-            <Zap size={19} strokeWidth={2.4} />
-          </div>
-          <div className="brand-text">
-            <div className="brand-title">workerd-operator</div>
-            <div className="brand-subtitle">k8s • erlang • workerd</div>
-          </div>
+      <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col border-r border-kumo-line bg-kumo-base">
+        {/* White-Label Brand Header */}
+        <div className="flex h-14 items-center justify-between gap-2 border-b border-kumo-line px-4">
+          <BrandLogo branding={branding} colorMode={colorMode} size="md" showText showTagline />
         </div>
 
-        <nav className="sidebar-nav">
-          <div className="nav-section-label">Control Plane</div>
-
-          <button
-            type="button"
-            className={`nav-item ${page === 'overview' ? 'active' : ''}`}
-            onClick={() => {
-              setPage('overview');
-              setSelectedWorker(null);
-            }}
-          >
-            <LayoutDashboard size={16} />
-            <span className="nav-label">Overview</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${page === 'workers' ? 'active' : ''}`}
-            onClick={() => {
-              setPage('workers');
-              setSelectedWorker(null);
-            }}
-          >
-            <Boxes size={16} />
-            <span className="nav-label">Workers</span>
-            <span className="nav-badge">{workers.length}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${page === 'resources' ? 'active' : ''}`}
-            onClick={() => {
-              setPage('resources');
-              setSelectedWorker(null);
-            }}
-          >
-            <Database size={16} />
-            <span className="nav-label">Native Resources</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${page === 'bindings' ? 'active' : ''}`}
-            onClick={() => {
-              setPage('bindings');
-              setSelectedWorker(null);
-              setPreselectedBindingType(null);
-            }}
-          >
-            <Layers size={16} />
-            <span className="nav-label">Custom Bindings</span>
-            <span className="nav-badge">{bindings.length}</span>
-          </button>
-
-          <div className="nav-section-label">Global Edge</div>
-
-          <button
-            type="button"
-            className={`nav-item ${page === 'pops' ? 'active' : ''}`}
-            onClick={() => {
-              setPage('pops');
-              setSelectedWorker(null);
-            }}
-          >
-            <Globe size={16} />
-            <span className="nav-label">POPs &amp; Federation</span>
-            <span className="nav-badge">{1 + (popStatus?.peers?.length ?? 0)}</span>
-          </button>
+        {/* Navigation */}
+        <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4">
+          {(['Control plane', 'Global edge'] as const).map((section) => (
+            <div key={section} className="grid gap-1">
+              <div className="px-2.5 pb-1 text-xs font-medium text-kumo-subtle">{section}</div>
+              {navItems
+                .filter((item) => item.section === section)
+                .map((item) => {
+                  const active = page === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setPage(item.id);
+                        setSelectedWorker(null);
+                        setSelectedCluster(null);
+                        if (item.id === 'bindings') setPreselectedBindingType(null);
+                      }}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm ${
+                        active
+                          ? 'bg-kumo-tint font-medium text-kumo-strong'
+                          : 'text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className={active ? 'text-kumo-brand' : 'text-kumo-subtle'}>
+                          {item.icon}
+                        </span>
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.count != null && (
+                        <Badge variant={active ? 'orange' : 'secondary'} className="font-mono text-[11px]">
+                          {item.count}
+                        </Badge>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          ))}
         </nav>
 
-        <div className="sidebar-footer">
-          <div className="status-mini">
-            <div className="status-mini-row">
-              <span className="text-muted">Cluster</span>
-              <span className="flex-row" style={{ gap: 5 }}>
-                <span className={`dot ${health?.status === 'ok' ? 'dot-green' : 'dot-amber'}`} />
-                <span className="mono" style={{ fontSize: 11.5 }}>
-                  {health?.backend === 'k8s'
-                    ? 'Kubernetes'
-                    : health?.backend === 'memory'
-                      ? 'Local'
-                      : 'Offline'}
-                </span>
+        {/* Sidebar Cluster Status & Branding Footer */}
+        <div className="grid gap-2.5 border-t border-kumo-line bg-kumo-elevated px-3.5 py-3">
+          <div className="grid gap-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-kumo-subtle">Cluster</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-kumo-default">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    health?.status === 'ok' ? 'bg-kumo-success' : 'bg-kumo-warning'
+                  }`}
+                />
+                {health?.backend === 'k8s'
+                  ? 'Kubernetes'
+                  : health?.backend === 'memory'
+                    ? 'Local'
+                    : 'Offline'}
               </span>
             </div>
-            <div className="status-mini-row">
-              <span className="text-muted">Erlang RPC</span>
-              <span className="flex-row" style={{ gap: 5 }}>
-                <span className={`dot ${rpcOnline ? 'dot-green dot-pulse' : 'dot-red'}`} />
-                <span className="mono" style={{ fontSize: 11.5 }}>
-                  {rpcOnline
-                    ? `OTP ${rpcStatus?.status?.otp_release || health?.rpc?.otp_release || '29'}`
-                    : 'Down'}
-                </span>
+            <div className="flex items-center justify-between">
+              <span className="text-kumo-subtle">Erlang RPC</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-kumo-default">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    rpcOnline ? 'bg-kumo-success status-pulse' : 'bg-kumo-danger'
+                  }`}
+                />
+                {rpcOnline
+                  ? `OTP ${rpcStatus?.status?.otp_release || health?.rpc?.otp_release || '29'}`
+                  : 'Down'}
               </span>
             </div>
             {popId && (
-              <div className="status-mini-row">
-                <span className="text-muted">POP</span>
-                <span className="flex-row" style={{ gap: 4 }}>
-                  {isGlobalLeader && <Crown size={11} color="#f59e0b" />}
-                  <span className="mono" style={{ fontSize: 11.5 }}>
-                    {popId}
-                  </span>
+              <div className="flex items-center justify-between">
+                <span className="text-kumo-subtle">POP</span>
+                <span className="inline-flex items-center gap-1 font-mono text-kumo-default">
+                  {isGlobalLeader && <CrownIcon size={12} weight="fill" className="text-kumo-warning" />}
+                  {popId}
                 </span>
               </div>
             )}
           </div>
+
+          <Button
+            size="xs"
+            variant="outline"
+            className="w-full"
+            icon={<PaintBrushIcon size={13} />}
+            onClick={() => setBrandingDialogOpen(true)}
+          >
+            Branding settings
+          </Button>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="main-area">
-        <header className="topbar">
-          <div className="topbar-left">
-            <h1 className="topbar-title">{pageTitle}</h1>
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Sticky Top Bar (with border-b border-kumo-line per kumo-design sticky-borders) */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-kumo-line bg-kumo-base px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Text as="h1" variant="heading" truncate>
+              {pageTitle}
+            </Text>
             {popId && (
               <button
                 type="button"
-                className={`badge mono ${isGlobalLeader ? 'badge-amber' : 'badge-blue'}`}
-                style={{ cursor: 'pointer' }}
-                title="View Multi-POP Federation & Leader Election"
                 onClick={() => {
-                  setPage('pops');
+                  setPage('clusters');
+                  setSelectedCluster(null);
                   setSelectedWorker(null);
                 }}
+                className="cursor-pointer"
+                title="View Clusters & Region Lag"
               >
-                {isGlobalLeader ? <Crown size={11} /> : <Globe size={11} />}
-                {popId} • {isGlobalLeader ? 'Leader' : 'Follower'}
+                <Badge variant={isGlobalLeader ? 'warning' : 'blue'} className="font-mono text-xs">
+                  <span className="inline-flex items-center gap-1">
+                    {isGlobalLeader ? <CrownIcon size={11} weight="fill" /> : <GlobeHemisphereWestIcon size={11} />}
+                    {popId} · {isGlobalLeader ? 'Leader' : 'Follower'}
+                  </span>
+                </Badge>
               </button>
             )}
             {demo && (
-              <span className="badge badge-orange">
-                <FlaskConical size={12} /> Demo Mode
-              </span>
+              <Badge variant="orange">
+                <span className="inline-flex items-center gap-1">
+                  <FlaskIcon size={11} /> Demo
+                </span>
+              </Badge>
             )}
           </div>
 
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className={`btn btn-sm ${demo ? 'badge-orange' : ''}`}
+          <div className="flex shrink-0 items-center gap-2">
+            <Tooltip
+              content={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              render={
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  shape="square"
+                  aria-label="Toggle color mode"
+                  icon={colorMode === 'dark' ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+                  onClick={() => setColorMode((m) => (m === 'dark' ? 'light' : 'dark'))}
+                />
+              }
+            />
+
+            <Tooltip
+              content="Customize company logo & branding"
+              render={
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  shape="square"
+                  aria-label="Branding settings"
+                  icon={<PaintBrushIcon size={16} />}
+                  onClick={() => setBrandingDialogOpen(true)}
+                />
+              }
+            />
+
+            <Button
+              size="sm"
+              variant={demo ? 'outline' : 'secondary'}
+              icon={<FlaskIcon size={14} />}
               onClick={handleToggleDemo}
-              title="Toggle in-browser realistic mock data"
             >
-              <FlaskConical size={13} />
-              {demo ? 'Exit Demo' : 'Demo Data'}
-            </button>
+              {demo ? 'Exit demo' : 'Demo data'}
+            </Button>
 
             {currentUser ? (
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<UserCircleIcon size={15} className="text-kumo-info" />}
                 onClick={() => setAuthModalOpen(true)}
-                title="Account, Personal API Tokens & SSO Settings"
               >
-                <User size={13} color="#38bdf8" />
                 <span>{currentUser.username}</span>
-                <span className="badge badge-orange mono" style={{ padding: '0 6px', fontSize: 10 }}>
+                <Badge variant="orange" className="ml-1 font-mono text-[10px]">
                   {currentUser.role}
-                </span>
-              </button>
+                </Badge>
+              </Button>
             ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<SignInIcon size={14} />}
                 onClick={() => setLoginModalOpen(true)}
               >
-                <LogIn size={13} /> Sign In
-              </button>
+                Sign in
+              </Button>
             )}
 
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void refreshAll()}
-              title="Refresh cluster state"
-            >
-              <RefreshCw size={13} />
-            </button>
+            <Tooltip
+              content="Refresh cluster state"
+              render={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  shape="square"
+                  aria-label="Refresh cluster state"
+                  icon={<ArrowsClockwiseIcon size={15} />}
+                  onClick={() => void refreshAll()}
+                />
+              }
+            />
 
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<PlusIcon size={14} />}
               onClick={() => setDeployOpen(true)}
             >
-              <Plus size={14} /> Deploy Worker
-            </button>
+              Deploy Worker
+            </Button>
           </div>
         </header>
 
-        <main className="page-content">
-          {apiError && !demo && (
-            <div className="banner-warn">
-              <div className="flex-row">
-                <Activity size={16} />
-                <span>
-                  Unable to reach <code className="mono">/api/v1/health</code> ({apiError}). Make
-                  sure <code className="mono">workerd-api</code> is running on{' '}
-                  <code className="mono">:8787</code>, or switch to Demo Mode to explore the UI.
-                </span>
-              </div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={handleToggleDemo}>
-                <FlaskConical size={13} /> Enable Demo Mode
-              </button>
-            </div>
-          )}
+        {/* Page Body */}
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6">
+          <div className="grid gap-6">
+            {apiError && !demo && (
+              <Banner
+                variant="alert"
+                icon={<WarningIcon size={18} weight="fill" />}
+                title="Unable to reach workerd-api"
+                description={
+                  <span>
+                    Could not fetch <span className="font-mono text-[0.9em]">/api/v1/health</span> ({apiError}). Make sure{' '}
+                    <span className="font-mono text-[0.9em]">workerd-api</span> is running on{' '}
+                    <span className="font-mono text-[0.9em]">:8787</span>, or switch to Demo Mode to explore the UI.
+                  </span>
+                }
+                action={
+                  <Banner.Action onClick={handleToggleDemo}>
+                    Enable demo mode
+                  </Banner.Action>
+                }
+              />
+            )}
 
-          {page === 'overview' && (
-            <OverviewPage
-              health={health}
-              rpcStatus={rpcStatus}
-              storageBackends={storageBackends}
-              workers={workers}
-              bindings={bindings}
-              onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
-              onOpenDeployDrawer={() => setDeployOpen(true)}
-              onNavigate={(target) => {
-                setPage(target);
-                setSelectedWorker(null);
-              }}
-            />
-          )}
+            {page === 'overview' && (
+              <OverviewPage
+                branding={branding}
+                health={health}
+                rpcStatus={rpcStatus}
+                storageBackends={storageBackends}
+                clustersData={clustersData}
+                workers={workers}
+                bindings={bindings}
+                onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
+                onSelectCluster={handleSelectCluster}
+                onOpenDeployDrawer={() => setDeployOpen(true)}
+                onNavigate={(target) => {
+                  setPage(target);
+                  setSelectedWorker(null);
+                  setSelectedCluster(null);
+                }}
+              />
+            )}
 
-          {page === 'workers' && !selectedWorker && (
-            <WorkersPage
-              workers={workers}
-              loading={loading}
-              onSelectWorker={handleSelectWorker}
-              onOpenDeployDrawer={() => setDeployOpen(true)}
-              onDeleteWorker={handleDeleteWorker}
-            />
-          )}
+            {page === 'workers' && !selectedWorker && (
+              <WorkersPage
+                workers={workers}
+                loading={loading}
+                onSelectWorker={handleSelectWorker}
+                onOpenDeployDrawer={() => setDeployOpen(true)}
+                onDeleteWorker={handleDeleteWorker}
+              />
+            )}
 
-          {page === 'workers' && selectedWorker && (
-            <WorkerDetailPage
-              workerName={selectedWorker}
-              initialTab={workerTab}
-              onBack={() => setSelectedWorker(null)}
-              onWorkerMutated={() => void refreshAll(true)}
-              onTestBindingType={(bindingType) => {
-                setPreselectedBindingType(bindingType);
-                setSelectedWorker(null);
-                setPage('bindings');
-              }}
-              onNotify={notify}
-            />
-          )}
+            {page === 'workers' && selectedWorker && (
+              <WorkerDetailPage
+                workerName={selectedWorker}
+                initialTab={workerTab}
+                onBack={() => setSelectedWorker(null)}
+                onWorkerMutated={() => void refreshAll(true)}
+                onTestBindingType={(bindingType) => {
+                  setPreselectedBindingType(bindingType);
+                  setSelectedWorker(null);
+                  setPage('bindings');
+                }}
+                onNotify={notify}
+              />
+            )}
 
-          {page === 'resources' && (
-            <ResourcesPage storageBackends={storageBackends} onNotify={notify} />
-          )}
+            {page === 'resources' && (
+              <ResourcesPage storageBackends={storageBackends} onNotify={notify} />
+            )}
 
-          {page === 'bindings' && (
-            <BindingsPage
-              bindings={bindings}
-              loading={loading}
-              preselectedBindingType={preselectedBindingType}
-              onSaveBinding={handleSaveBinding}
-              onDeleteBinding={handleDeleteBinding}
-              onNotify={notify}
-            />
-          )}
+            {page === 'bindings' && (
+              <BindingsPage
+                bindings={bindings}
+                loading={loading}
+                preselectedBindingType={preselectedBindingType}
+                onSaveBinding={handleSaveBinding}
+                onDeleteBinding={handleDeleteBinding}
+                onNotify={notify}
+              />
+            )}
 
-          {page === 'pops' && (
-            <PopsPage
-              popStatus={popStatus}
-              replicatedVersions={replicatedVersions}
-              onRefresh={() => refreshAll(true)}
-              onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
-              onNotify={notify}
-            />
-          )}
+            {page === 'clusters' && !selectedCluster && (
+              <ClustersPage
+                clustersData={clustersData}
+                popStatus={popStatus}
+                loading={loading}
+                onSelectCluster={handleSelectCluster}
+                onRefresh={() => refreshAll(true)}
+                onNotify={notify}
+              />
+            )}
+
+            {page === 'clusters' && selectedCluster && (
+              <ClusterDetailPage
+                popId={selectedCluster}
+                replicatedVersions={replicatedVersions}
+                onBack={() => setSelectedCluster(null)}
+                onSelectCluster={handleSelectCluster}
+                onSelectWorker={(name) => handleSelectWorker(name, 'invoke')}
+                onRefresh={() => refreshAll(true)}
+                onNotify={notify}
+              />
+            )}
+          </div>
         </main>
       </div>
 
-      {/* Deploy / Upload Worker Drawer */}
+      {/* Always-mounted Dialogs (kumo-design dialog-rendering rule) */}
       <DeployWorkerDrawer
         open={deployOpen}
         availableBindings={bindings}
@@ -645,20 +800,29 @@ export function App() {
         onDeploy={handleDeployWorker}
       />
 
-      {/* Optional Login Modal */}
-      {loginModalOpen && (
-        <div className="modal-center" onClick={() => setLoginModalOpen(false)}>
-          <div onClick={(e) => e.stopPropagation()}>
-            <LoginPage
-              providers={authProviders}
-              onSuccess={handleUserLoggedIn}
-              onCancel={() => setLoginModalOpen(false)}
-            />
-          </div>
-        </div>
-      )}
+      <BrandingSettingsDialog
+        open={brandingDialogOpen}
+        branding={branding}
+        colorMode={colorMode}
+        onOpenChange={setBrandingDialogOpen}
+        onSave={handleSaveBranding}
+      />
 
-      {/* User Profile, PATs & Local Users Admin Modal */}
+      <Dialog.Root
+        open={loginModalOpen && !isFullScreenLogin}
+        onOpenChange={(next) => !next && setLoginModalOpen(false)}
+      >
+        <Dialog size="base" className="p-0 overflow-hidden bg-transparent shadow-none ring-0">
+          <LoginPage
+            branding={branding}
+            colorMode={colorMode}
+            providers={authProviders}
+            onSuccess={handleUserLoggedIn}
+            onCancel={() => setLoginModalOpen(false)}
+          />
+        </Dialog>
+      </Dialog.Root>
+
       <AuthSettingsModal
         open={authModalOpen}
         user={currentUser}
@@ -671,34 +835,6 @@ export function App() {
         onOpenLogin={() => setLoginModalOpen(true)}
         onNotify={notify}
       />
-
-      {/* Toasts */}
-      {toasts.length > 0 && (
-        <div className="toast-stack">
-          {toasts.map((t) => (
-            <div key={t.id} className={`toast ${t.type}`}>
-              {t.type === 'success' ? (
-                <CheckCircle2 size={16} color="#10b981" style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : t.type === 'error' ? (
-                <XCircle size={16} color="#f43f5e" style={{ flexShrink: 0, marginTop: 2 }} />
-              ) : (
-                <Info size={16} color="#38bdf8" style={{ flexShrink: 0, marginTop: 2 }} />
-              )}
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{t.title}</div>
-                {t.detail && <div className="text-xs text-secondary">{t.detail}</div>}
-              </div>
-              <button
-                type="button"
-                className="btn btn-xs btn-ghost"
-                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

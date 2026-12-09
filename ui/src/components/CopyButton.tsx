@@ -1,15 +1,21 @@
 import { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Button } from '@cloudflare/kumo';
+import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
 import { copyToClipboard } from '../utils/format';
 
 interface CopyButtonProps {
   text: string;
   label?: string;
-  size?: 'xs' | 'sm';
-  className?: string;
+  size?: 'xs' | 'sm' | 'base';
+  variant?: 'secondary' | 'ghost' | 'outline';
 }
 
-export function CopyButton({ text, label = 'Copy', size = 'xs', className = '' }: CopyButtonProps) {
+export function CopyButton({
+  text,
+  label = 'Copy',
+  size = 'xs',
+  variant = 'secondary',
+}: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async (e: React.MouseEvent) => {
@@ -21,15 +27,29 @@ export function CopyButton({ text, label = 'Copy', size = 'xs', className = '' }
     }
   };
 
+  if (!label) {
+    return (
+      <Button
+        type="button"
+        size={size}
+        variant={variant}
+        shape="square"
+        aria-label={copied ? 'Copied' : 'Copy to clipboard'}
+        icon={copied ? <CheckIcon size={13} className="text-kumo-success" /> : <CopyIcon size={13} />}
+        onClick={handleCopy}
+      />
+    );
+  }
+
   return (
-    <button
+    <Button
       type="button"
+      size={size}
+      variant={variant}
+      icon={copied ? <CheckIcon size={13} className="text-kumo-success" /> : <CopyIcon size={13} />}
       onClick={handleCopy}
-      className={`btn btn-${size} ${className}`}
-      title="Copy to clipboard"
     >
-      {copied ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
-      {label && <span>{copied ? 'Copied' : label}</span>}
-    </button>
+      {copied ? 'Copied' : label}
+    </Button>
   );
 }

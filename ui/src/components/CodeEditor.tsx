@@ -1,5 +1,6 @@
 import { useRef } from 'react';
-import { Upload } from 'lucide-react';
+import { Button, Text } from '@cloudflare/kumo';
+import { UploadSimpleIcon } from '@phosphor-icons/react';
 
 interface CodeEditorProps {
   value: string;
@@ -79,43 +80,46 @@ export function CodeEditor({
         if (allowFileUpload) e.preventDefault();
       }}
       onDrop={handleDrop}
+      className="grid gap-2"
     >
       {allowFileUpload && (
-        <div className="flex-between" style={{ marginBottom: 8 }}>
-          <span className="text-xs text-muted">
-            Supports ES Modules (.js, .mjs) — paste code or drop a file directly here
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Text variant="secondary" size="xs">
+            Supports ES Modules (<span className="font-mono text-[0.9em]">.js</span>,{' '}
+            <span className="font-mono text-[0.9em]">.mjs</span>) — paste code or drop a file here
+          </Text>
           <div>
             <input
               ref={fileInputRef}
               type="file"
               accept=".js,.mjs,.cjs,.ts,.txt"
-              style={{ display: 'none' }}
+              className="hidden"
               onChange={handleFileChange}
             />
-            <button
+            <Button
               type="button"
-              className="btn btn-xs"
+              size="xs"
+              variant="secondary"
+              icon={<UploadSimpleIcon size={13} />}
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={13} />
               Upload .js / .mjs
-            </button>
+            </Button>
           </div>
         </div>
       )}
-      <div className="editor-shell">
+      <div className="flex overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed focus-within:ring-2 focus-within:ring-kumo-focus">
         <div
           ref={gutterRef}
-          className="editor-gutter"
-          style={{ maxHeight: minRows * 20.5 + 24 }}
+          className="select-none overflow-hidden border-r border-kumo-line bg-kumo-elevated px-2.5 py-3 text-right font-mono text-xs leading-[1.6] text-kumo-subtle"
+          style={{ minWidth: 42, maxHeight: minRows * 20.8 + 24 }}
         >
           {Array.from({ length: lineCount }, (_, idx) => (
             <div key={idx}>{idx + 1}</div>
           ))}
         </div>
         <textarea
-          className="editor-textarea"
+          className="w-full resize-y border-none bg-transparent px-3.5 py-3 font-mono text-[13px] leading-[1.6] text-kumo-default outline-none"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}

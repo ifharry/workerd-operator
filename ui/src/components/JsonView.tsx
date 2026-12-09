@@ -8,7 +8,6 @@ interface JsonViewProps {
 }
 
 function highlightJsonLine(line: string, idx: number) {
-  // Simple tokenizer for keys, strings, numbers, booleans, null
   const regex = /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -57,14 +56,17 @@ export function JsonView({ value, title, maxHeight = 360 }: JsonViewProps) {
   const lines = useMemo(() => formatted.split('\n'), [formatted]);
 
   return (
-    <div className="code-block">
+    <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
       {title && (
-        <div className="code-block-header">
-          <span>{title}</span>
+        <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
+          <span className="font-mono text-xs text-kumo-subtle">{title}</span>
           <CopyButton text={formatted} />
         </div>
       )}
-      <pre style={{ maxHeight, overflow: 'auto' }}>
+      <pre
+        className="m-0 overflow-auto px-3.5 py-3 font-mono text-[12.5px] leading-relaxed text-kumo-default"
+        style={{ maxHeight }}
+      >
         {lines.map((line, i) => (
           <div key={i}>{highlightJsonLine(line, i)}</div>
         ))}

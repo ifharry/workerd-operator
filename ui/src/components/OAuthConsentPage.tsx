@@ -1,22 +1,35 @@
 import { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
-  ShieldCheck,
-  Terminal,
-  User,
-  XCircle,
-  Zap,
-} from 'lucide-react';
+  Badge,
+  Banner,
+  Button,
+  Surface,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowsLeftRightIcon,
+  CheckCircleIcon,
+  ShieldCheckIcon,
+  TerminalWindowIcon,
+  UserCircleIcon,
+  WarningCircleIcon,
+  XCircleIcon,
+} from '@phosphor-icons/react';
 import { api, isDemoMode } from '../api/client';
 import { mockApi } from '../api/mock';
 import type {
   AuthProvidersResponse,
   AuthUser,
+  BrandingConfig,
   OAuthConsentRequestInfo,
 } from '../api/types';
+import type { ColorMode } from '../utils/theme';
+import { BrandLogo } from './BrandLogo';
 import { LoginPage } from './LoginPage';
 
 interface OAuthConsentPageProps {
+  branding: BrandingConfig;
+  colorMode: ColorMode;
   requestId: string;
   providers: AuthProvidersResponse | null;
   currentUser: AuthUser | null;
@@ -37,6 +50,8 @@ const SCOPE_LABELS: Record<string, string> = {
 };
 
 export function OAuthConsentPage({
+  branding,
+  colorMode,
   requestId,
   providers,
   currentUser,
@@ -75,6 +90,8 @@ export function OAuthConsentPage({
   if (!loading && !effectiveUser && !error) {
     return (
       <LoginPage
+        branding={branding}
+        colorMode={colorMode}
         providers={providers}
         required
         nextUrl={window.location.pathname + window.location.search}
@@ -101,149 +118,101 @@ export function OAuthConsentPage({
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        background:
-          'radial-gradient(ellipse at top, rgba(246,130,31,0.14), transparent 55%), var(--bg-canvas)',
-      }}
-    >
-      <div className="card" style={{ width: 'min(500px, 100%)', boxShadow: 'var(--shadow-lg)' }}>
-        <div
-          className="card-body"
-          style={{ padding: '28px 26px', display: 'flex', flexDirection: 'column', gap: 18 }}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 10 }}>
-            <div className="flex-row" style={{ gap: 12 }}>
-              <div className="brand-mark" style={{ width: 42, height: 42, borderRadius: 11 }}>
-                <Zap size={22} strokeWidth={2.4} />
-              </div>
-              <span className="text-muted mono">↔</span>
-              <div
-                style={{
-                  width: 42,
-                  height: 42,
-                  borderRadius: 11,
-                  background: 'var(--bg-surface-2)',
-                  border: '1px solid var(--border-default)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Terminal size={20} color="#38bdf8" />
-              </div>
+    <div className="flex min-h-screen items-center justify-center bg-kumo-canvas px-4 py-8">
+      <Surface className="w-full max-w-[500px] rounded-2xl px-7 py-6 shadow-md ring ring-kumo-line">
+        <div className="grid gap-5">
+          {/* Header with Company Logo <-> Wrangler CLI */}
+          <div className="grid justify-items-center gap-3 text-center">
+            <div className="flex items-center gap-3">
+              <BrandLogo branding={branding} colorMode={colorMode} size="lg" showText={false} />
+              <ArrowsLeftRightIcon size={18} className="text-kumo-subtle" />
+              <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-kumo-line bg-kumo-elevated text-kumo-info">
+                <TerminalWindowIcon size={22} />
+              </span>
             </div>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>
+            <div className="grid gap-1">
+              <Text as="h1" variant="heading" size="lg">
                 Authorize {info?.client_name || 'Wrangler CLI'}
-              </h1>
-              <p className="text-sm text-secondary" style={{ margin: '4px 0 0' }}>
-                OAuth 2.0 + PKCE authorization request for your cluster account
-              </p>
+              </Text>
+              <Text variant="secondary" size="sm">
+                OAuth 2.0 + PKCE authorization request for {branding.company_name || 'workerd-operator'}
+              </Text>
             </div>
           </div>
 
           {loading ? (
-            <div className="empty-state" style={{ padding: 24 }}>
-              Loading authorization details...
+            <div className="py-6 text-center">
+              <Text variant="secondary">Loading authorization details...</Text>
             </div>
           ) : error ? (
-            <div
-              className="banner-warn"
-              style={{
-                background: 'var(--rose-soft)',
-                borderColor: 'rgba(244,63,94,0.35)',
-                color: '#fda4af',
-              }}
-            >
-              <span>{error}</span>
-            </div>
+            <Banner
+              variant="error"
+              size="sm"
+              icon={<WarningCircleIcon size={16} weight="fill" />}
+              title="Authorization error"
+              description={error}
+            />
           ) : demoOutcome ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                className="banner-warn"
-                style={{
-                  background: demoOutcome.action === 'approve' ? 'var(--emerald-soft)' : 'var(--rose-soft)',
-                  borderColor: demoOutcome.action === 'approve' ? 'rgba(16,185,129,0.35)' : 'rgba(244,63,94,0.35)',
-                  color: demoOutcome.action === 'approve' ? '#6ee7b7' : '#fda4af',
-                }}
-              >
-                <span>
-                  {demoOutcome.action === 'approve'
-                    ? 'Authorization approved! Wrangler CLI would now receive its PKCE authorization code.'
-                    : 'Authorization denied.'}
-                </span>
-              </div>
-              <div className="code-block">
-                <div className="code-block-header">
-                  <span>Redirect Target</span>
+            <div className="grid gap-3">
+              <Banner
+                variant={demoOutcome.action === 'approve' ? 'default' : 'error'}
+                size="sm"
+                title={demoOutcome.action === 'approve' ? 'Authorization approved' : 'Authorization denied'}
+                description={
+                  demoOutcome.action === 'approve'
+                    ? 'Wrangler CLI would now receive its PKCE authorization code.'
+                    : 'Access request was denied.'
+                }
+              />
+              <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
+                <div className="border-b border-kumo-line bg-kumo-elevated px-3.5 py-2 font-mono text-xs text-kumo-subtle">
+                  Redirect target
                 </div>
-                <pre>{demoOutcome.url}</pre>
+                <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-xs text-kumo-default">
+                  {demoOutcome.url}
+                </pre>
               </div>
               {onExitDemo && (
-                <button type="button" className="btn btn-primary" onClick={onExitDemo}>
-                  Return to Dashboard
-                </button>
+                <Button variant="primary" onClick={onExitDemo}>
+                  Return to dashboard
+                </Button>
               )}
             </div>
           ) : (
             <>
-              {/* Authenticated user strip */}
               {effectiveUser && (
-                <div
-                  className="flex-between"
-                  style={{
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 10,
-                    padding: '10px 14px',
-                  }}
-                >
-                  <div className="flex-row">
-                    <User size={15} color="#38bdf8" />
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <UserCircleIcon size={20} className="text-kumo-info" />
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>
+                      <div className="text-sm font-medium text-kumo-strong">
                         {effectiveUser.display_name || effectiveUser.username}
                       </div>
-                      <div className="text-xs text-muted mono">{effectiveUser.email}</div>
+                      <div className="font-mono text-xs text-kumo-subtle">{effectiveUser.email}</div>
                     </div>
                   </div>
-                  <span className="badge badge-orange mono">{effectiveUser.role}</span>
+                  <Badge variant="orange" className="font-mono text-xs">
+                    {effectiveUser.role}
+                  </Badge>
                 </div>
               )}
 
-              {/* Requested Scopes */}
-              <div>
-                <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>
-                  Requested Permissions ({info?.scopes?.length ?? 0})
-                </div>
-                <div
-                  style={{
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 10,
-                    padding: '10px 14px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                    maxHeight: 220,
-                    overflowY: 'auto',
-                  }}
-                >
+              <div className="grid gap-2">
+                <Text size="xs" bold>
+                  Requested permissions ({info?.scopes?.length ?? 0})
+                </Text>
+                <div className="grid max-h-56 gap-2.5 overflow-y-auto rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3">
                   {(info?.scopes ?? []).map((scope) => (
-                    <div key={scope} className="flex-row" style={{ alignItems: 'flex-start' }}>
-                      <ShieldCheck size={14} color="#10b981" style={{ marginTop: 2, flexShrink: 0 }} />
-                      <div>
-                        <div className="mono text-xs" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                          {scope}
-                        </div>
+                    <div key={scope} className="flex items-start gap-2">
+                      <span className="h-lh flex items-center text-kumo-success">
+                        <ShieldCheckIcon size={15} weight="fill" />
+                      </span>
+                      <div className="grid gap-0.5">
+                        <span className="font-mono text-xs font-medium text-kumo-strong">{scope}</span>
                         {SCOPE_LABELS[scope] && (
-                          <div className="text-xs text-muted">{SCOPE_LABELS[scope]}</div>
+                          <Text variant="secondary" size="xs">
+                            {SCOPE_LABELS[scope]}
+                          </Text>
                         )}
                       </div>
                     </div>
@@ -251,34 +220,36 @@ export function OAuthConsentPage({
                 </div>
               </div>
 
-              <div className="text-xs text-muted mono" style={{ wordBreak: 'break-all' }}>
+              <div className="break-all font-mono text-xs text-kumo-subtle">
                 Callback: {info?.redirect_uri || 'http://localhost:8976/oauth/callback'}
               </div>
 
-              <div className="form-row">
-                <button
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <Button
                   type="button"
-                  className="btn btn-danger"
+                  variant="secondary-destructive"
+                  loading={submitting === 'deny'}
                   disabled={submitting !== null}
+                  icon={<XCircleIcon size={15} />}
                   onClick={() => void handleDecision('deny')}
                 >
-                  <XCircle size={15} />
-                  {submitting === 'deny' ? 'Denying...' : 'Deny'}
-                </button>
-                <button
+                  Deny
+                </Button>
+                <Button
                   type="button"
-                  className="btn btn-primary"
+                  variant="primary"
+                  loading={submitting === 'approve'}
                   disabled={submitting !== null}
+                  icon={<CheckCircleIcon size={15} />}
                   onClick={() => void handleDecision('approve')}
                 >
-                  <CheckCircle2 size={15} />
-                  {submitting === 'approve' ? 'Authorizing...' : 'Approve Access'}
-                </button>
+                  Approve access
+                </Button>
               </div>
             </>
           )}
         </div>
-      </div>
+      </Surface>
     </div>
   );
 }

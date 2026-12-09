@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react';
 import {
-  ExternalLink,
-  KeyRound,
-  LogOut,
-  Plus,
-  Shield,
-  Trash2,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react';
+  Badge,
+  Banner,
+  Button,
+  Dialog,
+  Input,
+  Select,
+  Table,
+  Tabs,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowUpRightIcon,
+  PlusIcon,
+  ShieldCheckIcon,
+  SignOutIcon,
+  TrashIcon,
+  UserPlusIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import { api, getApiToken, setApiToken } from '../api/client';
 import type {
   AuthProvidersResponse,
@@ -44,7 +53,7 @@ export function AuthSettingsModal({
   // Personal API Tokens state
   const [tokens, setTokens] = useState<PersonalAccessToken[]>([]);
   const [tokenName, setTokenName] = useState('');
-  const [tokenDays, setTokenDays] = useState(90);
+  const [tokenDays, setTokenDays] = useState('90');
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [manualToken, setManualToken] = useState(() => getApiToken());
 
@@ -69,8 +78,6 @@ export function AuthSettingsModal({
     }
   }, [open, tab, isAdmin]);
 
-  if (!open) return null;
-
   const handleLogout = async () => {
     try {
       await api.logout();
@@ -86,7 +93,7 @@ export function AuthSettingsModal({
     e.preventDefault();
     if (!tokenName.trim()) return;
     try {
-      const res = await api.createToken(tokenName.trim(), tokenDays);
+      const res = await api.createToken(tokenName.trim(), Number(tokenDays) || 90);
       setCreatedSecret(res.secret);
       setTokenName('');
       setTokens((prev) => [res.token, ...prev]);
@@ -148,389 +155,410 @@ export function AuthSettingsModal({
     }
   };
 
-  const roleBadgeClass = (role: string) =>
-    role === 'admin' ? 'badge-orange' : role === 'developer' ? 'badge-blue' : 'badge-slate';
+  const roleVariant = (role: string): 'orange' | 'blue' | 'secondary' =>
+    role === 'admin' ? 'orange' : role === 'developer' ? 'blue' : 'secondary';
+
+  const tabItems = [
+    { value: 'profile', label: 'Profile & SSO' },
+    { value: 'tokens', label: 'API tokens' },
+    ...(isAdmin ? [{ value: 'users', label: 'Local users' }] : []),
+  ];
 
   return (
-    <div className="overlay-backdrop" onClick={onClose}>
-      <div className="drawer" style={{ width: 'min(680px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div>
-            <h2 className="card-title">
-              <Shield size={17} color="#f6821f" />
-              Account, Access Tokens &amp; SSO Settings
-            </h2>
-            <p className="card-subtitle">
-              Manage your session, Personal API Tokens (PATs), local users, and Enterprise SSO
-            </p>
+    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog size="xl" className="max-h-[90vh] overflow-y-auto px-6 py-5">
+        <div className="grid gap-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="grid gap-1">
+              <div className="flex items-center gap-2">
+                <span className="h-lh flex items-center text-kumo-brand">
+                  <ShieldCheckIcon size={18} />
+                </span>
+                <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+                  Account, access tokens &amp; SSO settings
+                </Dialog.Title>
+              </div>
+              <Dialog.Description className="text-sm text-kumo-subtle">
+                Manage your session, Personal API Tokens (PATs), RBAC users, and Enterprise SSO.
+              </Dialog.Description>
+            </div>
+            <Dialog.Close
+              aria-label="Close"
+              render={(props) => (
+                <Button {...props} variant="ghost" size="sm" shape="square" aria-label="Close" icon={<XIcon size={16} />} />
+              )}
+            />
           </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
 
-        <div style={{ padding: '0 22px', borderBottom: '1px solid var(--border-subtle)' }}>
-          <div className="tabs-bar" style={{ borderBottom: 'none' }}>
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'profile' ? 'active' : ''}`}
-              onClick={() => setTab('profile')}
-            >
-              <Shield size={14} /> Profile &amp; SSO
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'tokens' ? 'active' : ''}`}
-              onClick={() => setTab('tokens')}
-            >
-              <KeyRound size={14} /> API Tokens
-            </button>
-            {isAdmin && (
-              <button
-                type="button"
-                className={`tab-btn ${tab === 'users' ? 'active' : ''}`}
-                onClick={() => setTab('users')}
-              >
-                <Users size={14} /> Local Users
-              </button>
-            )}
-          </div>
-        </div>
+          <Tabs
+            variant="underline"
+            value={tab}
+            onValueChange={(v) => setTab(v as 'profile' | 'tokens' | 'users')}
+            tabs={tabItems}
+          />
 
-        <div className="drawer-body">
           {/* TAB 1: PROFILE & SSO */}
           {tab === 'profile' && (
-            <>
-              <div className="binding-card">
-                <div className="flex-between" style={{ flexWrap: 'wrap' }}>
-                  <div>
-                    <div className="flex-row">
-                      <span style={{ fontWeight: 700, fontSize: 16 }}>
-                        {user ? user.display_name || user.username : 'Anonymous (Auth Optional)'}
-                      </span>
-                      {user && <span className={`badge mono ${roleBadgeClass(user.role)}`}>{user.role}</span>}
-                      {user && <span className="badge badge-slate mono">{user.provider}</span>}
+            <div className="grid gap-4">
+              <div className="grid gap-3 rounded-xl border border-kumo-line bg-kumo-elevated px-4 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="grid gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Text as="span" variant="heading">
+                        {user ? user.display_name || user.username : 'Anonymous (auth optional)'}
+                      </Text>
+                      {user && (
+                        <Badge variant={roleVariant(user.role)} className="font-mono text-xs">
+                          {user.role}
+                        </Badge>
+                      )}
+                      {user && (
+                        <Badge variant="secondary" className="font-mono text-xs">
+                          {user.provider}
+                        </Badge>
+                      )}
                     </div>
-                    <div className="text-xs text-muted mono" style={{ marginTop: 4 }}>
-                      {user ? `${user.username} • ${user.email}` : 'Sign in with Local Credentials, Okta/OIDC, or SAML 2.0'}
-                    </div>
+                    <Text variant="mono-secondary">
+                      {user
+                        ? `${user.username} · ${user.email}`
+                        : 'Sign in with Local Credentials, Okta/OIDC, or SAML 2.0'}
+                    </Text>
                   </div>
                   {user ? (
-                    <button type="button" className="btn btn-sm btn-danger" onClick={() => void handleLogout()}>
-                      <LogOut size={13} /> Sign Out
-                    </button>
+                    <Button
+                      size="sm"
+                      variant="secondary-destructive"
+                      icon={<SignOutIcon size={14} />}
+                      onClick={() => void handleLogout()}
+                    >
+                      Sign out
+                    </Button>
                   ) : (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
+                    <Button
+                      size="sm"
+                      variant="primary"
                       onClick={() => {
                         onClose();
                         onOpenLogin();
                       }}
                     >
-                      Sign In
-                    </button>
+                      Sign in
+                    </Button>
                   )}
                 </div>
 
                 {user?.groups && user.groups.length > 0 && (
-                  <div className="flex-wrap" style={{ marginTop: 6 }}>
-                    <span className="text-xs text-muted">Groups:</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Text variant="secondary" size="xs">
+                      Groups:
+                    </Text>
                     {user.groups.map((g) => (
-                      <span key={g} className="badge badge-purple mono">
+                      <Badge key={g} variant="purple" className="font-mono text-xs">
                         {g}
-                      </span>
+                      </Badge>
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* Configured Auth Providers Summary */}
-              <div className="binding-card">
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>Configured Identity Providers</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="flex-between text-xs">
-                    <span className="text-secondary">Auth Mode</span>
-                    <span className="badge badge-blue mono">
-                      {providers?.auth_mode || (providers?.auth_enabled ? 'required' : 'optional')}
-                    </span>
-                  </div>
-                  <div className="flex-between text-xs">
-                    <span className="text-secondary">Local Username &amp; Password</span>
-                    <span className={`badge ${providers?.local !== false ? 'badge-green' : 'badge-slate'}`}>
-                      {providers?.local !== false ? 'Enabled' : 'Disabled'}
-                    </span>
-                  </div>
-                  <div className="flex-between text-xs">
-                    <span className="text-secondary">OIDC / OAuth 2.0 ({providers?.oidc?.name || 'Okta'})</span>
-                    <span className={`badge ${providers?.oidc?.enabled ? 'badge-green' : 'badge-slate'}`}>
-                      {providers?.oidc?.enabled ? 'Enabled' : 'Not Configured'}
-                    </span>
-                  </div>
-                  <div className="flex-between text-xs">
-                    <span className="text-secondary">SAML 2.0 SP ({providers?.saml?.name || 'SAML'})</span>
-                    <div className="flex-row">
-                      <span className={`badge ${providers?.saml?.enabled ? 'badge-green' : 'badge-slate'}`}>
-                        {providers?.saml?.enabled ? 'Enabled' : 'Not Configured'}
-                      </span>
-                      <a
-                        href={providers?.saml?.metadata_url || '/auth/saml/metadata'}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-xs"
-                      >
-                        SP Metadata XML <ExternalLink size={11} />
-                      </a>
-                    </div>
+              <div className="grid gap-2.5 rounded-xl border border-kumo-line bg-kumo-elevated px-4 py-3.5">
+                <Text size="sm" bold>
+                  Configured identity providers
+                </Text>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-kumo-subtle">Auth mode</span>
+                  <Badge variant="blue" className="font-mono text-xs">
+                    {providers?.auth_mode || (providers?.auth_enabled ? 'required' : 'optional')}
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-kumo-subtle">Local username &amp; password</span>
+                  <Badge variant={providers?.local !== false ? 'success' : 'secondary'}>
+                    {providers?.local !== false ? 'Enabled' : 'Disabled'}
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-kumo-subtle">OIDC / OAuth 2.0 ({providers?.oidc?.name || 'Okta'})</span>
+                  <Badge variant={providers?.oidc?.enabled ? 'success' : 'secondary'}>
+                    {providers?.oidc?.enabled ? 'Enabled' : 'Not configured'}
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-kumo-subtle">SAML 2.0 SP ({providers?.saml?.name || 'SAML'})</span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={providers?.saml?.enabled ? 'success' : 'secondary'}>
+                      {providers?.saml?.enabled ? 'Enabled' : 'Not configured'}
+                    </Badge>
+                    <a
+                      href={providers?.saml?.metadata_url || '/auth/saml/metadata'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-kumo-link hover:underline"
+                    >
+                      SP metadata XML <ArrowUpRightIcon size={11} />
+                    </a>
                   </div>
                 </div>
               </div>
 
-              {/* Optional Browser Bearer Token Override */}
-              <div className="binding-card">
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>Static API Bearer Token (Optional)</div>
-                <p className="text-xs text-muted" style={{ margin: 0 }}>
-                  When using session cookies or <code className="mono">wrangler login</code>, no manual token is needed. You can optionally store a static Bearer token here for API calls.
-                </p>
-                <div className="flex-row">
-                  <input
-                    type="password"
-                    className="input mono"
-                    value={manualToken}
-                    onChange={(e) => setManualToken(e.target.value)}
-                    placeholder="dev-token or wkd_pat_..."
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
+              <div className="grid gap-2.5 rounded-xl border border-kumo-line bg-kumo-elevated px-4 py-3.5">
+                <Text size="sm" bold>
+                  Static API bearer token (optional)
+                </Text>
+                <Text variant="secondary" size="xs">
+                  When using session cookies or <span className="font-mono text-[0.9em]">wrangler login</span>, no manual token is needed.
+                </Text>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1">
+                    <Input
+                      aria-label="Bearer token"
+                      type="password"
+                      size="sm"
+                      className="font-mono text-[0.9em]"
+                      value={manualToken}
+                      onChange={(e) => setManualToken(e.target.value)}
+                      placeholder="dev-token or wkd_pat_..."
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     onClick={() => {
                       setApiToken(manualToken);
                       onNotify('success', manualToken.trim() ? 'Bearer token saved' : 'Bearer token cleared');
                     }}
                   >
                     Save
-                  </button>
+                  </Button>
                 </div>
               </div>
-            </>
+            </div>
           )}
 
           {/* TAB 2: PERSONAL API TOKENS */}
           {tab === 'tokens' && (
-            <>
-              <form className="binding-card" onSubmit={handleCreateToken}>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>Create Personal API Token (PAT)</div>
-                <div className="form-row">
-                  <div className="field">
-                    <label className="field-label">Token Name</label>
-                    <input
-                      className="input"
+            <div className="grid gap-4">
+              <form
+                onSubmit={handleCreateToken}
+                className="grid gap-3 rounded-xl border border-kumo-line bg-kumo-elevated px-4 py-3.5"
+              >
+                <Text size="sm" bold>
+                  Create Personal API Token (PAT)
+                </Text>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <Input
+                      label="Token name"
+                      size="sm"
                       value={tokenName}
                       onChange={(e) => setTokenName(e.target.value)}
                       placeholder="ci-github-actions"
                       required
                     />
                   </div>
-                  <div className="field">
-                    <label className="field-label">Expires In (Days)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      className="input mono"
-                      value={tokenDays}
-                      onChange={(e) => setTokenDays(Number(e.target.value))}
-                    />
-                  </div>
+                  <Input
+                    label="Expires in (days)"
+                    type="number"
+                    min={1}
+                    max={365}
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={tokenDays}
+                    onChange={(e) => setTokenDays(e.target.value)}
+                  />
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="submit" className="btn btn-primary btn-sm">
-                    <Plus size={13} /> Generate Token
-                  </button>
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" variant="primary" icon={<PlusIcon size={13} />}>
+                    Generate token
+                  </Button>
                 </div>
               </form>
 
               {createdSecret && (
-                <div
-                  className="binding-card"
-                  style={{ borderColor: 'rgba(16,185,129,0.45)', background: 'rgba(16,185,129,0.08)' }}
-                >
-                  <div className="flex-between">
-                    <span style={{ fontWeight: 600, color: '#6ee7b7', fontSize: 13 }}>
-                      New Token Secret (shown once — copy now)
-                    </span>
-                    <CopyButton text={createdSecret} label="Copy Token" />
-                  </div>
-                  <code className="mono text-xs" style={{ wordBreak: 'break-all', color: '#f8fafc' }}>
-                    {createdSecret}
-                  </code>
-                </div>
+                <Banner
+                  variant="default"
+                  size="sm"
+                  title="New token secret (shown once — copy now)"
+                  description={
+                    <span className="break-all font-mono text-xs">{createdSecret}</span>
+                  }
+                  action={<CopyButton text={createdSecret} label="Copy token" size="xs" />}
+                />
               )}
 
-              <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 10 }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Prefix</th>
-                      <th>Role</th>
-                      <th>Last Used</th>
-                      <th style={{ textAlign: 'right' }}>Revoke</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                <Table>
+                  <Table.Header>
+                    <Table.Row>
+                      <Table.Head>Name</Table.Head>
+                      <Table.Head>Prefix</Table.Head>
+                      <Table.Head>Role</Table.Head>
+                      <Table.Head>Last used</Table.Head>
+                      <Table.Head className="text-right">Revoke</Table.Head>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
                     {tokens.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="text-xs text-muted" style={{ textAlign: 'center', padding: 20 }}>
+                      <Table.Row>
+                        <Table.Cell colSpan={5} className="py-6 text-center text-xs text-kumo-subtle">
                           No Personal API Tokens issued yet.
-                        </td>
-                      </tr>
+                        </Table.Cell>
+                      </Table.Row>
                     ) : (
                       tokens.map((t) => (
-                        <tr key={t.id}>
-                          <td style={{ fontWeight: 600 }}>{t.name}</td>
-                          <td className="mono text-xs text-secondary">{t.prefix}•••</td>
-                          <td>
-                            <span className={`badge mono ${roleBadgeClass(t.role)}`}>{t.role}</span>
-                          </td>
-                          <td className="text-xs text-muted">{formatRelativeTime(t.last_used_at || t.created_at)}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              className="btn btn-xs btn-danger"
+                        <Table.Row key={t.id}>
+                          <Table.Cell className="font-medium text-kumo-strong">{t.name}</Table.Cell>
+                          <Table.Cell className="font-mono text-xs text-kumo-subtle">{t.prefix}•••</Table.Cell>
+                          <Table.Cell>
+                            <Badge variant={roleVariant(t.role)} className="font-mono text-xs">
+                              {t.role}
+                            </Badge>
+                          </Table.Cell>
+                          <Table.Cell className="text-xs text-kumo-subtle">
+                            {formatRelativeTime(t.last_used_at || t.created_at)}
+                          </Table.Cell>
+                          <Table.Cell className="text-right">
+                            <Button
+                              size="xs"
+                              variant="secondary-destructive"
+                              shape="square"
+                              aria-label={`Revoke ${t.name}`}
+                              icon={<TrashIcon size={12} />}
                               onClick={() => void handleDeleteToken(t.id)}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </td>
-                        </tr>
+                            />
+                          </Table.Cell>
+                        </Table.Row>
                       ))
                     )}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table>
               </div>
-            </>
+            </div>
           )}
 
-          {/* TAB 3: LOCAL USERS (ADMIN) */}
+          {/* TAB 3: LOCAL USERS */}
           {tab === 'users' && isAdmin && (
-            <>
-              <form className="binding-card" onSubmit={handleCreateUser}>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>Add Local User</div>
-                <div className="form-row">
-                  <div className="field">
-                    <label className="field-label">Username</label>
-                    <input
-                      className="input mono"
-                      value={newUsername}
-                      onChange={(e) => setNewUsername(e.target.value)}
-                      placeholder="bob"
-                      required
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Email</label>
-                    <input
-                      type="email"
-                      className="input"
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="bob@acme.io"
-                    />
-                  </div>
+            <div className="grid gap-4">
+              <form
+                onSubmit={handleCreateUser}
+                className="grid gap-3 rounded-xl border border-kumo-line bg-kumo-elevated px-4 py-3.5"
+              >
+                <Text size="sm" bold>
+                  Add local user
+                </Text>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Input
+                    label="Username"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder="bob"
+                    required
+                  />
+                  <Input
+                    label="Email"
+                    type="email"
+                    size="sm"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="bob@acme.io"
+                  />
                 </div>
-                <div className="form-row-3">
-                  <div className="field">
-                    <label className="field-label">Display Name</label>
-                    <input
-                      className="input"
-                      value={newDisplay}
-                      onChange={(e) => setNewDisplay(e.target.value)}
-                      placeholder="Bob Engineer"
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Password</label>
-                    <input
-                      type="password"
-                      className="input"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="••••••••"
-                      required
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="field-label">Role</label>
-                    <select
-                      className="select mono"
-                      value={newRole}
-                      onChange={(e) => setNewRole(e.target.value)}
-                    >
-                      <option value="admin">admin</option>
-                      <option value="developer">developer</option>
-                      <option value="viewer">viewer</option>
-                    </select>
-                  </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Input
+                    label="Display name"
+                    size="sm"
+                    value={newDisplay}
+                    onChange={(e) => setNewDisplay(e.target.value)}
+                    placeholder="Bob Engineer"
+                  />
+                  <Input
+                    label="Password"
+                    type="password"
+                    size="sm"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                  />
+                  <Select
+                    label="Role"
+                    size="sm"
+                    value={newRole}
+                    onValueChange={(v) => setNewRole((v ?? 'developer') as UserRole)}
+                    items={{
+                      admin: 'admin',
+                      developer: 'developer',
+                      viewer: 'viewer',
+                    }}
+                  />
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="submit" className="btn btn-primary btn-sm">
-                    <UserPlus size={13} /> Create User
-                  </button>
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" variant="primary" icon={<UserPlusIcon size={13} />}>
+                    Create user
+                  </Button>
                 </div>
               </form>
 
-              <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 10 }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>User</th>
-                      <th>Provider</th>
-                      <th>Role</th>
-                      <th style={{ textAlign: 'right' }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                <Table>
+                  <Table.Header>
+                    <Table.Row>
+                      <Table.Head>User</Table.Head>
+                      <Table.Head>Provider</Table.Head>
+                      <Table.Head>Role</Table.Head>
+                      <Table.Head className="text-right">Action</Table.Head>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
                     {users.map((u) => (
-                      <tr key={u.id}>
-                        <td>
-                          <div style={{ fontWeight: 600 }}>{u.display_name || u.username}</div>
-                          <div className="text-xs text-muted mono">{u.username} • {u.email}</div>
-                        </td>
-                        <td>
-                          <span className="badge badge-slate mono">{u.provider}</span>
-                        </td>
-                        <td>
-                          <select
-                            className="select mono"
-                            style={{ padding: '4px 8px', width: 118, fontSize: 12 }}
+                      <Table.Row key={u.id}>
+                        <Table.Cell>
+                          <div className="font-medium text-kumo-strong">{u.display_name || u.username}</div>
+                          <div className="font-mono text-xs text-kumo-subtle">
+                            {u.username} · {u.email}
+                          </div>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Badge variant="secondary" className="font-mono text-xs">
+                            {u.provider}
+                          </Badge>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Select
+                            aria-label={`Role for ${u.username}`}
+                            size="xs"
+                            className="w-32"
                             value={u.role}
-                            onChange={(e) => void handleRoleChange(u.id, e.target.value)}
-                          >
-                            <option value="admin">admin</option>
-                            <option value="developer">developer</option>
-                            <option value="viewer">viewer</option>
-                          </select>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-danger"
+                            onValueChange={(v) => v && void handleRoleChange(u.id, v)}
+                            items={{
+                              admin: 'admin',
+                              developer: 'developer',
+                              viewer: 'viewer',
+                            }}
+                          />
+                        </Table.Cell>
+                        <Table.Cell className="text-right">
+                          <Button
+                            size="xs"
+                            variant="secondary-destructive"
+                            shape="square"
                             disabled={u.id === user?.id}
+                            aria-label={`Delete ${u.username}`}
+                            icon={<TrashIcon size={12} />}
                             onClick={() => void handleDeleteUser(u.id)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </td>
-                      </tr>
+                          />
+                        </Table.Cell>
+                      </Table.Row>
                     ))}
-                  </tbody>
-                </table>
+                  </Table.Body>
+                </Table>
               </div>
-            </>
+            </div>
           )}
         </div>
-      </div>
-    </div>
+      </Dialog>
+    </Dialog.Root>
   );
 }

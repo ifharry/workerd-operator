@@ -6,6 +6,10 @@ import type {
   AuthUser,
   BindingTestRequest,
   BindingTestResponse,
+  BrandingConfig,
+  ClusterDetailResponse,
+  ClusterPopInfo,
+  ClustersResponse,
   CreateBindingRequest,
   CreateTokenResponse,
   CreateWorkerRequest,
@@ -25,6 +29,7 @@ import type {
   R2BackingConfig,
   R2BucketInfo,
   R2ObjectEntry,
+  RegionLagEntry,
   ReplicatedWorkerVersion,
   RpcStatusResponse,
   StorageBackendsResponse,
@@ -33,6 +38,7 @@ import type {
   WorkerDetail,
   WorkerSummary,
 } from './types';
+import { DEFAULT_BRANDING } from './types';
 
 const TOKEN_STORAGE_KEY = 'workerd_operator_api_token';
 
@@ -681,5 +687,209 @@ export const api = {
   async triggerPopFailover(): Promise<PopStatusResponse> {
     if (demoMode) return mockApi.triggerPopFailover();
     return requestJson<PopStatusResponse>('/api/v1/pop/failover', { method: 'POST' });
+  },
+
+  /* ==================== Phase 5: White-Label Branding ==================== */
+  async getBranding(): Promise<BrandingConfig> {
+    if (demoMode) return mockApi.getBranding();
+    try {
+      const raw = await requestJson<Record<string, unknown>>('/api/v1/branding');
+      const src = (
+        raw && typeof raw.branding === 'object' && raw.branding !== null
+          ? raw.branding
+          : raw
+      ) as Partial<BrandingConfig>;
+      return {
+        company_name: src.company_name || DEFAULT_BRANDING.company_name,
+        tagline: src.tagline || DEFAULT_BRANDING.tagline,
+        logo_url: src.logo_url || '',
+        logo_dark_url: src.logo_dark_url || '',
+        favicon_url: src.favicon_url || '',
+        primary_domain: src.primary_domain || DEFAULT_BRANDING.primary_domain,
+        accent_color: src.accent_color || DEFAULT_BRANDING.accent_color,
+        support_url: src.support_url || '',
+      };
+    } catch {
+      return { ...DEFAULT_BRANDING };
+    }
+  },
+
+  async updateBranding(cfg: BrandingConfig): Promise<BrandingConfig> {
+    if (demoMode) return mockApi.updateBranding(cfg);
+    const raw = await requestJson<Record<string, unknown>>('/api/v1/branding', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    });
+    const src = (
+      raw && typeof raw.branding === 'object' && raw.branding !== null
+        ? raw.branding
+        : raw
+    ) as Partial<BrandingConfig>;
+    return {
+      ...DEFAULT_BRANDING,
+      ...cfg,
+      ...src,
+    };
+  },
+
+  /* ==================== Phase 5: Multi-Region Clusters & Lag ==================== */
+  async getClusters(): Promise<ClustersResponse> {
+    if (demoMode) return mockApi.getClusters();
+    try {
+      const res = await requestJson<ClustersResponse>('/api/v1/clusters');
+      if (res && Array.isArray(res.clusters) && res.clusters.length > 0) {
+        return res;
+      }
+    } catch {
+      // Fall back gracefully to /api/v1/pop/status on older API servers
+    }
+
+    const [pop, backends, workers] = await Promise.all([
+      api.getPopStatus(),
+      api.getStorageBackends().catch(() => null),
+      api.listWorkers().catch(() => []),
+    ]);
+
+    const storageMap: Record<string, string> = backends
+      ? {
+          kv: backends.kv,
+          r2: backends.r2,
+          d1: backends.d1,
+          do: backends.do,
+          queues: backends.queues,
+        }
+      : { kv: 'ets', r2: 'filesystem', d1: 'sqlite', do: 'ets', queues: 'ets' };
+
+    const localPop: ClusterPopInfo = {
+      pop_id: pop.pop_id,
+      name: pop.pop_id,
+      region: pop.region,
+      coast: pop.region.includes('west') ? 'west' : pop.region.includes('east') ? 'east' : '',
+      role: pop.is_global_leader ? 'primary_ingress' : 'edge',
+      status: 'healthy',
+      public_url: pop.public_url,
+      anycast_ips: ['198.51.100.10'],
+      is_global_leader: pop.is_global_leader,
+      global_leader_pop: pop.global_leader_pop,
+      global_term: pop.global_term,
+      intra_pop_leader: pop.local_leader,
+      is_local_leader: pop.is_local_leader,
+      local_term: pop.local_term,
+      lease_expires_at_ms: pop.lease_expires_at_ms,
+      erlang_nodes: pop.local_leader ? [pop.local_leader] : [],
+      workerd_healthy: true,
+      active_workers: workers.length,
+      replicated_versions: pop.version_count,
+      kv_keys: pop.kv_stats?.entries ?? 0,
+      storage_backends: storageMap,
+      lag_behind_leader_ms: 0,
+      kv_lag_ms: 0,
+      version_lag_ms: 0,
+      peers: (pop.peers ?? []).map((p) => ({
+        pop_id: p.id,
+        region: p.region,
+        url: p.endpoint,
+        status: p.status,
+        rtt_ms: p.latency_ms ?? 0,
+        kv_lag_ms: p.kv_lag_ms ?? p.latency_ms ?? 0,
+        hlc_drift_ms: 0,
+        version_lag_ms: p.latency_ms ?? 0,
+        version_parity: (p.replicated_versions ?? pop.version_count) === pop.version_count,
+        last_sync_ms: p.last_seen_ms,
+      })),
+    };
+
+    const peerClusters: ClusterPopInfo[] = (pop.peers ?? []).map((p) => ({
+      pop_id: p.id,
+      name: p.id,
+      region: p.region,
+      coast: p.region.includes('west') ? 'west' : p.region.includes('east') ? 'east' : '',
+      role: p.is_global_leader ? 'primary_ingress' : 'edge',
+      status: p.status,
+      public_url: p.endpoint,
+      anycast_ips: ['198.51.100.10'],
+      is_global_leader: Boolean(p.is_global_leader),
+      global_leader_pop: pop.global_leader_pop,
+      global_term: pop.global_term,
+      erlang_nodes: [],
+      workerd_healthy: p.status === 'healthy',
+      active_workers: workers.length,
+      replicated_versions: p.replicated_versions ?? pop.version_count,
+      kv_keys: pop.kv_stats?.entries ?? 0,
+      storage_backends: storageMap,
+      lag_behind_leader_ms: p.kv_lag_ms ?? p.latency_ms ?? 0,
+      kv_lag_ms: p.kv_lag_ms ?? p.latency_ms ?? 0,
+      version_lag_ms: p.latency_ms ?? 0,
+      peers: [],
+    }));
+
+    const lagMatrix: RegionLagEntry[] = (pop.peers ?? []).map((p) => ({
+      from_pop: pop.pop_id,
+      from_region: pop.region,
+      to_pop: p.id,
+      to_region: p.region,
+      rtt_ms: p.latency_ms ?? 0,
+      kv_lag_ms: p.kv_lag_ms ?? p.latency_ms ?? 0,
+      version_lag_ms: p.latency_ms ?? 0,
+      hlc_drift_ms: 0,
+      version_parity: (p.replicated_versions ?? pop.version_count) === pop.version_count,
+      status: p.status,
+    }));
+
+    const clusters = [localPop, ...peerClusters];
+    const healthyCount = clusters.filter((c) => c.status === 'healthy').length;
+
+    return {
+      primary_ingress_pop: pop.global_leader_pop || pop.pop_id,
+      single_domain: 'edge.workerd.local',
+      anycast: {
+        enabled: true,
+        vips: ['198.51.100.10', '203.0.113.10'],
+        single_domain: 'edge.workerd.local',
+        primary_ingress_pop: pop.global_leader_pop || pop.pop_id,
+        healthy_pops: healthyCount,
+        total_pops: clusters.length,
+        routing_policy: 'geo-nearest + automatic failover',
+      },
+      clusters,
+      lag_matrix: lagMatrix,
+      measured_at_ms: Date.now(),
+    };
+  },
+
+  async getClusterDetail(popId: string): Promise<ClusterDetailResponse> {
+    if (demoMode) return mockApi.getClusterDetail(popId);
+    try {
+      const res = await requestJson<ClusterDetailResponse | ClusterPopInfo>(
+        `/api/v1/clusters/${encodeURIComponent(popId)}`
+      );
+      if (res && 'cluster' in res && res.cluster) {
+        return res;
+      }
+      if (res && 'pop_id' in res) {
+        const all = await api.getClusters();
+        return {
+          cluster: res,
+          anycast: all.anycast,
+          lag_from_pop: all.lag_matrix.filter((e) => e.from_pop === popId),
+          lag_to_pop: all.lag_matrix.filter((e) => e.to_pop === popId),
+        };
+      }
+    } catch {
+      // Fallback to getClusters()
+    }
+    const all = await api.getClusters();
+    const found = all.clusters.find((c) => c.pop_id === popId);
+    if (!found) {
+      throw new Error(`Cluster POP "${popId}" not found`);
+    }
+    const versions = await api.getPopVersions().catch(() => []);
+    return {
+      cluster: found,
+      anycast: all.anycast,
+      lag_from_pop: all.lag_matrix.filter((e) => e.from_pop === popId),
+      lag_to_pop: all.lag_matrix.filter((e) => e.to_pop === popId),
+      versions,
+    };
   },
 };
