@@ -331,7 +331,7 @@ type = "custom_echo"`;
       {/* Main Split: Erlang RPC Topology + Wrangler Quickstart */}
       <div className="grid gap-6 xl:grid-cols-12">
         {/* Erlang/OTP RPC Topology & Active Storage Backends */}
-        <div className="xl:col-span-7">
+        <div className="min-w-0 xl:col-span-6">
           <LayerCard>
             <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
               <div className="grid gap-0.5">
@@ -558,10 +558,10 @@ type = "custom_echo"`;
         </div>
 
         {/* Wrangler CLI Quickstart */}
-        <div className="xl:col-span-5">
+        <div className="min-w-0 xl:col-span-6">
           <LayerCard>
-            <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-              <div className="grid gap-0.5">
+            <LayerCard.Secondary className="flex items-center justify-between gap-3 px-5 py-4">
+              <div className="grid min-w-0 gap-0.5">
                 <div className="flex items-center gap-2">
                   <span className="h-lh flex items-center text-kumo-brand">
                     <TerminalWindowIcon size={17} />
@@ -571,10 +571,12 @@ type = "custom_echo"`;
                   </Text>
                 </div>
                 <Text variant="secondary" size="sm">
-                  Tokenless OAuth 2.0 + PKCE login pointed directly at this control plane.
+                  Tokenless OAuth 2.0 + PKCE login pointed directly at this cluster.
                 </Text>
               </div>
-              <CopyButton text={activeSnippet} label="Copy" size="sm" />
+              <div className="shrink-0">
+                <CopyButton text={activeSnippet} label="Copy" size="sm" />
+              </div>
             </LayerCard.Secondary>
 
             <LayerCard.Primary className="grid gap-4 px-5 py-4">

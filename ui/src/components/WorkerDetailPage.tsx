@@ -475,24 +475,24 @@ export function WorkerDetailPage({
                 </div>
 
                 {/* Anycast East vs West Client Region Selector */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="h-lh flex items-center text-kumo-brand">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="h-lh flex shrink-0 items-center text-kumo-brand">
                       <BroadcastIcon size={15} weight="fill" />
                     </span>
                     <div className="grid gap-0.5">
                       <Text size="xs" bold>
-                        Anycast routing header (<span className="font-mono text-[0.9em]">X-Client-Region</span>)
+                        Anycast region (<span className="font-mono text-[0.9em]">X-Client-Region</span>)
                       </Text>
                       <Text variant="secondary" size="xs">
-                        Test East Coast primary vs West Coast edge POP routing
+                        Test East vs West Coast POP routing
                       </Text>
                     </div>
                   </div>
                   <Select
                     aria-label="Client region"
                     size="sm"
-                    className="w-60"
+                    className="w-56 shrink-0"
                     value={clientRegion}
                     onValueChange={(v) => setClientRegion(v ?? 'auto')}
                     items={REGION_OPTIONS}

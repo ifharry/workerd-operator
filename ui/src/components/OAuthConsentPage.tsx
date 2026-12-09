@@ -228,6 +228,7 @@ export function OAuthConsentPage({
                 <Button
                   type="button"
                   variant="secondary-destructive"
+                  className="w-full justify-center"
                   loading={submitting === 'deny'}
                   disabled={submitting !== null}
                   icon={<XCircleIcon size={15} />}
@@ -238,6 +239,7 @@ export function OAuthConsentPage({
                 <Button
                   type="button"
                   variant="primary"
+                  className="w-full justify-center"
                   loading={submitting === 'approve'}
                   disabled={submitting !== null}
                   icon={<CheckCircleIcon size={15} />}

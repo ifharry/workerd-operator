@@ -12,10 +12,13 @@
     <script>
       (function () {
         try {
+          var q = new URLSearchParams(window.location.search).get('theme');
           var saved = localStorage.getItem('kumo_color_mode');
-          var mode = saved === 'dark' || saved === 'light'
-            ? saved
-            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          var mode = (q === 'dark' || q === 'light')
+            ? q
+            : (saved === 'dark' || saved === 'light'
+                ? saved
+                : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
           document.documentElement.setAttribute('data-mode', mode);
           document.documentElement.setAttribute('data-theme', 'kumo');
         } catch (e) {}

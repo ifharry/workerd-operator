@@ -162,7 +162,7 @@ export function LoginPage({
               autoComplete="current-password"
               required
             />
-            <Button type="submit" variant="primary" loading={loading} className="mt-1 w-full">
+            <Button type="submit" variant="primary" loading={loading} className="mt-1 w-full justify-center">
               Sign in
             </Button>
           </form>

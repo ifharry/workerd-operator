@@ -5,6 +5,10 @@ export type ColorMode = 'light' | 'dark';
 const MODE_STORAGE_KEY = 'kumo_color_mode';
 
 export function getInitialColorMode(): ColorMode {
+  if (typeof window !== 'undefined') {
+    const q = new URLSearchParams(window.location.search).get('theme');
+    if (q === 'dark' || q === 'light') return q;
+  }
   if (typeof document !== 'undefined') {
     const attr = document.documentElement.getAttribute('data-mode');
     if (attr === 'dark' || attr === 'light') return attr;

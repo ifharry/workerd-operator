@@ -173,8 +173,8 @@ export function ClustersPage({
     <div className="grid gap-6">
       {/* Anycast & Single-Domain Ingress Banner + KPI Strip */}
       <LayerCard>
-        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-          <div className="grid gap-1">
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+          <div className="grid max-w-xl gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="h-lh flex items-center text-kumo-brand">
                 <BroadcastIcon size={18} weight="fill" />
@@ -187,7 +187,7 @@ export function ClustersPage({
               </Badge>
             </div>
             <Text variant="secondary" size="sm">
-              Single global hostname with East Coast primary ingress for control-plane consistency and geo-nearest edge routing with automatic failover.
+              Single global hostname with East Coast primary ingress and geo-nearest edge routing.
             </Text>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -480,8 +480,8 @@ export function ClustersPage({
 
       {/* Inter-Region Lag Matrix Table */}
       <LayerCard>
-        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-          <div className="grid gap-1">
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <div className="grid max-w-2xl gap-0.5">
             <div className="flex items-center gap-2">
               <span className="h-lh flex items-center text-kumo-info">
                 <PulseIcon size={18} />
@@ -491,7 +491,7 @@ export function ClustersPage({
               </Text>
             </div>
             <Text variant="secondary" size="sm">
-              Directional peer measurements across Erlang/OTP federation probes: live HTTP RTT, KV CRDT lag, Worker version sync lag, and HLC clock drift.
+              Directional Erlang/OTP federation probes: HTTP RTT, KV CRDT lag, Worker version sync lag, and HLC drift.
             </Text>
           </div>
           <div className="flex flex-wrap items-center gap-2">
