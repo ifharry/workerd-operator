@@ -58,3 +58,31 @@ Live multi-node AKS testing caught a subtle real-world distributed Erlang bug th
 - `az group exists --name rg-workerd-op-test-7cf7` returned **`false`**.
 - `az resource list --tag project=workerd-operator --query 'length(@)'` returned **`0`**.
 - Isolated `/tmp/workerd-aks-test.kubeconfig` deleted.
+
+---
+
+## 5. Dual-Region East Coast (`eastus2`) + West Coast (`westus2`) Live Azure AKS Verification (Phase 5)
+
+To validate real transcontinental WAN latency, automated Global Leader election, cross-coast Worker version replication, and HLC CRDT KV convergence over the Azure backbone, we provisioned **two brand-new ephemeral AKS clusters** in a single tagged Resource Group (without touching any existing cluster or `~/.kube/config`):
+
+### Ephemeral Dual-Region Infrastructure
+
+| Component | Details |
+| --- | --- |
+| **Git Commit Tested** | `main` @ `c86e796` |
+| **Resource Group** | `rg-workerd-ew-test-9ac5` (`eastus2`) |
+| **Tags** | `project=workerd-operator`, `owner=harry`, `ephemeral=true`, `managed-by=swarm`, `env=test` |
+| **Shared ACR** | `acrworkerdew9ac5.azurecr.io` — all 4 Phase 5 images (`rpc`, `operator`, `api`, `anycast-router`, tag `ew-9ac5`) |
+| **East Coast AKS (`eastus2`)** | `aks-workerd-east-9ac5` (1x `Standard_D2s_v3`, K8s `v1.36.6`), `pop-us-east`, `role=primary_ingress`, priority `100`, isolated `/tmp/workerd-east-aks.kubeconfig`, API LB `9.169.136.84`, RPC Federation LB `20.72.117.83:8081` |
+| **West Coast AKS (`westus2`)** | `aks-workerd-west-9ac5` (1x `Standard_D2s_v3`, K8s `v1.36.6`), `pop-us-west`, `role=edge`, priority `90`, isolated `/tmp/workerd-west-aks.kubeconfig`, API LB `20.99.166.221`, RPC Federation LB `20.29.164.67:8081` |
+
+### Transcontinental Verification Matrix
+
+| Area | Test Case | Result | Verified Evidence |
+| --- | --- | --- | --- |
+| **Live WAN RTT & Lag Matrix** | `GET /api/v1/clusters` & `/api/v1/pop/lag` across `eastus2` ↔ `westus2` | **PASS** | `pop-us-east -> pop-us-west`: **`rtt_ms: 67 ms`**, `kv_lag_ms: 0`, `version_lag_ms: 0`, `hlc_drift_ms: 0`, `version_parity: true`; `pop-us-west -> pop-us-east`: **`rtt_ms: 68 ms`**, `kv_lag_ms: 0`, `version_lag_ms: 0`, `hlc_drift_ms: 1`, `version_parity: true`; `healthy_pops: 2/2`, VIPs `["9.169.136.84", "20.99.166.221"]`, `single_domain: "edge.workerd.local"` |
+| **Global Leader Election** | Cross-coast Erlang federation leader election | **PASS** | Both Azure clusters converged on **`pop-us-east`** (`global_leader_pop: "pop-us-east"`, `global_term: 41`, East `is_global_leader: true`, West `is_global_leader: false`) |
+| **Cross-Coast `wrangler deploy` -> `workerd` Pods** | `bunx wrangler deploy` (`wrangler@4.172.1`, Worker `azure-ew-echo`) against East Coast Main Ingress | **PASS** | Version `1b69f7dc-d72c-446d-b548-e5f79c0e0fb3` reconciled live `cloudflare/workerd:1.20261207.1` pods (`1/1 Running`) on **East Coast** (`worker-azure-ew-echo-57f9c9df46-8v9fz`, `GET http://9.169.136.84/w/azure-ew-echo` -> HTTP 200) AND automatically replicated within 3s to **West Coast** (`worker-azure-ew-echo-646f5fbc84-jbjnr`, `SourcePOP: pop-us-east`, `GET http://20.99.166.221/w/azure-ew-echo` -> HTTP 200) |
+| **Transcontinental HLC CRDT KV** | Write `ew-crdt-ns/transcontinental-key` on East Coast -> read on West Coast | **PASS** | Replicated to West Coast (`GET http://20.99.166.221/api/v1/resources/kv/ew-crdt-ns/values/transcontinental-key` -> HTTP 200 `"hello-from-azure-eastus2"`) with identical HLC `{ wall_ms: 1796853373059, logical: 0, pop_id: "pop-us-east" }` |
+| **Kumo Web UI & Branding** | `GET /` & `GET /api/v1/branding` on East Coast LB | **PASS** | Both returned HTTP 200 (`text/html; charset=utf-8` Kumo UI + `company_name: "Workerd Cloud"`, `primary_domain: "edge.workerd.local"`, `accent_color: "#F6821F"`) |
+| **Zero-Residue Teardown** | `az group delete --name rg-workerd-ew-test-9ac5 --yes` | **PASS** | Completed in `8m18s`; `az group exists` -> **`false`**; `az resource list --tag project=workerd-operator --query 'length(@)'` -> **`0`**; isolated `/tmp/workerd-{east,west}-aks.kubeconfig` deleted |

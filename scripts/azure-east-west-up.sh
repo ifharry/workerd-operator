@@ -23,8 +23,8 @@ RG_NAME="${RG_NAME:-rg-workerd-ew-${RUN_SUFFIX}}"
 ACR_NAME="${ACR_NAME:-acrworkerdew${RUN_SUFFIX}}"
 AKS_EAST_NAME="${AKS_EAST_NAME:-aks-workerd-east-${RUN_SUFFIX}}"
 AKS_WEST_NAME="${AKS_WEST_NAME:-aks-workerd-west-${RUN_SUFFIX}}"
-NODE_COUNT="${NODE_COUNT:-2}"
-NODE_VM_SIZE="${NODE_VM_SIZE:-Standard_B2s}"
+NODE_COUNT="${NODE_COUNT:-1}"
+NODE_VM_SIZE="${NODE_VM_SIZE:-Standard_D2s_v3}"
 IMAGE_TAG="${IMAGE_TAG:-ew-${RUN_SUFFIX}}"
 NAMESPACE="${NAMESPACE:-workerd-system}"
 
@@ -109,6 +109,8 @@ ACR_LOGIN_SERVER="$(az acr show --resource-group "${RG_NAME}" --name "${ACR_NAME
 echo "==> ACR Login Server: ${ACR_LOGIN_SERVER}"
 
 echo "==> Provisioning BRAND-NEW East Coast AKS (${AKS_EAST_NAME} in ${EAST_LOCATION}) & West Coast AKS (${AKS_WEST_NAME} in ${WEST_LOCATION}) in parallel..."
+# Note: Azure CLI rejects `--attach-acr` combined with `--no-wait` when managed identity is enabled,
+# so we run the two `az aks create --attach-acr` calls concurrently as background shell jobs.
 az aks create \
   --resource-group "${RG_NAME}" \
   --name "${AKS_EAST_NAME}" \
@@ -118,7 +120,8 @@ az aks create \
   --generate-ssh-keys \
   --attach-acr "${ACR_NAME}" \
   --tags "${MANDATORY_TAGS[@]}" coast=east pop=pop-us-east role=primary_ingress \
-  --no-wait
+  -o none &
+EAST_AKS_PID=$!
 
 az aks create \
   --resource-group "${RG_NAME}" \
@@ -129,7 +132,8 @@ az aks create \
   --generate-ssh-keys \
   --attach-acr "${ACR_NAME}" \
   --tags "${MANDATORY_TAGS[@]}" coast=west pop=pop-us-west role=edge \
-  --no-wait
+  -o none &
+WEST_AKS_PID=$!
 
 echo "==> Building & pushing container images to ${ACR_LOGIN_SERVER} while AKS clusters provision..."
 az acr login --name "${ACR_NAME}"
@@ -145,9 +149,13 @@ docker build -f "${REPO_ROOT}/deploy/docker/Dockerfile.api" \
   -t "${ACR_LOGIN_SERVER}/workerd-operator/api:${IMAGE_TAG}" "${REPO_ROOT}"
 docker push "${ACR_LOGIN_SERVER}/workerd-operator/api:${IMAGE_TAG}"
 
+docker build -f "${REPO_ROOT}/deploy/docker/Dockerfile.anycast" \
+  -t "${ACR_LOGIN_SERVER}/workerd-operator/anycast-router:${IMAGE_TAG}" "${REPO_ROOT}"
+docker push "${ACR_LOGIN_SERVER}/workerd-operator/anycast-router:${IMAGE_TAG}"
+
 echo "==> Waiting for both brand-new AKS clusters to finish provisioning..."
-az aks wait --resource-group "${RG_NAME}" --name "${AKS_EAST_NAME}" --created
-az aks wait --resource-group "${RG_NAME}" --name "${AKS_WEST_NAME}" --created
+wait "${EAST_AKS_PID}"
+wait "${WEST_AKS_PID}"
 
 echo "==> Fetching isolated kubeconfigs (${EAST_KUBECONFIG}, ${WEST_KUBECONFIG})..."
 rm -f "${EAST_KUBECONFIG}" "${WEST_KUBECONFIG}"
