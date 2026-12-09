@@ -237,4 +237,41 @@ flowchart LR
 - **Global Worker Version Replication**: Deploying a Worker to ANY POP replicates the immutable bundle + metadata across all peers; each peer's Go Operator reconciles replicated versions into local `Worker` CRDs and `workerd` pods.
 - **Eventually-Consistent Global KV**: Hybrid Logical Clock `(wall_ms, logical, pop_id)` LWW CRDT with tombstones for safe deletes, eager push deltas, and periodic anti-entropy digest sync.
 
-See [PROTOCOL.md](./PROTOCOL.md) for the exact schemas, wire messages, and API contracts.
+---
+
+## 6. Phase 6 Extensions: 26/26 Cloudflare Bindings, gRPC-Web, Custom Domains/Routes & Isolate Scaling
+
+### 6.1 Modular Per-Binding Plugin Architecture (All 26 Official Bindings)
+
+To achieve 100% parity with Cloudflare's official Workers Bindings index ([BINDINGS_MATRIX.md](./BINDINGS_MATRIX.md)) while keeping every binding cleanly isolated and individually toggleable via Helm (`bindings.<key>.enabled`):
+
+```mermaid
+flowchart LR
+    HELM["Helm values.yaml<br/>bindings.<key>.enabled"] -->|BINDINGS_CONFIG_JSON| OP["workerd-operator (Go)<br/>capnpgen/registry.go<br/>+ binding_<key>.go (init())"]
+    HELM -->|BINDINGS_CONFIG_JSON| RPC["workerd-rpc (Erlang)<br/>workerd_native_bindings.erl<br/>+ bindings/workerd_binding_<key>.erl"]
+    HELM -->|BINDINGS_CONFIG_JSON| API["workerd-api (Go)<br/>gRPC-Web BindingService<br/>/grpc/workerd.v1.*"]
+    OP -->|config.capnp + internal ES shim| WK["workerd Pod<br/>env.<BINDING>.*"]
+    WK -->|HTTP POST /rpc/v1/native/:key/:op| RPC
+```
+
+- **Erlang OTP Behaviour (`workerd_native_binding`)**: Each binding is a single self-contained module at `rpc/src/bindings/workerd_binding_<key>.erl` auto-discovered at runtime by `workerd_native_bindings.erl` and gated by `bindings.<key>.enabled`.
+- **Go Self-Registering `capnpgen` Plugins**: Each binding is a single file at `operator/pkg/capnpgen/binding_<key>.go` registering its `NativeBindingRenderer` + internal JS shim via `func init()`.
+- **Zero Merge Conflicts**: Adding or modifying a binding touches only its dedicated `.erl` and `.go` plugin files without editing central switch statements or dispatch tables.
+
+### 6.2 Native gRPC-Web Management API (No Envoy Sidecar)
+
+`workerd-api` (`:8787`) natively serves all 6 management services defined in [proto/workerd/v1/management.proto](../proto/workerd/v1/management.proto) under `/grpc/workerd.v1.<Service>/<Method>`:
+- **`WorkerService`**, **`TriggerService`**, **`BindingService`**, **`ResourceService`**, **`ClusterService`**, and **`PlatformService`**.
+- Supports standard 5-byte framed `application/grpc-web+proto`, `application/grpc-web-text+proto`, `application/grpc-web+json`, AND Connect-Web `application/json` (see [GRPC_WEB.md](./GRPC_WEB.md)).
+- Legacy `/api/v1/*` REST routes remain fully functional alongside `/grpc/*`.
+
+### 6.3 Custom Domains, Custom Routes & Isolate Concurrency Scaling
+
+- **Custom Domains (`Worker.spec.customDomains[]`) & Custom Routes (`Worker.spec.routes[]`)**:
+  - Gateway & Anycast router resolve traffic in strict order: exact Custom Domain -> priority-sorted wildcard Custom Route -> `<worker>.<primaryDomain>` subdomain -> `/w/<worker>/*`.
+  - When `tlsSecretRef` is set on a Custom Domain, `operator/` reconciles a Kubernetes `Ingress` with TLS termination automatically.
+- **Isolate Concurrency Scaling (`Worker.spec.scaling`)**:
+  - Configures `minIsolates`, `maxIsolates`, `maxRequestsPerIsolate`, `scaleUpThresholdPct`, `scaleDownCooldownSeconds`, and `targetConcurrency`.
+  - Gateway instruments per-worker `inFlightRequests`, request/error rates, and `p50`/`p95`/`p99` latencies; the autoscaler dynamically scales `Deployment.spec.replicas` (and records `scaleEvents[]`) as concurrency crosses `scaleUpThresholdPct` and cools down cleanly after `scaleDownCooldownSeconds`.
+
+See [PROTOCOL.md](./PROTOCOL.md), [BINDINGS_MATRIX.md](./BINDINGS_MATRIX.md), and [GRPC_WEB.md](./GRPC_WEB.md) for the exact schemas, wire messages, and API contracts.

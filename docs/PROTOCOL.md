@@ -571,3 +571,219 @@ Header required when `FEDERATION_TOKEN` is configured: `X-Workerd-Federation-Tok
   - `POST /api/v1/pop/sync` -> triggers immediate on-demand KV + Worker Version anti-entropy sync across peers (`admin`).
   - `POST /api/v1/pop/failover` -> triggers Global Leader step-down / failover re-election (`admin`).
   - `GET /api/v1/pop/versions` -> lists globally replicated Worker versions with origin POP and HLC timestamps.
+
+---
+
+## 11. Phase 6: Custom Domains & Custom Routes Contract
+
+Workers can bind arbitrary custom hostnames (with optional Kubernetes TLS Secrets) and Cloudflare-compatible wildcard URL routes.
+
+### 11.1 `Worker` CRD Schema Additions (`spec.customDomains` & `spec.routes`)
+
+```yaml
+apiVersion: workerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: api-gateway
+  namespace: default
+spec:
+  # ... existing fields ...
+  customDomains:
+    - hostname: "api.acme.example.com"     # Exact FQDN (lowercase, no scheme/port)
+      zoneName: "acme.example.com"         # Optional DNS zone label
+      tlsSecretRef: "acme-api-tls"         # Optional K8s kubernetes.io/tls Secret for Ingress/TLS termination
+      overrideExistingDNS: false           # Mirrors Cloudflare custom_domain override flag
+  routes:
+    - pattern: "acme.example.com/api/v1/*" # Cloudflare Workers route pattern (supports host & path wildcards)
+      zoneName: "acme.example.com"         # Optional DNS zone name
+      priority: 100                        # Lower number = higher priority (default: 100)
+      customDomain: false                  # True when originated from Wrangler custom_domain=true
+```
+
+### 11.2 Edge Gateway & Anycast Matching Precedence
+
+`api/internal/gateway` (and `api/internal/anycast`) resolves every incoming HTTP request using strict deterministic precedence:
+
+1. **Exact Custom Domain (`spec.customDomains[].hostname`)**: Matches `strings.ToLower(stripPort(r.Host))` against registered custom domains. Sets `X-Workerd-Route-Match: custom-domain:<hostname>`.
+2. **Custom Route Pattern (`spec.routes[].pattern`)**: Matches `host + path` against wildcard route patterns (e.g., `api.example.com/v1/*`, `*.example.com/app/*`, `*example.com/*`). Patterns are evaluated in order of:
+   - Ascending `priority` (lower integer wins; default `100`)
+   - Descending specificity (exact host > wildcard host; longer literal path prefix > shorter prefix)
+   - Sets `X-Workerd-Route-Match: route:<pattern>`.
+3. **Worker Subdomain (`<worker>.<primaryDomain>`)**: Standard `*.edge.workerd.local` host routing.
+4. **Path Prefix (`/w/<worker>/*`)**: Direct gateway path routing (works with bare IP / `localhost:8787`).
+
+### 11.3 Erlang RPC, Wrangler & Management Sync
+
+- **Erlang RPC (`workerd_rpc_registry` & `workerd_rpc_dispatch`)**:
+  - `domain.upsert` (`{ worker, namespace, hostname, zone_name, tls_secret_ref, override_existing_dns }`) -> rejects duplicate hostnames owned by another worker unless `override_existing_dns: true`.
+  - `domain.delete` (`{ worker, hostname }`), `domain.list` (`{ worker? }`).
+  - `route_pattern.upsert` (`{ id, worker, namespace, pattern, zone_name, priority, custom_domain }`), `route_pattern.delete` (`{ worker, id?, pattern? }`), `route_pattern.list` (`{ worker? }`).
+  - Both custom domains and route patterns replicate alongside Worker versions across federated POPs.
+- **Wrangler v4 API (`api/internal/wrangler`)**:
+  - `PUT /client/v4/accounts/:a/workers/domains/records` (attach custom domain), `GET .../workers/domains/records` (list), `DELETE .../workers/domains/records/:id`.
+  - `POST /client/v4/zones/:z/workers/routes`, `GET /client/v4/zones/:z/workers/routes`, `DELETE /client/v4/zones/:z/workers/routes/:id`.
+- **gRPC-Web (`TriggerService`)**: `ListCustomDomains`, `AddCustomDomain`, `DeleteCustomDomain`, `ListCustomRoutes`, `AddCustomRoute`, `DeleteCustomRoute`, `ListCronTriggers`, `UpdateCronTriggers`, `TriggerCronNow`.
+- **Kubernetes Operator (`operator/`)**: When `customDomains[].tlsSecretRef` is non-empty, reconciles a matching `networking.k8s.io/v1` `Ingress` (`worker-domains-<name>`) routing each `hostname` to `worker-<name>:8080` with TLS termination.
+
+---
+
+## 12. Phase 6: Isolate Concurrency Scaling & Live Metrics Contract
+
+Instead of static replica counts alone, every Worker supports concurrency-driven isolate autoscaling and real-time latency/utilization telemetry.
+
+### 12.1 `Worker` CRD Schema Additions (`spec.scaling` & `status.scaling`)
+
+```yaml
+spec:
+  scaling:
+    minIsolates: 1                 # Minimum active isolates / replicas (0 enables scale-to-zero)
+    maxIsolates: 10                # Upper bound on isolates / replicas (>= minIsolates)
+    maxRequestsPerIsolate: 100     # Max concurrent in-flight requests per isolate before saturation
+    scaleUpThresholdPct: 75        # Trigger scale-up when inFlight / (active * maxReqPerIso) >= 75%
+    scaleDownCooldownSeconds: 60   # Cooldown seconds before scaling down after last scale event
+    targetConcurrency: 50          # Optional target in-flight requests per isolate (0 = derive from threshold)
+status:
+  scaling:
+    activeIsolates: 2
+    desiredIsolates: 2
+    inFlightRequests: 14
+    totalRequests: 12840
+    errorCount: 3
+    p50Ms: 4.2
+    p95Ms: 11.8
+    p99Ms: 24.5
+    utilizationPct: 7.0
+    lastScaleTime: "2026-12-09T22:00:00Z"
+    scaleEvents:
+      - timestamp: "2026-12-09T21:58:12Z"
+        fromIsolates: 1
+        toIsolates: 2
+        reason: "utilization 82.0% >= scaleUpThresholdPct 75%"
+        inFlightRequests: 82
+        utilizationPct: 82.0
+```
+
+### 12.2 Concurrency Tracking & Autoscaling Algorithm
+
+1. **In-Flight & Latency Instrumentation (`api/internal/gateway`)**:
+   - Tracks per-worker atomic `inFlightRequests`, `totalRequests`, `errorCount`, rolling latency ring buffer (last 1024 requests for exact `p50`, `p95`, `p99` ms), and 1-minute bucket time-series (last 60 buckets).
+   - Reports snapshots to Erlang RPC (`metrics.report` / `metrics.get`) so cluster-wide telemetry is visible across replicas and POPs.
+   - When `activeIsolates == 0` (scale-to-zero) and a request arrives, immediately triggers wake-up (`desiredIsolates = max(1, minIsolates)`) before proxying.
+2. **Desired Isolate Calculation** (evaluated on every gateway concurrency spike AND periodic 5s reconciliation tick in `operator/` + `api/`):
+   - Let `maxReq = max(1, scaling.maxRequestsPerIsolate)` (default `100`), `threshold = clamp(scaling.scaleUpThresholdPct, 10, 100)` (default `75`).
+   - `target = scaling.targetConcurrency > 0 ? scaling.targetConcurrency : max(1, floor(maxReq * threshold / 100))`.
+   - `capacity = max(1, activeIsolates) * maxReq`.
+   - `utilizationPct = (inFlightRequests * 100.0) / capacity`.
+   - **Scale Up (immediate):** If `(activeIsolates == 0 && inFlightRequests > 0)` OR `utilizationPct >= threshold`:
+     `desired = clamp(ceil(inFlightRequests / target), max(1, minIsolates), maxIsolates)` (at least `activeIsolates + 1` up to `maxIsolates` when saturated).
+   - **Scale Down (cooldown-gated):** If `desired < activeIsolates` and `now - lastScaleTime >= scaleDownCooldownSeconds`:
+     step down to `clamp(max(minIsolates, ceil(inFlightRequests / target)), minIsolates, maxIsolates)`.
+   - Every transition appends a `ScaleEvent` to a bounded 50-entry ring buffer and updates `Deployment.spec.replicas` (in K8s) or simulated isolate pool count (in local/in-memory mode).
+3. **API & gRPC-Web Surfaces**:
+   - gRPC-Web: `WorkerService/UpdateWorkerScaling`, `WorkerService/GetWorkerMetrics`.
+   - REST fallback: `PUT /api/v1/workers/:name/scaling`, `GET /api/v1/workers/:name/metrics`.
+   - Erlang RPC: `metrics.report`, `metrics.get`, `scaling.record_event`.
+
+---
+
+## 13. Modular Per-Binding Plugin Architecture (Zero Merge Conflicts)
+
+To enable **one parallel agent per Cloudflare binding** across all 26 bindings in [BINDINGS_MATRIX.md](./BINDINGS_MATRIX.md) with strictly disjoint files and zero merge conflicts, both `rpc/` (Erlang) and `operator/` (Go) use self-registering plugin registries.
+
+### 13.1 Erlang Native Binding Behaviour (`rpc/src/workerd_native_binding.erl`)
+
+Every Phase 6 binding lives in its own single file `rpc/src/bindings/workerd_binding_<key>.erl` implementing `-behaviour(workerd_native_binding).`:
+
+```erlang
+-module(workerd_native_binding).
+
+-callback info() -> #{
+    key := binary(),              %% Canonical key matching Helm bindings.<key>.enabled (e.g. <<"vectorize">>)
+    name := binary(),             %% Official Cloudflare display name (e.g. <<"Vectorize">>)
+    wrangler_types := [binary()], %% Metadata types handled (e.g. [<<"vectorize">>])
+    category := binary(),         %% e.g. <<"AI & Data">>, <<"Media">>, <<"Security & Networking">>
+    description := binary(),
+    toml_block := binary(),       %% e.g. <<"[[vectorize]]">>
+    docs_url := binary(),
+    default_enabled := boolean(),
+    methods := [binary()]         %% Supported Ops
+}.
+
+-callback handle_rpc(
+    Op :: binary(),
+    Payload :: map(),
+    Meta :: map()
+) ->
+    {ok, term()} | {error, Code :: binary(), Message :: binary()}.
+
+%% Optional callbacks:
+-callback init(Config :: map()) -> ok | {error, term()}.
+-callback handle_http(
+    Method :: binary(),
+    SubPath :: [binary()],
+    Headers :: map(),
+    Body :: binary(),
+    Meta :: map()
+) ->
+    {reply, Status :: pos_integer(), Headers :: [{binary(), binary()}], Body :: binary()}.
+-callback stats() -> map().
+
+-optional_callbacks([init/1, handle_http/5, stats/0]).
+```
+
+**Auto-Discovery Dispatcher (`rpc/src/workerd_native_bindings.erl`):**
+- `rpc/Makefile` compiles `SRC_FILES := $(wildcard src/*.erl src/bindings/*.erl)` into `ebin/` automatically.
+- At startup (and on demand), `workerd_native_bindings` scans loaded/beam modules matching `workerd_binding_*` that export `info/0` and `handle_rpc/3` — **no hardcoded module list to edit!**
+- Checks feature toggle via `workerd_rpc_config:is_binding_enabled(Key)` (reading `BINDING_<KEY_UPPER>_ENABLED` then `BINDINGS_CONFIG_JSON`, defaulting to `true`).
+- Routes:
+  - HTTP bridge (`:8081`): `POST /rpc/v1/native/:key/:op` (and `GET/POST/PUT/DELETE /rpc/v1/native/:key/*` when `handle_http/5` is exported). Returns `403` `binding_disabled` if disabled in Helm.
+  - TCP/HTTP RPC (`:9090` / `:8081`):
+    - `native_binding.invoke` (`{ key, op, payload, meta }`)
+    - `native_binding.catalog` (`{}` -> returns all discovered + core bindings with `enabled`, `worker_count`, `resource_count`, `helm_flag`, `docs_url`, `methods`).
+
+### 13.2 Go `capnpgen` Self-Registering Registry (`operator/pkg/capnpgen/registry.go`)
+
+Every binding plugin lives in its own single file `operator/pkg/capnpgen/binding_<key>.go` (plus `binding_<key>_test.go`) and self-registers via `init()`:
+
+```go
+package capnpgen
+
+import "github.com/ifharry/workerd-operator/operator/api/v1alpha1"
+
+// NativeBindingRenderer renders a single Cloudflare binding type into workerd config.capnp.
+type NativeBindingRenderer interface {
+    Key() string             // Canonical Helm key e.g. "vectorize"
+    WranglerTypes() []string // Wrangler metadata types e.g. []string{"vectorize"}
+    Render(ctx *RenderContext, idx int, b v1alpha1.BindingSpec) (string, error)
+}
+
+// RegisterNativeBinding is called from func init() in each operator/pkg/capnpgen/binding_<key>.go.
+func RegisterNativeBinding(r NativeBindingRenderer)
+```
+
+`RenderContext` exposes controlled helpers to plugins so plugins never touch `generator.go`:
+- `ctx.RegisterExtension(modName, fileName string, js []byte)`
+- `ctx.RenderWrappedBinding(name, modName string, withRPC bool, metaObj any) (string, error)`
+- `ctx.AddExternalService(name, address string, headers map[string]string)`
+- `ctx.AddDiskService(name, path string)`
+- `ctx.RequireErlangRPC()`
+- `ctx.IsBindingEnabled(key string) bool`
+- `ctx.WorkerName() string`, `ctx.WorkerNamespace() string`, `ctx.ActiveVersionID() string`, `ctx.Annotations() map[string]string`
+- `ctx.RPCHTTPAddress() string`, `ctx.RPCAuthToken() string`, `ctx.ClusterDomain() string`
+
+In `capnpgen.Render(in)`:
+1. For each binding `b` in `in.Worker.Spec.Bindings`, `generator.go` first checks the native plugin registry (`LookupNativeBinding(b.Type)`).
+2. If found, checks `IsBindingEnabled(plugin.Key())` (from `RenderInput.DisabledBindings` / env `BINDING_<KEY>_ENABLED` / `BINDINGS_CONFIG_JSON`). If disabled, returns `fmt.Errorf("capnpgen: binding %q (type=%q, helm=%s) is disabled by cluster policy", b.Name, b.Type, "bindings."+plugin.Key()+".enabled")`.
+3. Otherwise calls `plugin.Render(ctx, idx, b)`.
+4. If not found in standard built-ins or the native plugin registry, falls through to the existing `CustomBinding` CRD / `[[unsafe.bindings]]` handler!
+
+### 13.3 Helm Toggle Schema (`deploy/helm/workerd-operator/values.yaml`)
+
+All 26 bindings are individually toggleable under `values.yaml` -> `bindings.<key>.enabled: true|false` (see [BINDINGS_MATRIX.md §3](./BINDINGS_MATRIX.md#3-helm-configuration--feature-toggle-schema-deployhelmworkerd-operatorvaluesyaml)) and injected into `workerd-rpc`, `workerd-operator`, and `workerd-api` Deployments via `BINDINGS_CONFIG_JSON`.
+
+---
+
+## 14. Phase 6: gRPC-Web Management API Contract
+
+All management operations for `ui/` and programmatic clients are defined in [proto/workerd/v1/management.proto](../proto/workerd/v1/management.proto) and mounted directly on `workerd-api` (`:8787`) at `/grpc/workerd.v1.<Service>/<Method>`. See [GRPC_WEB.md](./GRPC_WEB.md) for framing, Content-Type negotiation (`application/grpc-web+proto`, `application/grpc-web+json`, Connect-Web `application/json`), gRPC status mapping, CORS, and TypeScript client contracts.
+

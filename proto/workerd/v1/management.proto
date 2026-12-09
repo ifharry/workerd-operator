@@ -1,0 +1,1095 @@
+syntax = "proto3";
+
+package workerd.v1;
+
+option go_package = "github.com/ifharry/workerd-operator/api/internal/grpcweb/workerdv1;workerdv1";
+
+// ============================================================================
+// Workerd Operator Management API (gRPC-Web + Connect-Web Contract)
+// Mounted directly on workerd-api (:8787) at /grpc/workerd.v1.<Service>/<Method>
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 1. WorkerService — Lifecycle, Settings, Isolate Scaling, Deployments & Metrics
+// ----------------------------------------------------------------------------
+service WorkerService {
+  rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse);
+  rpc GetWorker(GetWorkerRequest) returns (GetWorkerResponse);
+  rpc DeployWorker(DeployWorkerRequest) returns (DeployWorkerResponse);
+  rpc DeleteWorker(DeleteWorkerRequest) returns (DeleteWorkerResponse);
+  rpc UpdateWorkerSettings(UpdateWorkerSettingsRequest) returns (UpdateWorkerSettingsResponse);
+  rpc UpdateWorkerScaling(UpdateWorkerScalingRequest) returns (UpdateWorkerScalingResponse);
+  rpc ListDeployments(ListDeploymentsRequest) returns (ListDeploymentsResponse);
+  rpc RollbackDeployment(RollbackDeploymentRequest) returns (RollbackDeploymentResponse);
+  rpc InvokeWorker(InvokeWorkerRequest) returns (InvokeWorkerResponse);
+  rpc GetWorkerMetrics(GetWorkerMetricsRequest) returns (GetWorkerMetricsResponse);
+
+  // Secret & log convenience RPCs for the Worker detail view
+  rpc ListWorkerSecrets(ListWorkerSecretsRequest) returns (ListWorkerSecretsResponse);
+  rpc UpsertWorkerSecret(UpsertWorkerSecretRequest) returns (UpsertWorkerSecretResponse);
+  rpc DeleteWorkerSecret(DeleteWorkerSecretRequest) returns (DeleteWorkerSecretResponse);
+  rpc GetWorkerLogs(GetWorkerLogsRequest) returns (GetWorkerLogsResponse);
+}
+
+// ----------------------------------------------------------------------------
+// 2. TriggerService — Custom Domains, Custom Routes & Cron Triggers
+// ----------------------------------------------------------------------------
+service TriggerService {
+  rpc ListCustomDomains(ListCustomDomainsRequest) returns (ListCustomDomainsResponse);
+  rpc AddCustomDomain(AddCustomDomainRequest) returns (AddCustomDomainResponse);
+  rpc DeleteCustomDomain(DeleteCustomDomainRequest) returns (DeleteCustomDomainResponse);
+
+  rpc ListCustomRoutes(ListCustomRoutesRequest) returns (ListCustomRoutesResponse);
+  rpc AddCustomRoute(AddCustomRouteRequest) returns (AddCustomRouteResponse);
+  rpc DeleteCustomRoute(DeleteCustomRouteRequest) returns (DeleteCustomRouteResponse);
+
+  rpc ListCronTriggers(ListCronTriggersRequest) returns (ListCronTriggersResponse);
+  rpc UpdateCronTriggers(UpdateCronTriggersRequest) returns (UpdateCronTriggersResponse);
+  rpc TriggerCronNow(TriggerCronNowRequest) returns (TriggerCronNowResponse);
+}
+
+// ----------------------------------------------------------------------------
+// 3. BindingService — 26-Binding Catalog, Worker Bindings & Custom Bindings
+// ----------------------------------------------------------------------------
+service BindingService {
+  rpc ListBindingCatalog(ListBindingCatalogRequest) returns (ListBindingCatalogResponse);
+  rpc ListWorkerBindings(ListWorkerBindingsRequest) returns (ListWorkerBindingsResponse);
+  rpc UpdateWorkerBindings(UpdateWorkerBindingsRequest) returns (UpdateWorkerBindingsResponse);
+
+  rpc ListCustomBindings(ListCustomBindingsRequest) returns (ListCustomBindingsResponse);
+  rpc UpsertCustomBinding(UpsertCustomBindingRequest) returns (UpsertCustomBindingResponse);
+  rpc DeleteCustomBinding(DeleteCustomBindingRequest) returns (DeleteCustomBindingResponse);
+  rpc TestCustomBinding(TestCustomBindingRequest) returns (TestCustomBindingResponse);
+}
+
+// ----------------------------------------------------------------------------
+// 4. ResourceService — Native Cloudflare Resource Management & Querying
+// ----------------------------------------------------------------------------
+service ResourceService {
+  rpc GetStorageBackends(GetStorageBackendsRequest) returns (GetStorageBackendsResponse);
+
+  // Workers KV
+  rpc ListKVNamespaces(ListKVNamespacesRequest) returns (ListKVNamespacesResponse);
+  rpc CreateKVNamespace(CreateKVNamespaceRequest) returns (CreateKVNamespaceResponse);
+  rpc DeleteKVNamespace(DeleteKVNamespaceRequest) returns (DeleteKVNamespaceResponse);
+  rpc ListKVKeys(ListKVKeysRequest) returns (ListKVKeysResponse);
+  rpc GetKVValue(GetKVValueRequest) returns (GetKVValueResponse);
+  rpc PutKVValue(PutKVValueRequest) returns (PutKVValueResponse);
+  rpc DeleteKVValue(DeleteKVValueRequest) returns (DeleteKVValueResponse);
+
+  // R2 Object Storage
+  rpc ListR2Buckets(ListR2BucketsRequest) returns (ListR2BucketsResponse);
+  rpc CreateR2Bucket(CreateR2BucketRequest) returns (CreateR2BucketResponse);
+  rpc DeleteR2Bucket(DeleteR2BucketRequest) returns (DeleteR2BucketResponse);
+  rpc GetR2Backing(GetR2BackingRequest) returns (GetR2BackingResponse);
+  rpc ConfigureR2Backing(ConfigureR2BackingRequest) returns (ConfigureR2BackingResponse);
+  rpc ListR2Objects(ListR2ObjectsRequest) returns (ListR2ObjectsResponse);
+  rpc GetR2Object(GetR2ObjectRequest) returns (GetR2ObjectResponse);
+  rpc PutR2Object(PutR2ObjectRequest) returns (PutR2ObjectResponse);
+  rpc DeleteR2Object(DeleteR2ObjectRequest) returns (DeleteR2ObjectResponse);
+
+  // D1 SQL Databases
+  rpc ListD1Databases(ListD1DatabasesRequest) returns (ListD1DatabasesResponse);
+  rpc CreateD1Database(CreateD1DatabaseRequest) returns (CreateD1DatabaseResponse);
+  rpc DeleteD1Database(DeleteD1DatabaseRequest) returns (DeleteD1DatabaseResponse);
+  rpc QueryD1(QueryD1Request) returns (QueryD1Response);
+
+  // Durable Objects
+  rpc ListDurableObjectNamespaces(ListDurableObjectNamespacesRequest) returns (ListDurableObjectNamespacesResponse);
+  rpc InspectDurableObject(InspectDurableObjectRequest) returns (InspectDurableObjectResponse);
+
+  // Queues
+  rpc ListQueues(ListQueuesRequest) returns (ListQueuesResponse);
+  rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse);
+  rpc SendQueueMessage(SendQueueMessageRequest) returns (SendQueueMessageResponse);
+  rpc GetQueueStats(GetQueueStatsRequest) returns (GetQueueStatsResponse);
+
+  // Analytics Engine & Analytics SQL
+  rpc ListAnalyticsDatasets(ListAnalyticsDatasetsRequest) returns (ListAnalyticsDatasetsResponse);
+  rpc QueryAnalytics(QueryAnalyticsRequest) returns (QueryAnalyticsResponse);
+  rpc QueryAnalyticsSQL(QueryAnalyticsSQLRequest) returns (QueryAnalyticsSQLResponse);
+
+  // Vectorize
+  rpc ListVectorizeIndexes(ListVectorizeIndexesRequest) returns (ListVectorizeIndexesResponse);
+  rpc QueryVectorize(QueryVectorizeRequest) returns (QueryVectorizeResponse);
+
+  // Workflows
+  rpc ListWorkflows(ListWorkflowsRequest) returns (ListWorkflowsResponse);
+  rpc TriggerWorkflow(TriggerWorkflowRequest) returns (TriggerWorkflowResponse);
+
+  // Secrets Store
+  rpc ListSecretsStoreSecrets(ListSecretsStoreSecretsRequest) returns (ListSecretsStoreSecretsResponse);
+  rpc PutSecretsStoreSecret(PutSecretsStoreSecretRequest) returns (PutSecretsStoreSecretResponse);
+  rpc DeleteSecretsStoreSecret(DeleteSecretsStoreSecretRequest) returns (DeleteSecretsStoreSecretResponse);
+
+  // Generic Native Binding Invoke (AI, AI Search, Browser Run, Images, Media, Stream, mTLS, Dispatcher, Loader)
+  rpc InvokeNativeBinding(InvokeNativeBindingRequest) returns (InvokeNativeBindingResponse);
+}
+
+// ----------------------------------------------------------------------------
+// 5. ClusterService — Multi-POP Clusters, Lag Matrix, Sync, Failover & Anycast
+// ----------------------------------------------------------------------------
+service ClusterService {
+  rpc GetClusters(GetClustersRequest) returns (GetClustersResponse);
+  rpc GetClusterDetail(GetClusterDetailRequest) returns (GetClusterDetailResponse);
+  rpc GetLagMatrix(GetLagMatrixRequest) returns (GetLagMatrixResponse);
+  rpc TriggerSync(TriggerSyncRequest) returns (TriggerSyncResponse);
+  rpc TriggerFailover(TriggerFailoverRequest) returns (TriggerFailoverResponse);
+  rpc GetAnycastStatus(GetAnycastStatusRequest) returns (GetAnycastStatusResponse);
+}
+
+// ----------------------------------------------------------------------------
+// 6. PlatformService — White-Label Branding, Auth, Users & API Tokens
+// ----------------------------------------------------------------------------
+service PlatformService {
+  rpc GetBranding(GetBrandingRequest) returns (GetBrandingResponse);
+  rpc UpdateBranding(UpdateBrandingRequest) returns (UpdateBrandingResponse);
+  rpc GetAuthProviders(GetAuthProvidersRequest) returns (GetAuthProvidersResponse);
+  rpc GetCurrentUser(GetCurrentUserRequest) returns (GetCurrentUserResponse);
+  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
+  rpc UpdateUser(UpdateUserRequest) returns (UpdateUserResponse);
+  rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse);
+  rpc ListTokens(ListTokensRequest) returns (ListTokensResponse);
+  rpc CreateToken(CreateTokenRequest) returns (CreateTokenResponse);
+  rpc DeleteToken(DeleteTokenRequest) returns (DeleteTokenResponse);
+}
+
+// ============================================================================
+// Common & Worker Messages
+// ============================================================================
+
+message WorkerModule {
+  string name = 1;
+  string type = 2; // esm | cjs | text | data | wasm | json
+  string content = 3;
+  bytes binary_data = 4;
+}
+
+message WorkerBinding {
+  string name = 1;
+  string type = 2;
+  string text = 3;
+  string json_value = 4;
+  string data_b64 = 5;
+  string namespace_id = 6;
+  string service = 7;
+  string entrypoint = 8;
+  string bucket_name = 9;
+  string database_id = 10;
+  string database_name = 11;
+  string class_name = 12;
+  string script_name = 13;
+  string queue_name = 14;
+  string dataset = 15;
+  string id = 16;
+  string directory = 17;
+  string config_json = 18; // Arbitrary JSON object for extra fields / custom bindings
+}
+
+message WorkerSettings {
+  string compatibility_date = 1;
+  repeated string compatibility_flags = 2;
+  string placement = 3; // "off" | "smart"
+  string usage_model = 4; // "standard" | "bundled" | "unbound"
+  bool logpush = 5;
+  bool tail_enabled = 6;
+  repeated string tail_consumers = 7;
+  bool subdomain_enabled = 8;
+}
+
+message WorkerScalingConfig {
+  int32 min_isolates = 1;
+  int32 max_isolates = 2;
+  int32 max_requests_per_isolate = 3;
+  int32 scale_up_threshold_pct = 4;
+  int32 scale_down_cooldown_seconds = 5;
+  int32 target_concurrency = 6;
+}
+
+message ScaleEvent {
+  string timestamp = 1;
+  int32 from_isolates = 2;
+  int32 to_isolates = 3;
+  string reason = 4;
+  int64 in_flight_requests = 5;
+  double utilization_pct = 6;
+}
+
+message WorkerScalingStatus {
+  int32 active_isolates = 1;
+  int32 desired_isolates = 2;
+  int64 in_flight_requests = 3;
+  int64 total_requests = 4;
+  double utilization_pct = 5;
+  string last_scale_time = 6;
+  repeated ScaleEvent scale_events = 7;
+}
+
+message CustomDomain {
+  string id = 1;
+  string worker_name = 2;
+  string hostname = 3;
+  string zone_name = 4;
+  string tls_secret_ref = 5;
+  bool override_existing_dns = 6;
+  string status = 7; // "active" | "pending" | "error"
+  string created_at = 8;
+}
+
+message CustomRoute {
+  string id = 1;
+  string worker_name = 2;
+  string pattern = 3; // e.g. "api.example.com/v1/*"
+  string zone_name = 4;
+  int32 priority = 5;
+  bool custom_domain = 6;
+  string created_at = 7;
+}
+
+message WorkerSummary {
+  string name = 1;
+  string namespace = 2;
+  string format = 3;
+  string main_module = 4;
+  string phase = 5;
+  int32 replicas = 6;
+  int32 ready_replicas = 7;
+  string active_version_id = 8;
+  string service_url = 9;
+  string public_url = 10;
+  WorkerSettings settings = 11;
+  WorkerScalingConfig scaling = 12;
+  WorkerScalingStatus scaling_status = 13;
+  repeated WorkerBinding bindings = 14;
+  repeated string secret_names = 15;
+  repeated CustomDomain custom_domains = 16;
+  repeated CustomRoute routes = 17;
+  repeated string crons = 18;
+  string updated_at = 19;
+  string created_at = 20;
+}
+
+message WorkerDeployment {
+  string id = 1;
+  string version_id = 2;
+  int32 version_number = 3;
+  string author = 4;
+  string source = 5;
+  string message = 6;
+  string origin_pop = 7;
+  bool active = 8;
+  string created_at = 9;
+}
+
+message WorkerDetail {
+  WorkerSummary summary = 1;
+  repeated WorkerModule modules = 2;
+  repeated WorkerDeployment deployments = 3;
+}
+
+message ListWorkersRequest {
+  string namespace = 1;
+  string search = 2;
+}
+
+message ListWorkersResponse {
+  repeated WorkerSummary workers = 1;
+}
+
+message GetWorkerRequest {
+  string name = 1;
+}
+
+message GetWorkerResponse {
+  WorkerDetail worker = 1;
+}
+
+message DeployWorkerRequest {
+  string name = 1;
+  string code = 2; // Shortcut single-module ESM content
+  string main_module = 3;
+  string format = 4;
+  repeated WorkerModule modules = 5;
+  WorkerSettings settings = 6;
+  WorkerScalingConfig scaling = 7;
+  repeated WorkerBinding bindings = 8;
+  repeated string crons = 9;
+  string message = 10;
+}
+
+message DeployWorkerResponse {
+  WorkerDetail worker = 1;
+  WorkerDeployment deployment = 2;
+}
+
+message DeleteWorkerRequest {
+  string name = 1;
+}
+
+message DeleteWorkerResponse {
+  bool deleted = 1;
+}
+
+message UpdateWorkerSettingsRequest {
+  string name = 1;
+  WorkerSettings settings = 2;
+}
+
+message UpdateWorkerSettingsResponse {
+  WorkerSummary worker = 1;
+}
+
+message UpdateWorkerScalingRequest {
+  string name = 1;
+  WorkerScalingConfig scaling = 2;
+}
+
+message UpdateWorkerScalingResponse {
+  WorkerScalingConfig scaling = 1;
+  WorkerScalingStatus status = 2;
+}
+
+message ListDeploymentsRequest {
+  string worker_name = 1;
+  int32 limit = 2;
+}
+
+message ListDeploymentsResponse {
+  repeated WorkerDeployment deployments = 1;
+}
+
+message RollbackDeploymentRequest {
+  string worker_name = 1;
+  string version_id = 2;
+  string message = 3;
+}
+
+message RollbackDeploymentResponse {
+  WorkerDetail worker = 1;
+  WorkerDeployment deployment = 2;
+}
+
+message InvokeWorkerRequest {
+  string name = 1;
+  string method = 2;
+  string path = 3;
+  map<string, string> headers = 4;
+  string body = 5;
+  string host_override = 6;
+}
+
+message InvokeWorkerResponse {
+  int32 status = 1;
+  map<string, string> headers = 2;
+  string body = 3;
+  int64 duration_ms = 4;
+}
+
+message MetricPoint {
+  string timestamp = 1;
+  int64 requests = 2;
+  int64 errors = 3;
+  double p50_ms = 4;
+  double p95_ms = 5;
+  double p99_ms = 6;
+  int32 active_isolates = 7;
+  int64 in_flight_requests = 8;
+}
+
+message GetWorkerMetricsRequest {
+  string name = 1;
+  string window = 2; // "5m" | "1h" | "24h"
+}
+
+message GetWorkerMetricsResponse {
+  string worker_name = 1;
+  int64 requests = 2;
+  int64 errors = 3;
+  double error_rate_pct = 4;
+  double p50_ms = 5;
+  double p95_ms = 6;
+  double p99_ms = 7;
+  int32 active_isolates = 8;
+  int32 desired_isolates = 9;
+  int64 in_flight_requests = 10;
+  int32 max_requests_per_isolate = 11;
+  double utilization_pct = 12;
+  repeated ScaleEvent scale_events = 13;
+  repeated MetricPoint series = 14;
+}
+
+message ListWorkerSecretsRequest {
+  string worker_name = 1;
+}
+
+message ListWorkerSecretsResponse {
+  repeated string secret_names = 1;
+}
+
+message UpsertWorkerSecretRequest {
+  string worker_name = 1;
+  string key = 2;
+  string value = 3;
+}
+
+message UpsertWorkerSecretResponse {
+  bool ok = 1;
+}
+
+message DeleteWorkerSecretRequest {
+  string worker_name = 1;
+  string key = 2;
+}
+
+message DeleteWorkerSecretResponse {
+  bool deleted = 1;
+}
+
+message GetWorkerLogsRequest {
+  string worker_name = 1;
+  int32 limit = 2;
+}
+
+message LogEvent {
+  string timestamp = 1;
+  string level = 2;
+  string outcome = 3;
+  string message = 4;
+  string raw_json = 5;
+}
+
+message GetWorkerLogsResponse {
+  repeated LogEvent events = 1;
+}
+
+// ============================================================================
+// TriggerService Messages
+// ============================================================================
+
+message ListCustomDomainsRequest {
+  string worker_name = 1; // Optional; empty returns all workers' domains
+}
+
+message ListCustomDomainsResponse {
+  repeated CustomDomain domains = 1;
+}
+
+message AddCustomDomainRequest {
+  string worker_name = 1;
+  string hostname = 2;
+  string zone_name = 3;
+  string tls_secret_ref = 4;
+  bool override_existing_dns = 5;
+}
+
+message AddCustomDomainResponse {
+  CustomDomain domain = 1;
+}
+
+message DeleteCustomDomainRequest {
+  string worker_name = 1;
+  string hostname = 2;
+}
+
+message DeleteCustomDomainResponse {
+  bool deleted = 1;
+}
+
+message ListCustomRoutesRequest {
+  string worker_name = 1; // Optional; empty returns all workers' routes
+}
+
+message ListCustomRoutesResponse {
+  repeated CustomRoute routes = 1;
+}
+
+message AddCustomRouteRequest {
+  string worker_name = 1;
+  string pattern = 2;
+  string zone_name = 3;
+  int32 priority = 4;
+  bool custom_domain = 5;
+}
+
+message AddCustomRouteResponse {
+  CustomRoute route = 1;
+}
+
+message DeleteCustomRouteRequest {
+  string worker_name = 1;
+  string id = 2;
+  string pattern = 3;
+}
+
+message DeleteCustomRouteResponse {
+  bool deleted = 1;
+}
+
+message CronTrigger {
+  string worker_name = 1;
+  string cron = 2;
+  string next_run_at = 3;
+  string last_run_at = 4;
+  string last_status = 5;
+}
+
+message ListCronTriggersRequest {
+  string worker_name = 1;
+}
+
+message ListCronTriggersResponse {
+  repeated CronTrigger triggers = 1;
+}
+
+message UpdateCronTriggersRequest {
+  string worker_name = 1;
+  repeated string crons = 2;
+}
+
+message UpdateCronTriggersResponse {
+  repeated CronTrigger triggers = 1;
+}
+
+message TriggerCronNowRequest {
+  string worker_name = 1;
+  string cron = 2;
+}
+
+message TriggerCronNowResponse {
+  bool triggered = 1;
+  int32 status_code = 2;
+  string response_body = 3;
+  int64 duration_ms = 4;
+}
+
+// ============================================================================
+// BindingService Messages
+// ============================================================================
+
+message BindingCatalogEntry {
+  string key = 1; // Canonical Helm key e.g. "kv", "vectorize", "ai"
+  string name = 2; // Official Cloudflare name e.g. "Vectorize"
+  string category = 3;
+  string description = 4;
+  repeated string wrangler_types = 5;
+  string toml_block = 6;
+  string helm_flag = 7; // e.g. "bindings.vectorize.enabled"
+  bool enabled = 8;
+  string backend = 9;
+  int32 worker_count = 10; // Number of deployed workers using this binding
+  int32 resource_count = 11; // Number of provisioned resources (buckets, DBs, indexes, etc.)
+  string docs_url = 12;
+  repeated string methods = 13;
+}
+
+message ListBindingCatalogRequest {
+  string category = 1;
+  bool only_enabled = 2;
+}
+
+message ListBindingCatalogResponse {
+  repeated BindingCatalogEntry bindings = 1;
+  int32 total_count = 2;
+  int32 enabled_count = 3;
+}
+
+message ListWorkerBindingsRequest {
+  string worker_name = 1;
+}
+
+message ListWorkerBindingsResponse {
+  repeated WorkerBinding bindings = 1;
+}
+
+message UpdateWorkerBindingsRequest {
+  string worker_name = 1;
+  repeated WorkerBinding bindings = 2;
+}
+
+message UpdateWorkerBindingsResponse {
+  repeated WorkerBinding bindings = 1;
+}
+
+message CustomBindingSpec {
+  string name = 1;
+  string namespace = 2;
+  string binding_type = 3;
+  string description = 4;
+  string provider_kind = 5; // echo | kv | pubsub | redis | http_service
+  string endpoint = 6;
+  map<string, string> headers = 7;
+  int32 timeout_ms = 8;
+  string default_config_json = 9;
+  repeated string methods = 10;
+  string client_shim = 11;
+  bool registered = 12;
+  bool builtin = 13;
+}
+
+message ListCustomBindingsRequest {}
+
+message ListCustomBindingsResponse {
+  repeated CustomBindingSpec bindings = 1;
+}
+
+message UpsertCustomBindingRequest {
+  CustomBindingSpec binding = 1;
+}
+
+message UpsertCustomBindingResponse {
+  CustomBindingSpec binding = 1;
+}
+
+message DeleteCustomBindingRequest {
+  string name = 1;
+}
+
+message DeleteCustomBindingResponse {
+  bool deleted = 1;
+}
+
+message TestCustomBindingRequest {
+  string binding_type = 1;
+  string method = 2;
+  string args_json = 3;
+  string config_json = 4;
+}
+
+message TestCustomBindingResponse {
+  bool ok = 1;
+  string result_json = 2;
+  string error_code = 3;
+  string error_message = 4;
+  int64 duration_ms = 5;
+}
+
+// ============================================================================
+// ResourceService Messages
+// ============================================================================
+
+message GetStorageBackendsRequest {}
+
+message GetStorageBackendsResponse {
+  string backends_json = 1;
+}
+
+message KVNamespace {
+  string id = 1;
+  string title = 2;
+  int64 key_count = 3;
+}
+
+message ListKVNamespacesRequest {}
+message ListKVNamespacesResponse { repeated KVNamespace namespaces = 1; }
+message CreateKVNamespaceRequest { string title = 1; string id = 2; }
+message CreateKVNamespaceResponse { KVNamespace namespace = 1; }
+message DeleteKVNamespaceRequest { string id = 1; }
+message DeleteKVNamespaceResponse { bool deleted = 1; }
+
+message KVKeyInfo {
+  string name = 1;
+  int64 expiration = 2;
+  string metadata_json = 3;
+}
+
+message ListKVKeysRequest { string namespace_id = 1; string prefix = 2; int32 limit = 3; string cursor = 4; }
+message ListKVKeysResponse { repeated KVKeyInfo keys = 1; string cursor = 2; bool list_complete = 3; }
+message GetKVValueRequest { string namespace_id = 1; string key = 2; }
+message GetKVValueResponse { bool found = 1; string value = 2; string metadata_json = 3; int64 expiration = 4; }
+message PutKVValueRequest { string namespace_id = 1; string key = 2; string value = 3; int64 expiration_ttl = 4; string metadata_json = 5; }
+message PutKVValueResponse { bool ok = 1; }
+message DeleteKVValueRequest { string namespace_id = 1; string key = 2; }
+message DeleteKVValueResponse { bool deleted = 1; }
+
+message R2Bucket {
+  string name = 1;
+  string provider = 2;
+  string backing_bucket = 3;
+  string endpoint = 4;
+  string region = 5;
+  int64 object_count = 6;
+  string created_at = 7;
+}
+
+message R2BackingConfig {
+  string bucket = 1;
+  string provider = 2; // s3 | filesystem | memory
+  string endpoint = 3;
+  string region = 4;
+  string backing_bucket = 5;
+  string prefix = 6;
+  string access_key_id = 7;
+  string secret_access_key = 8;
+  string path = 9;
+}
+
+message R2ObjectInfo {
+  string key = 1;
+  int64 size = 2;
+  string etag = 3;
+  string content_type = 4;
+  string uploaded_at = 5;
+  string custom_metadata_json = 6;
+}
+
+message ListR2BucketsRequest {}
+message ListR2BucketsResponse { repeated R2Bucket buckets = 1; }
+message CreateR2BucketRequest { string name = 1; R2BackingConfig backing = 2; }
+message CreateR2BucketResponse { R2Bucket bucket = 1; }
+message DeleteR2BucketRequest { string name = 1; }
+message DeleteR2BucketResponse { bool deleted = 1; }
+message GetR2BackingRequest { string bucket = 1; }
+message GetR2BackingResponse { R2BackingConfig backing = 1; }
+message ConfigureR2BackingRequest { R2BackingConfig backing = 1; }
+message ConfigureR2BackingResponse { R2BackingConfig backing = 1; }
+message ListR2ObjectsRequest { string bucket = 1; string prefix = 2; int32 limit = 3; string cursor = 4; }
+message ListR2ObjectsResponse { repeated R2ObjectInfo objects = 1; bool truncated = 2; string cursor = 3; }
+message GetR2ObjectRequest { string bucket = 1; string key = 2; }
+message GetR2ObjectResponse { bool found = 1; R2ObjectInfo info = 2; bytes body = 3; string body_text = 4; }
+message PutR2ObjectRequest { string bucket = 1; string key = 2; bytes body = 3; string body_text = 4; string content_type = 5; string custom_metadata_json = 6; }
+message PutR2ObjectResponse { R2ObjectInfo info = 1; }
+message DeleteR2ObjectRequest { string bucket = 1; string key = 2; }
+message DeleteR2ObjectResponse { bool deleted = 1; }
+
+message D1Database {
+  string uuid = 1;
+  string name = 2;
+  string backend = 3;
+  string created_at = 4;
+}
+
+message ListD1DatabasesRequest {}
+message ListD1DatabasesResponse { repeated D1Database databases = 1; }
+message CreateD1DatabaseRequest { string name = 1; string uuid = 2; }
+message CreateD1DatabaseResponse { D1Database database = 1; }
+message DeleteD1DatabaseRequest { string uuid = 1; }
+message DeleteD1DatabaseResponse { bool deleted = 1; }
+message QueryD1Request { string database_id = 1; string sql = 2; string params_json = 3; }
+message QueryD1Response { bool success = 1; string results_json = 2; string meta_json = 3; string error = 4; }
+
+message DurableObjectNamespace {
+  string id = 1;
+  string name = 2;
+  string script = 3;
+  string class_name = 4;
+  int64 instance_count = 5;
+}
+
+message ListDurableObjectNamespacesRequest {}
+message ListDurableObjectNamespacesResponse { repeated DurableObjectNamespace namespaces = 1; }
+message InspectDurableObjectRequest { string namespace_name = 1; string object_id = 2; }
+message InspectDurableObjectResponse { string entries_json = 1; int64 alarm_ms = 2; }
+
+message QueueInfo {
+  string id = 1;
+  string name = 2;
+  int64 pending_messages = 3;
+  int64 delivered_messages = 4;
+  int64 dead_letter_messages = 5;
+  repeated string consumers = 6;
+}
+
+message ListQueuesRequest {}
+message ListQueuesResponse { repeated QueueInfo queues = 1; }
+message CreateQueueRequest { string name = 1; }
+message CreateQueueResponse { QueueInfo queue = 1; }
+message SendQueueMessageRequest { string queue = 1; string body_json = 2; int32 delay_seconds = 3; }
+message SendQueueMessageResponse { string message_id = 1; }
+message GetQueueStatsRequest { string queue = 1; }
+message GetQueueStatsResponse { QueueInfo queue = 1; }
+
+message AnalyticsDataset {
+  string name = 1;
+  int64 point_count = 2;
+}
+
+message ListAnalyticsDatasetsRequest {}
+message ListAnalyticsDatasetsResponse { repeated AnalyticsDataset datasets = 1; }
+message QueryAnalyticsRequest { string dataset = 1; int32 limit = 2; string index = 3; }
+message QueryAnalyticsResponse { string points_json = 1; int64 count = 2; }
+message QueryAnalyticsSQLRequest { string query = 1; string params_json = 2; }
+message QueryAnalyticsSQLResponse { string data_json = 1; string meta_json = 2; int64 rows = 3; }
+
+message VectorizeIndex {
+  string name = 1;
+  int32 dimensions = 2;
+  string metric = 3;
+  int64 vector_count = 4;
+}
+
+message ListVectorizeIndexesRequest {}
+message ListVectorizeIndexesResponse { repeated VectorizeIndex indexes = 1; }
+message QueryVectorizeRequest { string index_name = 1; repeated double vector = 2; int32 top_k = 3; string namespace = 4; string filter_json = 5; }
+message QueryVectorizeResponse { string matches_json = 1; int32 count = 2; }
+
+message WorkflowSummary {
+  string name = 1;
+  string class_name = 2;
+  string script_name = 3;
+  int64 instance_count = 4;
+}
+
+message ListWorkflowsRequest {}
+message ListWorkflowsResponse { repeated WorkflowSummary workflows = 1; }
+message TriggerWorkflowRequest { string workflow_name = 1; string instance_id = 2; string params_json = 3; }
+message TriggerWorkflowResponse { string instance_id = 1; string status = 2; string output_json = 3; }
+
+message SecretsStoreSecret {
+  string store_id = 1;
+  string name = 2;
+  string updated_at = 3;
+}
+
+message ListSecretsStoreSecretsRequest { string store_id = 1; }
+message ListSecretsStoreSecretsResponse { repeated SecretsStoreSecret secrets = 1; }
+message PutSecretsStoreSecretRequest { string store_id = 1; string name = 2; string value = 3; }
+message PutSecretsStoreSecretResponse { SecretsStoreSecret secret = 1; }
+message DeleteSecretsStoreSecretRequest { string store_id = 1; string name = 2; }
+message DeleteSecretsStoreSecretResponse { bool deleted = 1; }
+
+message InvokeNativeBindingRequest {
+  string binding_key = 1;
+  string op = 2;
+  string payload_json = 3;
+}
+
+message InvokeNativeBindingResponse {
+  bool ok = 1;
+  string result_json = 2;
+  string error_code = 3;
+  string error_message = 4;
+  int64 duration_ms = 5;
+}
+
+// ============================================================================
+// ClusterService Messages
+// ============================================================================
+
+message ClusterNodeSummary {
+  string pop_id = 1;
+  string name = 2;
+  string region = 3;
+  string coast = 4;
+  string role = 5; // "primary_ingress" | "edge"
+  int32 priority = 6;
+  string public_url = 7;
+  string status = 8; // "healthy" | "degraded" | "offline"
+  bool is_global_leader = 9;
+  bool is_local_leader = 10;
+  int64 global_term = 11;
+  int32 worker_count = 12;
+  int32 binding_count = 13;
+  int64 replicated_versions = 14;
+  double rtt_ms = 15;
+  string last_seen_at = 16;
+}
+
+message GetClustersRequest {}
+
+message GetClustersResponse {
+  string local_pop_id = 1;
+  string global_leader_pop = 2;
+  int64 global_term = 3;
+  repeated ClusterNodeSummary clusters = 4;
+}
+
+message GetClusterDetailRequest {
+  string pop_id = 1;
+}
+
+message GetClusterDetailResponse {
+  ClusterNodeSummary cluster = 1;
+  string rpc_status_json = 2;
+  string storage_backends_json = 3;
+  repeated WorkerSummary workers = 4;
+}
+
+message LagMatrixCell {
+  string from_pop = 1;
+  string to_pop = 2;
+  double rtt_ms = 3;
+  int64 kv_lag_ms = 4;
+  int64 version_lag = 5;
+  string status = 6; // "ok" | "degraded" | "unreachable"
+}
+
+message GetLagMatrixRequest {}
+
+message GetLagMatrixResponse {
+  repeated string pop_ids = 1;
+  repeated LagMatrixCell cells = 2;
+  string measured_at = 3;
+}
+
+message TriggerSyncRequest {
+  string target_pop_id = 1; // Optional; empty syncs all peers
+}
+
+message TriggerSyncResponse {
+  bool ok = 1;
+  int64 kv_entries_synced = 2;
+  int64 versions_synced = 3;
+  string details_json = 4;
+}
+
+message TriggerFailoverRequest {
+  string target_pop_id = 1;
+}
+
+message TriggerFailoverResponse {
+  bool ok = 1;
+  string previous_leader = 2;
+  string new_leader = 3;
+  int64 new_term = 4;
+}
+
+message AnycastPopStatus {
+  string pop_id = 1;
+  string region = 2;
+  string coast = 3;
+  string role = 4;
+  string endpoint = 5;
+  bool healthy = 6;
+  double latency_ms = 7;
+}
+
+message GetAnycastStatusRequest {}
+
+message GetAnycastStatusResponse {
+  bool enabled = 1;
+  string single_domain = 2;
+  string primary_ingress_pop = 3;
+  repeated string vips = 4;
+  int32 healthy_pops = 5;
+  int32 total_pops = 6;
+  repeated AnycastPopStatus pops = 7;
+}
+
+// ============================================================================
+// PlatformService Messages
+// ============================================================================
+
+message BrandingConfig {
+  string company_name = 1;
+  string tagline = 2;
+  string logo_url = 3;
+  string logo_dark_url = 4;
+  string favicon_url = 5;
+  string primary_domain = 6;
+  string accent_color = 7;
+  string support_url = 8;
+  string updated_at = 9;
+}
+
+message GetBrandingRequest {}
+message GetBrandingResponse { BrandingConfig branding = 1; }
+message UpdateBrandingRequest { BrandingConfig branding = 1; }
+message UpdateBrandingResponse { BrandingConfig branding = 1; }
+
+message OIDCProviderInfo {
+  bool enabled = 1;
+  string name = 2;
+  string login_url = 3;
+}
+
+message SAMLProviderInfo {
+  bool enabled = 1;
+  string name = 2;
+  string login_url = 3;
+  string metadata_url = 4;
+}
+
+message GetAuthProvidersRequest {}
+
+message GetAuthProvidersResponse {
+  bool auth_enabled = 1;
+  string auth_mode = 2;
+  bool local = 3;
+  OIDCProviderInfo oidc = 4;
+  SAMLProviderInfo saml = 5;
+}
+
+message UserInfo {
+  string id = 1;
+  string username = 2;
+  string email = 3;
+  string display_name = 4;
+  string role = 5; // "admin" | "developer" | "viewer"
+  string provider = 6;
+  repeated string groups = 7;
+  string created_at = 8;
+}
+
+message GetCurrentUserRequest {}
+
+message GetCurrentUserResponse {
+  bool authenticated = 1;
+  bool auth_enabled = 2;
+  UserInfo user = 3;
+}
+
+message LoginRequest {
+  string username = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  UserInfo user = 1;
+}
+
+message LogoutRequest {}
+message LogoutResponse { bool ok = 1; }
+
+message ListUsersRequest {}
+message ListUsersResponse { repeated UserInfo users = 1; }
+
+message CreateUserRequest {
+  string username = 1;
+  string email = 2;
+  string display_name = 3;
+  string password = 4;
+  string role = 5;
+}
+
+message CreateUserResponse { UserInfo user = 1; }
+
+message UpdateUserRequest {
+  string id = 1;
+  string display_name = 2;
+  string role = 3;
+  string password = 4;
+}
+
+message UpdateUserResponse { UserInfo user = 1; }
+
+message DeleteUserRequest { string id = 1; }
+message DeleteUserResponse { bool deleted = 1; }
+
+message APITokenInfo {
+  string id = 1;
+  string name = 2;
+  string prefix = 3;
+  string role = 4;
+  string created_at = 5;
+  string expires_at = 6;
+  string last_used_at = 7;
+}
+
+message ListTokensRequest {}
+message ListTokensResponse { repeated APITokenInfo tokens = 1; }
+
+message CreateTokenRequest {
+  string name = 1;
+  int32 expires_in_days = 2;
+}
+
+message CreateTokenResponse {
+  APITokenInfo token = 1;
+  string secret = 2; // Plaintext returned once
+}
+
+message DeleteTokenRequest { string id = 1; }
+message DeleteTokenResponse { bool deleted = 1; }
