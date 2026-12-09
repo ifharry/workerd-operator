@@ -30,17 +30,19 @@ type Handler struct {
 	rpc        *rpcclient.Client
 	gw         *gateway.Gateway
 	auth       *auth.Manager
+	branding   *brandingStore
 	httpClient *http.Client
 }
 
 // NewHandler creates a new Web UI API handler.
 func NewHandler(cfg config.Config, st store.Store, rpc *rpcclient.Client, gw *gateway.Gateway, authMgr *auth.Manager) *Handler {
 	return &Handler{
-		cfg:   cfg,
-		store: st,
-		rpc:   rpc,
-		gw:    gw,
-		auth:  authMgr,
+		cfg:      cfg,
+		store:    st,
+		rpc:      rpc,
+		gw:       gw,
+		auth:     authMgr,
+		branding: newBrandingStore(cfg),
 		httpClient: &http.Client{
 			Timeout: 20 * time.Second,
 		},
@@ -70,6 +72,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Public GET /api/v1/branding is ALWAYS accessible (even when AUTH_MODE=required)
+	// so Login & Wrangler OAuth Consent screens can render the company logo & branding.
+	if path == "/branding" {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			h.handleGetBranding(w, r)
+			return
+		case http.MethodPut, http.MethodPatch:
+			h.handleUpdateBranding(w, r)
+			return
+		}
+	}
+
 	// Enforce AUTH_MODE=required and RBAC for non-health /api/v1/* routes.
 	if path != "/health" && h.auth != nil && h.auth.AuthEnabled() {
 		p, ok := h.auth.AuthenticateRequest(r)
@@ -89,6 +104,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/cluster" && r.Method == http.MethodGet:
 		h.handleCluster(w, r)
+		return
+	case path == "/clusters" && r.Method == http.MethodGet:
+		h.handleListClusters(w, r)
+		return
+	case strings.HasPrefix(path, "/clusters/"):
+		h.routeClusters(w, r, strings.TrimPrefix(path, "/clusters/"))
 		return
 	case path == "/rpc/status" && r.Method == http.MethodGet:
 		h.handleRPCStatus(w, r)
@@ -475,10 +496,14 @@ func (h *Handler) handleDeleteWorker(w http.ResponseWriter, r *http.Request, nam
 
 func (h *Handler) handleInvokeWorker(w http.ResponseWriter, r *http.Request, name string) {
 	var body struct {
-		Method  string            `json:"method"`
-		Path    string            `json:"path"`
-		Headers map[string]string `json:"headers"`
-		Body    string            `json:"body"`
+		Method       string            `json:"method"`
+		Path         string            `json:"path"`
+		Headers      map[string]string `json:"headers"`
+		Body         string            `json:"body"`
+		ClientRegion string            `json:"client_region"`
+		ClientCoast  string            `json:"client_coast"`
+		TargetPOP    string            `json:"target_pop"`
+		ViaAnycast   bool              `json:"via_anycast"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid invoke payload: " + err.Error()})
@@ -496,19 +521,57 @@ func (h *Handler) handleInvokeWorker(w http.ResponseWriter, r *http.Request, nam
 		reqPath = "/" + reqPath
 	}
 
-	upstream, err := h.gw.ResolveUpstream(r.Context(), name)
-	if err != nil {
-		status := http.StatusBadGateway
-		if errors.Is(err, gateway.ErrWorkerNotFound) {
-			status = http.StatusNotFound
-		} else if errors.Is(err, gateway.ErrUpstreamUnavailable) {
-			status = http.StatusServiceUnavailable
+	// Collect geo/Anycast routing headers from both body fields, body.Headers, and incoming request headers.
+	fwdHeaders := make(map[string]string, len(body.Headers)+4)
+	for _, hdr := range []string{"X-Client-Region", "X-Client-Coast", "X-Anycast-POP"} {
+		if v := strings.TrimSpace(r.Header.Get(hdr)); v != "" {
+			fwdHeaders[hdr] = v
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
-		return
+	}
+	for k, v := range body.Headers {
+		fwdHeaders[k] = v
+	}
+	if strings.TrimSpace(body.ClientRegion) != "" {
+		fwdHeaders["X-Client-Region"] = strings.TrimSpace(body.ClientRegion)
+	}
+	if strings.TrimSpace(body.ClientCoast) != "" {
+		fwdHeaders["X-Client-Coast"] = strings.TrimSpace(body.ClientCoast)
+	}
+	if strings.TrimSpace(body.TargetPOP) != "" {
+		fwdHeaders["X-Anycast-POP"] = strings.TrimSpace(body.TargetPOP)
 	}
 
-	targetURL := strings.TrimRight(upstream, "/") + reqPath
+	// When ANYCAST_ROUTER_URL is configured and caller asks for geo/Anycast routing (or sets X-Client-Region / X-Client-Coast / X-Anycast-POP),
+	// invoke through the Anycast Edge Router so East vs West POP routing and failover can be tested live!
+	hasAnycastHint := body.ViaAnycast ||
+		headerPresentCI(fwdHeaders, "X-Client-Region") ||
+		headerPresentCI(fwdHeaders, "X-Client-Coast") ||
+		headerPresentCI(fwdHeaders, "X-Anycast-POP")
+
+	var targetURL string
+	if h.cfg.AnycastRouterURL != "" && hasAnycastHint {
+		targetURL = strings.TrimRight(h.cfg.AnycastRouterURL, "/") + "/w/" + name + reqPath
+	} else {
+		upstream, err := h.gw.ResolveUpstream(r.Context(), name)
+		if err != nil {
+			if h.cfg.AnycastRouterURL != "" {
+				// Fallback to Anycast router if local worker store doesn't have an upstream yet.
+				targetURL = strings.TrimRight(h.cfg.AnycastRouterURL, "/") + "/w/" + name + reqPath
+			} else {
+				status := http.StatusBadGateway
+				if errors.Is(err, gateway.ErrWorkerNotFound) {
+					status = http.StatusNotFound
+				} else if errors.Is(err, gateway.ErrUpstreamUnavailable) {
+					status = http.StatusServiceUnavailable
+				}
+				writeJSON(w, status, map[string]any{"error": err.Error()})
+				return
+			}
+		} else {
+			targetURL = strings.TrimRight(upstream, "/") + reqPath
+		}
+	}
+
 	var reqBody io.Reader
 	if body.Body != "" {
 		reqBody = bytes.NewBufferString(body.Body)
@@ -518,7 +581,7 @@ func (h *Handler) handleInvokeWorker(w http.ResponseWriter, r *http.Request, nam
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	for k, v := range body.Headers {
+	for k, v := range fwdHeaders {
 		outReq.Header.Set(k, v)
 	}
 
@@ -539,12 +602,17 @@ func (h *Handler) handleInvokeWorker(w http.ResponseWriter, r *http.Request, nam
 	for k, vals := range resp.Header {
 		respHeaders[k] = strings.Join(vals, ", ")
 	}
+	servedByPOP := resp.Header.Get("X-Served-By-POP")
+	if servedByPOP == "" {
+		servedByPOP = h.cfg.POPID
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":      resp.StatusCode,
-		"headers":     respHeaders,
-		"body":        string(respBytes),
-		"duration_ms": durationMs,
+		"status":        resp.StatusCode,
+		"headers":       respHeaders,
+		"body":          string(respBytes),
+		"duration_ms":   durationMs,
+		"served_by_pop": servedByPOP,
 	})
 }
 
@@ -1033,10 +1101,20 @@ func wantsSSE(r *http.Request) bool {
 	return q == "1" || q == "true"
 }
 
+func headerPresentCI(m map[string]string, key string) bool {
+	for k, v := range m {
+		if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Client-Region, X-Client-Coast, X-Anycast-POP")
+	w.Header().Set("Access-Control-Expose-Headers", "X-Anycast-IP, X-Served-By-POP, X-POP-Region, X-Ingress-Role, X-Anycast-Failover, X-Edge-RTT-Ms")
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

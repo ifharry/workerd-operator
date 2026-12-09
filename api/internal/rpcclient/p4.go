@@ -45,6 +45,52 @@ func (c *Client) POPStatus(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+// POPLagMatrix fetches the inter-region latency & replication lag matrix from Erlang RPC
+// via TCP JSON-RPC `pop.lag_matrix`, falling back to HTTP `GET /rpc/v1/pop/lag` if needed.
+func (c *Client) POPLagMatrix(ctx context.Context) (map[string]any, error) {
+	raw, err := c.Call(ctx, "pop.lag_matrix", map[string]any{})
+	if err == nil {
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	if c != nil && c.httpURL != "" {
+		status, _, data, httpErr := c.doHTTP(ctx, http.MethodGet, "/rpc/v1/pop/lag", nil, nil)
+		if httpErr == nil && status == http.StatusOK {
+			var out map[string]any
+			if jsonErr := json.Unmarshal(data, &out); jsonErr == nil {
+				return out, nil
+			}
+		}
+	}
+	return nil, err
+}
+
+// StorageBackends fetches active KV/R2/D1/DO/Queue storage backend details from Erlang RPC.
+func (c *Client) StorageBackends(ctx context.Context) (map[string]any, error) {
+	raw, err := c.Call(ctx, "storage.backends", map[string]any{})
+	if err == nil {
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err == nil {
+			if b, ok := out["backends"].(map[string]any); ok {
+				return b, nil
+			}
+			return out, nil
+		}
+	}
+	if st, stErr := c.POPStatus(ctx); stErr == nil && st != nil {
+		if storage, ok := st["storage"].(map[string]any); ok {
+			return storage, nil
+		}
+		if storage, ok := st["storage_backends"].(map[string]any); ok {
+			return storage, nil
+		}
+	}
+	return nil, err
+}
+
 // POPConfigure dynamically updates POP & peer federation configuration.
 func (c *Client) POPConfigure(ctx context.Context, cfg map[string]any) (map[string]any, error) {
 	raw, err := c.Call(ctx, "pop.configure", cfg)

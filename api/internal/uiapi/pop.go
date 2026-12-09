@@ -20,6 +20,9 @@ func (h *Handler) routePOP(w http.ResponseWriter, r *http.Request, rest string) 
 	case len(parts) == 1 && parts[0] == "status" && r.Method == http.MethodGet:
 		h.handlePOPStatus(w, r)
 		return
+	case len(parts) == 1 && parts[0] == "lag" && r.Method == http.MethodGet:
+		h.handlePOPLag(w, r)
+		return
 	case len(parts) == 1 && parts[0] == "peers":
 		switch r.Method {
 		case http.MethodGet:

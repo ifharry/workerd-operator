@@ -29,8 +29,27 @@ type Config struct {
 
 	// Phase 4: POP identity
 	POPID       string
+	POPName     string
 	POPRegion   string
+	POPCoast    string
+	POPRole     string
 	POPPriority int
+
+	// Phase 5: Multi-Region Cluster & Anycast
+	AnycastIPs       []string
+	AnycastDomain    string
+	ClusterPeerAPIs  map[string]string
+	AnycastRouterURL string
+
+	// Phase 5: White-Label Company Branding seed
+	BrandName        string
+	BrandTagline     string
+	BrandLogoURL     string
+	BrandLogoDarkURL string
+	BrandFaviconURL  string
+	BrandDomain      string
+	BrandAccentColor string
+	BrandSupportURL  string
 
 	// Phase 4: Authentication & OAuth 2.0
 	AuthMode              string // "disabled" | "optional" | "required"
@@ -157,6 +176,33 @@ func LoadFromEnv() Config {
 		}
 	}
 
+	popID := envOrDefault("POP_ID", "pop-local")
+	popRegion := envOrDefault("POP_REGION", "local")
+	popCoast := strings.ToLower(strings.TrimSpace(os.Getenv("POP_COAST")))
+	if popCoast == "" {
+		popCoast = InferCoast(popID, popRegion)
+	}
+	popRole := strings.ToLower(strings.TrimSpace(os.Getenv("POP_ROLE")))
+	if popRole == "" {
+		popRole = "edge"
+	}
+
+	anycastIPs := splitCSV(os.Getenv("ANYCAST_IPS"))
+	if len(anycastIPs) == 0 {
+		anycastIPs = splitCSV(os.Getenv("ANYCAST_VIPS"))
+	}
+	anycastDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(os.Getenv("ANYCAST_DOMAIN"))), ".")
+	if anycastDomain == "" {
+		anycastDomain = strings.TrimPrefix(strings.ToLower(publicDomain), ".")
+	}
+	brandDomain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(os.Getenv("BRAND_DOMAIN"))), ".")
+	if brandDomain == "" {
+		brandDomain = anycastDomain
+	}
+	if brandDomain == "" {
+		brandDomain = "edge.workerd.local"
+	}
+
 	return Config{
 		Port:              port,
 		APIToken:          envOrDefault("API_TOKEN", "dev-token"),
@@ -174,9 +220,26 @@ func LoadFromEnv() Config {
 		RPCAuthToken:      os.Getenv("RPC_AUTH_TOKEN"),
 		UIDistDir:         strings.TrimSpace(os.Getenv("UI_DIST_DIR")),
 
-		POPID:       envOrDefault("POP_ID", "pop-local"),
-		POPRegion:   envOrDefault("POP_REGION", "local"),
+		POPID:       popID,
+		POPName:     strings.TrimSpace(os.Getenv("POP_NAME")),
+		POPRegion:   popRegion,
+		POPCoast:    popCoast,
+		POPRole:     popRole,
 		POPPriority: popPriority,
+
+		AnycastIPs:       anycastIPs,
+		AnycastDomain:    anycastDomain,
+		ClusterPeerAPIs:  parsePeerAPIs(os.Getenv("CLUSTER_PEER_APIS")),
+		AnycastRouterURL: strings.TrimRight(strings.TrimSpace(os.Getenv("ANYCAST_ROUTER_URL")), "/"),
+
+		BrandName:        envOrDefault("BRAND_NAME", "Workerd Operator"),
+		BrandTagline:     envOrDefault("BRAND_TAGLINE", "Self-Hosted Cloudflare Workers Edge Platform"),
+		BrandLogoURL:     strings.TrimSpace(os.Getenv("BRAND_LOGO_URL")),
+		BrandLogoDarkURL: strings.TrimSpace(os.Getenv("BRAND_LOGO_DARK_URL")),
+		BrandFaviconURL:  strings.TrimSpace(os.Getenv("BRAND_FAVICON_URL")),
+		BrandDomain:      brandDomain,
+		BrandAccentColor: envOrDefault("BRAND_ACCENT_COLOR", "#F6821F"),
+		BrandSupportURL:  strings.TrimSpace(os.Getenv("BRAND_SUPPORT_URL")),
 
 		AuthMode:              authMode,
 		AuthAdminUser:         envOrDefault("AUTH_ADMIN_USER", "admin"),
@@ -266,4 +329,43 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// parsePeerAPIs parses CLUSTER_PEER_APIS of the form "pop-us-west=http://api-west:8787,pop-eu=http://api-eu:8787".
+func parsePeerAPIs(raw string) map[string]string {
+	entries := splitCSV(raw)
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(entries))
+	for _, e := range entries {
+		idx := strings.IndexByte(e, '=')
+		if idx <= 0 || idx >= len(e)-1 {
+			continue
+		}
+		popID := strings.TrimSpace(e[:idx])
+		u := strings.TrimRight(strings.TrimSpace(e[idx+1:]), "/")
+		if popID != "" && u != "" {
+			out[popID] = u
+		}
+	}
+	return out
+}
+
+// InferCoast infers "east" or "west" from a POP ID or region string when POP_COAST is unset.
+func InferCoast(popID, region string) string {
+	combined := strings.ToLower(popID + " " + region)
+	switch {
+	case strings.Contains(combined, "west") || strings.Contains(combined, "pacific") ||
+		strings.Contains(combined, "sjc") || strings.Contains(combined, "lax") ||
+		strings.Contains(combined, "pdx") || strings.Contains(combined, "sea") ||
+		strings.Contains(combined, "oregon"):
+		return "west"
+	case strings.Contains(combined, "east") || strings.Contains(combined, "atlantic") ||
+		strings.Contains(combined, "iad") || strings.Contains(combined, "ewr") ||
+		strings.Contains(combined, "jfk") || strings.Contains(combined, "virginia"):
+		return "east"
+	default:
+		return ""
+	}
 }
