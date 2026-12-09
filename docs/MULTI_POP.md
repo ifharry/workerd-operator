@@ -1,28 +1,31 @@
-# Multi-POP Architecture, Automated Leader Election & Federation
+# Multi-POP Architecture, Automated Leader Election & Inter-Region Lag
 
 `workerd-operator` treats each Kubernetes cluster as an independent **Point of Presence (POP)** and lets multiple POPs federate cleanly over WAN HTTP/JSON with:
 
 - **Two-tier automated leader election** (intra-POP within each cluster + inter-POP Global Leader across clusters with automatic failover).
-- **Shared Worker Version replication** — deploy a Worker with `wrangler deploy` to *any* POP and every peer POP automatically reconciles local `workerd` pods!
+- **Live inter-region lag monitoring** — continuous peer HTTP RTT (`rtt_ms`), KV CRDT replication lag (`kv_lag_ms`), Worker version sync lag (`version_lag_ms` + `version_parity`), and HLC clock drift (`hlc_drift_ms`), surfaced in `GET /api/v1/clusters` and the Kumo Web UI's **Clusters & Region Lag (`/clusters`)** dashboard.
+- **Shared Worker Version replication** — deploy a Worker with `wrangler deploy` to *any* POP (typically East Coast Primary Ingress) and every peer POP automatically reconciles local `workerd` pods!
 - **Eventually-consistent Global KV** — Hybrid Logical Clocks (HLC) + Last-Write-Wins (LWW) CRDT + tombstones + periodic anti-entropy digest sync so KV writes converge cleanly even across network partitions!
+
+> For single-domain BGP Anycast VIPs, MetalLB/Cilium manifests, and East Coast Main Ingress + West Coast Edge POP routing, see **[Anycast & Global Routing Guide](./ANYCAST.md)**.
 
 ---
 
 ## 1. How It Works
 
 ```text
-  POP 1: pop-east (us-east, priority 100) [GLOBAL LEADER]
+  POP 1: pop-us-east (us-east-1, priority 100) [PRIMARY INGRESS / GLOBAL LEADER]
     ├── Go Operator (K8s Lease Leader)
     ├── Erlang RPC StatefulSet (Intra-POP Leader: rpc-0)
-    └── workerd Pods (serving local traffic + local KV/bindings)
+    └── workerd Pods (serving East Coast traffic + local KV/R2/D1/DO/Queues)
              ▲
              │  WAN HTTP/JSON (/rpc/v1/federation/*)
              │  Auth: X-Workerd-Federation-Token
-             │  • Global Leader Heartbeat & Election
-             │  • Immutable Worker Version Replication
-             │  • HLC + LWW CRDT KV Push & Anti-Entropy Sync
+             │  • Global Leader Heartbeat & Election + Live RTT/Clock Probes
+             │  • Immutable Worker Version Replication & Parity Tracking
+             │  • HLC + LWW CRDT KV Delta Push & Anti-Entropy Digest Sync
              ▼
-  POP 2: pop-west (us-west, priority 90) [FOLLOWER]
+  POP 2: pop-us-west (us-west-2, priority 90) [EDGE POP / FOLLOWER]
     ├── Go Operator (reconciles replicated WorkerVersions -> local Worker CRs!)
     ├── Erlang RPC StatefulSet (Intra-POP Leader: rpc-0)
     └── workerd Pods (automatically spawned for every globally deployed Worker!)
@@ -35,7 +38,16 @@
 ### Tier 2: Inter-POP Global Leader Election
 - The Global Leader sends periodic heartbeats (`POST /rpc/v1/federation/heartbeat`) every `syncIntervalSeconds` (default `5s`).
 - If a follower POP does not receive a heartbeat within `leaseDurationSeconds` (default `15s`), it increments its monotonic `term` and runs a majority election (`POST /rpc/v1/federation/election`), preferring higher `pop.priority` (tie-broken by `pop.id`).
-- You can also trigger a graceful failover on demand from the Web UI (**Multi-POP -> Trigger Failover**) or via `POST /api/v1/pop/failover`.
+- You can trigger a graceful failover on demand from the Kumo Web UI (**Clusters -> Cluster Detail -> Trigger Failover**) or via `POST /api/v1/pop/failover`.
+
+### Live Inter-Region Lag Matrix
+Every federation heartbeat and sync cycle measures:
+- **`rtt_ms`**: End-to-end peer HTTP round-trip latency (plus optional `SIMULATED_WAN_RTT_MS` for realistic local East ↔ West Compose testing).
+- **`kv_lag_ms` & `kv_pending_keys`**: Time delta and unsynced key count between local and remote KV HLC digests.
+- **`version_lag_ms` & `version_parity`**: Whether all replicated Worker versions have converged across POPs.
+- **`hlc_drift_ms`**: Wall-clock offset observed between peer POPs.
+
+Inspect live via `GET /api/v1/clusters` or `GET /api/v1/pop/lag`, or open `/clusters` in the Kumo Web UI.
 
 ### Eventually-Consistent KV (HLC + LWW CRDT)
 - Every `put` and `delete` carries a Hybrid Logical Clock `{ wall_ms, logical, pop_id }`.
@@ -45,71 +57,71 @@
 
 ---
 
-## 2. Testing a Live 3-POP Cluster Locally (One Command!)
+## 2. Running Locally (East + West Anycast OR 3-POP Cluster)
 
-Spin up three complete federated POPs (`pop-iad` on `:8787`, `pop-lhr` on `:8788`, `pop-nrt` on `:8789`) on your laptop:
+### Option A: East Coast + West Coast Anycast Stack (Recommended)
+
+```bash
+make east-west-up
+make east-west-status
+make east-west-verify
+# Open Kumo Web UI -> Clusters & Region Lag: http://localhost:8787/clusters
+make east-west-down
+```
+
+### Option B: 3-POP Federated Cluster (`pop-iad`, `pop-lhr`, `pop-nrt`)
 
 ```bash
 make multi-pop-up
-# (equivalent to: ./scripts/spin-up-pops.sh up)
-```
-
-Inspect all three POPs:
-
-```bash
 make multi-pop-status
-```
 
-Test global Worker replication, KV convergence, and automatic leader failover:
-
-```bash
-# 1. Deploy a Worker to POP 1 (pop-iad)
+# Deploy a Worker to POP 1 (pop-iad) and verify automatic replication to pop-lhr & pop-nrt:
 curl -X POST http://localhost:8787/api/v1/workers \
   -H "Authorization: Bearer dev-token" \
   -H "Content-Type: application/json" \
   -d '{"name":"global-hello","code":"export default { fetch() { return new Response(\"hello global\"); } }"}'
 
-# 2. Verify it automatically replicated to POP 2 (pop-lhr) and POP 3 (pop-nrt)!
 curl -s http://localhost:8788/api/v1/pop/versions | jq
 curl -s http://localhost:8789/api/v1/pop/versions | jq
 
-# 3. Trigger automatic Global Leader failover (or stop rpc-iad!)
+# Trigger automatic Global Leader failover:
 curl -X POST http://localhost:8787/api/v1/pop/failover -H "Authorization: Bearer dev-token"
 sleep 2
 make multi-pop-status
-```
 
-Tear down:
-
-```bash
 make multi-pop-down
 ```
 
 ---
 
-## 3. Deploying Federated POPs on Kubernetes (Helm)
+## 3. Deploying Federated POPs on Kubernetes (Helm & Brand-New Azure AKS)
 
-Generate ready-to-apply Helm values for 3 Kubernetes clusters (`pop-iad`, `pop-lhr`, `pop-nrt`) in one command:
+### Brand-New Dual-Region Azure AKS (`eastus2` + `westus2`)
+Provision two brand-new ephemeral AKS clusters (never touching existing clusters or `~/.kube/config`) with real transcontinental East ↔ West federation:
+
+```bash
+make azure-east-west-up
+# Inspect live WAN RTT & lag matrix at http://<EAST_API_IP>/api/v1/clusters
+make azure-east-west-down
+```
+
+### Existing Multi-Region Kubernetes Clusters (Helm)
+Use the pre-configured East/West Helm values in [`deploy/anycast/`](../deploy/anycast/):
+
+```bash
+# East Coast Primary Ingress (us-east-1, priority 100):
+helm upgrade --install workerd-operator deploy/helm/workerd-operator \
+  --namespace workerd-system --create-namespace \
+  -f deploy/anycast/values-us-east-ingress.yaml
+
+# West Coast Edge POP (us-west-2, priority 90):
+helm upgrade --install workerd-operator deploy/helm/workerd-operator \
+  --namespace workerd-system --create-namespace \
+  -f deploy/anycast/values-us-west-edge.yaml
+```
+
+Or generate 3-POP values (`pop-iad`, `pop-lhr`, `pop-nrt`) in one command:
 
 ```bash
 BASE_DOMAIN="workers.example.com" ./scripts/spin-up-pops.sh k8s-values
 ```
-
-Or install POP 1 (`us-east`) manually:
-
-```bash
-helm upgrade --install workerd-operator deploy/helm/workerd-operator \
-  --namespace workerd-system --create-namespace \
-  --set pop.id=pop-east \
-  --set pop.region=us-east \
-  --set pop.priority=100 \
-  --set pop.publicURL="https://east.workers.example.com" \
-  --set federation.enabled=true \
-  --set federation.sharedSecret="my-shared-federation-secret" \
-  --set 'federation.peers[0].id=pop-west' \
-  --set 'federation.peers[0].region=us-west' \
-  --set 'federation.peers[0].endpoint=https://west-rpc.workers.example.com' \
-  --set 'federation.peers[0].priority=90'
-```
-
-Install POP 2 (`us-west`) pointing back at POP 1, and monitor both POPs live in the **Multi-POP** tab of the Web UI!

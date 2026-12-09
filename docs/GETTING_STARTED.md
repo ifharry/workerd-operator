@@ -1,41 +1,47 @@
 # Getting Started with `workerd-operator`
 
-Run Cloudflare Workers (`cloudflare/workerd`) locally with Docker Compose or on any Kubernetes cluster in under 5 minutes — using the standard `wrangler` CLI and a built-in Web UI.
+Run Cloudflare Workers (`cloudflare/workerd`) locally with Docker Compose or across multi-region Kubernetes clusters in under 5 minutes — using the standard `wrangler` CLI and a built-in **Cloudflare Kumo Web UI** with white-label branding and live East/West cluster lag monitoring.
 
 ---
 
-## Option 1: Fastest Local Tryout (Docker Compose)
+## Option 1: East + West Coast Multi-POP + Anycast Stack (Recommended!)
 
-Start Erlang RPC, Redis, a real `cloudflare/workerd` container, and the Wrangler API + Web UI locally:
+Spin up an **Anycast Global Router (`http://localhost:8787`, single domain `edge.workerd.local`)**, **East Coast Primary Ingress (`pop-us-east`)**, and **West Coast Edge POP (`pop-us-west`)** — complete with Redis, SQLite D1, filesystem R2, Erlang OTP federation, and live `cloudflare/workerd` runtimes running all 13 native + custom bindings:
 
 ```bash
 git clone https://github.com/ifharry/workerd-operator.git
 cd workerd-operator
 
-docker compose -f deploy/docker-compose.yml up -d --build
+make east-west-up
 ```
 
 Verify everything is running:
 
 ```bash
-# Open the Web UI in your browser:
+# Open the Kumo Web UI (try the Clusters & Region Lag view and Branding Settings!):
 open http://localhost:8787/
 
-# Hit the demo Cloudflare Worker (runs real JS in workerd -> Erlang RPC custom bindings):
-curl http://localhost:8080/hello
+# Run automated end-to-end checks (Anycast East/West geo-routing + 13/13 bindings + KV CRDT sync):
+make east-west-verify
+
+# Hit the All-Bindings Showcase directly through the single-domain Anycast router:
+curl -i -H "Host: showcase.edge.workerd.local" -H "X-Client-Region: us-east-1" http://localhost:8787/bindings/all
+curl -i -H "Host: showcase.edge.workerd.local" -H "X-Client-Region: us-west-2" http://localhost:8787/bindings/all
 ```
 
 When finished:
 
 ```bash
-docker compose -f deploy/docker-compose.yml down -v
+make east-west-down
 ```
+
+*(Want a minimal single-POP local stack instead? Run `docker compose -f deploy/docker-compose.yml up -d --build` and `curl http://localhost:8080/hello`.)*
 
 ---
 
 ## Option 2: Deploy to Kubernetes with Helm
 
-Install CRDs, Erlang/OTP RPC cluster, Go Operator, and Wrangler API + Web UI into `workerd-system`:
+Install CRDs, Erlang/OTP RPC cluster, Go Operator, and Wrangler API + Kumo Web UI into `workerd-system`:
 
 ```bash
 # 1. Build and push images to your registry (e.g. ACR, GCR, ECR, Docker Hub)
@@ -47,22 +53,21 @@ docker push "$REGISTRY/rpc:v0.1.0"
 docker push "$REGISTRY/operator:v0.1.0"
 docker push "$REGISTRY/api:v0.1.0"
 
-# 2. Install via Helm (2 Erlang RPC replicas for HA clustering + pluggable storage backends)
+# 2. Install via Helm (with East Coast Primary Ingress + Company Branding + Storage Backends)
 helm upgrade --install workerd-operator deploy/helm/workerd-operator \
   --namespace workerd-system --create-namespace \
-  --set rpc.replicas=2 \
+  -f deploy/anycast/values-us-east-ingress.yaml \
   --set rpc.image.repository="$REGISTRY/rpc" --set rpc.image.tag=v0.1.0 \
   --set operator.image.repository="$REGISTRY/operator" --set operator.image.tag=v0.1.0 \
   --set api.image.repository="$REGISTRY/api" --set api.image.tag=v0.1.0 \
-  --set storage.kv.backend=ets \
-  --set storage.r2.backend=s3 \
-  --set storage.r2.requireBackingBucket=true \
-  --set storage.persistence.enabled=true \
+  --set branding.companyName="My Company Cloud" \
   --set auth.apiToken="change-me-token" \
   --wait
 ```
 
 > **Storage Backends:** Choose `storage.kv.backend=ets|redis` (set `storage.kv.redisURL` for Redis), attach a real S3/MinIO/GCS/PVC backing bucket for R2 (`storage.r2.buckets` or via **Web UI -> Native Resources -> R2**), and enable `storage.persistence.enabled=true` for persistent D1 SQLite & filesystem storage. See [Bindings Guide](./BINDINGS.md).
+>
+> **Brand-New Dual-Region Azure AKS:** Run `make azure-east-west-up` to provision two brand-new ephemeral AKS clusters (`eastus2` + `westus2`) with live transcontinental federation, and `make azure-east-west-down` to delete everything cleanly. See [Anycast Guide](./ANYCAST.md).
 
 Port-forward (or use the LoadBalancer IP from `kubectl -n workerd-system get svc workerd-operator-api`):
 
@@ -97,7 +102,7 @@ export WRANGLER_TOKEN_URL="http://localhost:8787/oauth2/token"
 export WRANGLER_REVOKE_URL="http://localhost:8787/oauth2/revoke"
 export WRANGLER_SEND_METRICS=false
 
-npx wrangler login     # Opens browser login & consent -> saves token locally
+npx wrangler login     # Opens branded Kumo login & consent screen -> saves token locally
 npx wrangler whoami    # Authenticated with your user identity!
 npx wrangler deploy
 ```
@@ -127,7 +132,9 @@ npx wrangler delete --force
 
 ## Next Steps
 
+- [Anycast & East/West Global Routing Guide](./ANYCAST.md)
+- [White-Label Company Branding Guide](./BRANDING.md)
 - [Bindings Guide (All Native Cloudflare + Custom Bindings)](./BINDINGS.md)
 - [Authentication Guide (`wrangler login`, Users, Okta/OIDC, SAML 2.0)](./AUTH.md)
-- [Multi-POP Federation & Automated Leader Election](./MULTI_POP.md)
+- [Multi-POP Federation & Inter-Region Lag](./MULTI_POP.md)
 - [System Architecture](./ARCHITECTURE.md) & [Wire Protocols](./PROTOCOL.md)
