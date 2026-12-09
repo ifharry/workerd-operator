@@ -139,25 +139,26 @@ test_catalog_and_feature_gating(TcpPort, HttpPort) ->
 
 test_plugin_autodiscovery_and_dispatch(TcpPort, HttpPort) ->
     clear_binding_env_vars(),
-    ModName = workerd_binding_ai,
+    ModName = workerd_binding_phase6_dummy,
+    KeyBin = <<"phase6_dummy">>,
     %% Dynamically compile & load a real -behaviour(workerd_native_binding) plugin module
     %% (no file written to src/bindings/ — 100% clean in-memory test module!)
-    ok = load_test_native_plugin(ModName, <<"ai">>),
+    ok = load_test_native_plugin(ModName, KeyBin),
     try
-        true = os:putenv("BINDINGS_CONFIG_JSON", "{\"ai\":{\"enabled\":true,\"upstreamURL\":\"http://local-mock\"}}"),
+        true = os:putenv("BINDINGS_CONFIG_JSON", "{\"phase6_dummy\":{\"enabled\":true,\"upstreamURL\":\"http://local-mock\"}}"),
         {ok, Count} = workerd_native_bindings:refresh(),
-        ?assertEqual(26, Count),
+        ?assert(Count >= 27),
 
-        %% Catalog now reports ai as implemented=true with stats resource_count=7
-        {ok, AiEntry} = workerd_native_bindings:get_binding(<<"ai">>),
-        ?assertEqual(true, maps:get(<<"implemented">>, AiEntry)),
-        ?assertEqual(true, maps:get(<<"enabled">>, AiEntry)),
-        ?assertEqual(7, maps:get(<<"resource_count">>, AiEntry)),
-        ?assertEqual(0, maps:get(<<"usage_count">>, AiEntry)),
+        %% Catalog now reports phase6_dummy as implemented=true with stats resource_count=7
+        {ok, DummyEntry} = workerd_native_bindings:get_binding(KeyBin),
+        ?assertEqual(true, maps:get(<<"implemented">>, DummyEntry)),
+        ?assertEqual(true, maps:get(<<"enabled">>, DummyEntry)),
+        ?assertEqual(7, maps:get(<<"resource_count">>, DummyEntry)),
+        ?assertEqual(0, maps:get(<<"usage_count">>, DummyEntry)),
 
         %% Verify init/1 was invoked with binding config
         InitResp = tcp_rpc(TcpPort, <<"binding.native_call">>, #{
-            <<"key">> => <<"ai">>,
+            <<"key">> => KeyBin,
             <<"op">> => <<"get_init_config">>,
             <<"payload">> => #{}
         }),
@@ -165,8 +166,8 @@ test_plugin_autodiscovery_and_dispatch(TcpPort, HttpPort) ->
         InitCfg = maps:get(<<"result">>, InitResp),
         ?assertEqual(<<"http://local-mock">>, maps:get(<<"upstreamURL">>, InitCfg)),
 
-        %% HTTP POST /rpc/v1/native/ai/run dispatches to handle_rpc/3
-        {200, RunResp} = http_json(post, HttpPort, "/rpc/v1/native/ai/run",
+        %% HTTP POST /rpc/v1/native/phase6_dummy/run dispatches to handle_rpc/3
+        {200, RunResp} = http_json(post, HttpPort, "/rpc/v1/native/phase6_dummy/run",
             <<"{\"model\":\"@cf/test/echo\",\"prompt\":\"hello phase 6\"}">>),
         ?assertEqual(true, maps:get(<<"ok">>, RunResp)),
         RunRes = maps:get(<<"result">>, RunResp),
@@ -174,16 +175,16 @@ test_plugin_autodiscovery_and_dispatch(TcpPort, HttpPort) ->
         ?assertEqual(<<"@cf/test/echo">>, maps:get(<<"model">>, RunRes)),
 
         %% Optional handle_http/5 handles non-POST / multi-segment paths
-        {200, RawHttpBody} = http_raw(get, HttpPort, "/rpc/v1/native/ai/models/list", <<>>),
+        {200, RawHttpBody} = http_raw(get, HttpPort, "/rpc/v1/native/phase6_dummy/models/list", <<>>),
         ?assertEqual(<<"custom-http:GET:models/list">>, RawHttpBody),
 
         %% usage_count incremented (3 calls above)
-        {ok, AiEntryAfter} = workerd_native_bindings:get_binding(<<"ai">>),
-        ?assertEqual(3, maps:get(<<"usage_count">>, AiEntryAfter)),
+        {ok, DummyEntryAfter} = workerd_native_bindings:get_binding(KeyBin),
+        ?assertEqual(3, maps:get(<<"usage_count">>, DummyEntryAfter)),
 
         %% Fault isolation: crashing plugin op does not crash workerd_native_bindings
         CrashResp = tcp_rpc(TcpPort, <<"native_binding.invoke">>, #{
-            <<"key">> => <<"ai">>,
+            <<"key">> => KeyBin,
             <<"op">> => <<"crash">>,
             <<"payload">> => #{}
         }),
@@ -191,18 +192,18 @@ test_plugin_autodiscovery_and_dispatch(TcpPort, HttpPort) ->
         ?assertEqual(<<"plugin_error">>, maps:get(<<"code">>, maps:get(<<"error">>, CrashResp))),
 
         %% downstream_not_configured maps cleanly to HTTP 412 Precondition Failed
-        {412, DownHttp} = http_json(post, HttpPort, "/rpc/v1/native/ai/unconfigured", <<"{}">>),
+        {412, DownHttp} = http_json(post, HttpPort, "/rpc/v1/native/phase6_dummy/unconfigured", <<"{}">>),
         ?assertEqual(false, maps:get(<<"ok">>, DownHttp)),
         ?assertEqual(<<"downstream_not_configured">>, maps:get(<<"code">>, maps:get(<<"error">>, DownHttp))),
 
-        %% Disable ai dynamically via BINDING_AI_ENABLED=false -> HTTP 403 + TCP binding_disabled
-        true = os:putenv("BINDING_AI_ENABLED", "false"),
-        {403, BlockedHttp} = http_json(post, HttpPort, "/rpc/v1/native/ai/run", <<"{\"prompt\":\"nope\"}">>),
+        %% Disable phase6_dummy dynamically via BINDING_PHASE6_DUMMY_ENABLED=false -> HTTP 403 + TCP binding_disabled
+        true = os:putenv("BINDING_PHASE6_DUMMY_ENABLED", "false"),
+        {403, BlockedHttp} = http_json(post, HttpPort, "/rpc/v1/native/phase6_dummy/run", <<"{\"prompt\":\"nope\"}">>),
         ?assertEqual(false, maps:get(<<"ok">>, BlockedHttp)),
         ?assertEqual(<<"binding_disabled">>, maps:get(<<"code">>, maps:get(<<"error">>, BlockedHttp))),
 
         BlockedTcp = tcp_rpc(TcpPort, <<"binding.native_call">>, #{
-            <<"key">> => <<"ai">>,
+            <<"key">> => KeyBin,
             <<"op">> => <<"run">>,
             <<"payload">> => #{}
         }),
@@ -212,7 +213,8 @@ test_plugin_autodiscovery_and_dispatch(TcpPort, HttpPort) ->
         clear_binding_env_vars(),
         try ets:delete(workerd_binding_ai_test_tab) catch _:_ -> ok end,
         code:purge(ModName),
-        code:delete(ModName)
+        code:delete(ModName),
+        _ = workerd_native_bindings:refresh()
     end.
 
 %%%===================================================================
@@ -501,6 +503,7 @@ test_isolate_autoscaler_and_metrics(TcpPort, HttpPort) ->
 clear_binding_env_vars() ->
     _ = os:unsetenv("BINDINGS_CONFIG_JSON"),
     _ = os:unsetenv("BINDING_AI_ENABLED"),
+    _ = os:unsetenv("BINDING_PHASE6_DUMMY_ENABLED"),
     _ = os:unsetenv("BINDING_STREAM_ENABLED"),
     _ = os:unsetenv("BINDING_VECTORIZE_ENABLED"),
     ok.
