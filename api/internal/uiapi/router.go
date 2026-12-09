@@ -86,7 +86,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce AUTH_MODE=required and RBAC for non-health /api/v1/* routes.
-	if path != "/health" && h.auth != nil && h.auth.AuthEnabled() {
+	if path != "/health" && path != "/routes/table" && h.auth != nil && h.auth.AuthEnabled() {
 		p, ok := h.auth.AuthenticateRequest(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "authentication required"})
@@ -101,6 +101,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/health" && r.Method == http.MethodGet:
 		h.handleHealth(w, r)
+		return
+	case path == "/routes/table" && r.Method == http.MethodGet:
+		h.handleRoutesTable(w, r)
+		return
+	case path == "/bindings/catalog" && r.Method == http.MethodGet:
+		h.handleBindingCatalog(w, r)
 		return
 	case path == "/cluster" && r.Method == http.MethodGet:
 		h.handleCluster(w, r)
@@ -181,6 +187,23 @@ func (h *Handler) routeWorker(w http.ResponseWriter, r *http.Request, rest strin
 				h.handleInvokeWorker(w, r, name)
 				return
 			}
+		case "settings":
+			h.handleWorkerSettings(w, r, name)
+			return
+		case "scaling":
+			h.handleWorkerScaling(w, r, name)
+			return
+		case "domains":
+			h.handleWorkerDomains(w, r, name, "")
+			return
+		case "routes":
+			h.handleWorkerRoutes(w, r, name, "")
+			return
+		case "metrics":
+			if r.Method == http.MethodGet {
+				h.handleWorkerMetrics(w, r, name)
+				return
+			}
 		case "secrets":
 			switch r.Method {
 			case http.MethodGet:
@@ -228,6 +251,16 @@ func (h *Handler) routeWorker(w http.ResponseWriter, r *http.Request, rest strin
 		case "logs":
 			if parts[2] == "stream" && r.Method == http.MethodGet {
 				h.handleStreamLogs(w, r, name)
+				return
+			}
+		case "domains":
+			if r.Method == http.MethodDelete {
+				h.handleWorkerDomains(w, r, name, parts[2])
+				return
+			}
+		case "routes":
+			if r.Method == http.MethodDelete {
+				h.handleWorkerRoutes(w, r, name, parts[2])
 				return
 			}
 		}
@@ -1035,6 +1068,14 @@ func formatWorkerSummary(wk *model.Worker) map[string]any {
 	if secrets == nil {
 		secrets = []string{}
 	}
+	customDomains := wk.CustomDomains
+	if customDomains == nil {
+		customDomains = []model.CustomDomain{}
+	}
+	routes := wk.Routes
+	if routes == nil {
+		routes = []model.CustomRoute{}
+	}
 	return map[string]any{
 		"name":                wk.Name,
 		"namespace":           wk.Namespace,
@@ -1042,6 +1083,9 @@ func formatWorkerSummary(wk *model.Worker) map[string]any {
 		"main_module":         wk.MainModule,
 		"compatibility_date":  wk.CompatibilityDate,
 		"compatibility_flags": wk.CompatibilityFlags,
+		"placement":           wk.Placement,
+		"usage_model":         wk.UsageModel,
+		"scaling":             wk.Scaling,
 		"phase":               wk.Phase,
 		"replicas":            wk.Replicas,
 		"ready_replicas":      wk.ReadyReplicas,
@@ -1050,6 +1094,8 @@ func formatWorkerSummary(wk *model.Worker) map[string]any {
 		"public_url":          wk.PublicURL,
 		"bindings":            bindings,
 		"secret_names":        secrets,
+		"custom_domains":      customDomains,
+		"routes":              routes,
 		"updated_at":          wk.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }

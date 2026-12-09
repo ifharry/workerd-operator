@@ -14,7 +14,8 @@ api/
 └── internal/
     ├── config/config.go          # Environment variables (API, Auth, OIDC/Okta, SAML 2.0, POP identity, Branding, Multi-POP)
     ├── model/
-    │   ├── types.go              # Shared domain models (Worker, all native Bindings, Migrations, QueueConsumer, POP/HLC)
+    │   ├── types.go              # Shared domain models (Worker, all 26 Bindings, CustomDomains, CustomRoutes, IsolateScalingConfig, ScaleEvent, POP/HLC)
+    │   ├── catalog.go            # Authoritative 26-binding Cloudflare catalog with Helm toggle & downstream metadata
     │   └── storage.go            # R2 backing bucket config (S3/MinIO/filesystem/memory) with secret sanitization
     ├── auth/
     │   ├── manager.go            # PBKDF2-SHA256 local users, RBAC (admin/developer/viewer), signed HttpOnly sessions, PATs
@@ -25,29 +26,46 @@ api/
     │   └── handlers.go           # /api/v1/auth/{providers,me,login,logout,users,tokens}
     ├── rpcclient/
     │   ├── client.go             # Erlang/OTP TCP {packet,4} JSON-RPC (:9090) & HTTP SSE (:8081) client
-    │   └── p4.go                 # Multi-POP, pop.lag_matrix, storage.backends, leader, version.publish, cron.upsert, KV/R2/D1/Queue/Analytics & R2 backing RPC
+    │   ├── p4.go                 # Multi-POP, pop.lag_matrix, storage.backends, leader, version.publish, cron.upsert, KV/R2/D1/Queue/Analytics & R2 backing RPC
+    │   └── p6.go                 # Phase 6 RPC: binding.catalog, native_binding.invoke, domain.*, route.pattern_*, route.match, scaling.*, metrics.*, cron.trigger
     ├── store/
     │   ├── store.go              # Pluggable Store interface, keep_bindings/inherit merge, SafeModuleKey, TailHub
+    │   ├── triggers.go           # Custom Domain hostname & wildcard Custom Route pattern validation/normalization
     │   ├── resources.go          # Native resource registry (KV, R2 + backing configs, D1, Queues, DO discovery, Assets) + version.publish
     │   ├── memory.go             # Thread-safe in-memory backend (standalone dev & tests) with optional RPC sync
-    │   └── k8s.go                # Kubernetes dynamic client (Worker & CustomBinding CRDs) + ConfigMap bundles + Secret secrets
+    │   └── k8s.go                # Kubernetes dynamic client (Worker & CustomBinding CRDs incl. customDomains/routes/scaling/placement) + ConfigMaps + Secrets
     ├── wrangler/
     │   ├── router.go             # /client/v4/* router, unified Bearer auth (OAuth/PAT/API token), Cloudflare v4 error codes
-    │   ├── multipart.go          # Multipart upload parser (all native bindings, migrations, unsafe.bindings, unsafe.metadata)
+    │   ├── multipart.go          # Multipart upload parser (all 26 bindings, routes, custom_domain, placement, scaling, migrations, unsafe.bindings)
     │   ├── handlers.go           # Auth, accounts, memberships, dual deploy paths, versions, deployments, secrets, delete, tails
+    │   ├── domains_routes.go     # Wrangler Custom Domains (/accounts/:a/workers/domains) & Custom Routes (/zones/:z/workers/routes)
     │   ├── native_bindings.go    # Wrangler KV, R2, D1, Durable Objects, Queues, Schedules, and Assets endpoints
     │   └── tail_ws.go            # Custom RFC 6455 WebSocket handler tolerating unmasked MASK=0 frames (trace-v1)
+    ├── grpcweb/
+    │   ├── workerdv1/management.pb.go  # Generated Proto3 Go types from proto/workerd/v1/management.proto
+    │   ├── codec.go              # Real 5-byte gRPC-Web frame encoder/decoder (0x00 data, 0x80 trailer), base64 -text, proto3 binary & camelCase/snake_case JSON
+    │   ├── server.go             # Zero-Envoy /grpc/workerd.v1.<Service>/<Method> dispatcher, CORS & Auth/RBAC middleware
+    │   ├── service_worker.go     # WorkerService (14 RPCs: CRUD, Settings, Scaling, Deployments, Rollback, Invoke, Metrics, Secrets, Logs)
+    │   ├── service_trigger.go    # TriggerService (9 RPCs: Custom Domains, Custom Routes, Cron Triggers)
+    │   ├── service_binding.go    # BindingService (7 RPCs: 26-Binding Catalog w/ Helm & downstream metadata, Worker Bindings, Custom Bindings)
+    │   ├── service_resource.go   # ResourceService (KV, R2 + backing, D1, DO, Queues, Analytics/SQL, Vectorize, Workflows, Secrets Store, Native Invoke)
+    │   ├── service_cluster.go    # ClusterService (GetClusters, GetClusterDetail, GetLagMatrix, TriggerSync, TriggerFailover, GetAnycastStatus)
+    │   └── service_platform.go   # PlatformService (Branding, AuthProviders, CurrentUser, Login/Logout, Users, PAT Tokens)
     ├── uiapi/
     │   ├── router.go             # /api/v1/* REST + SSE endpoints, AUTH_MODE + RBAC middleware, CORS, Static SPA server
+    │   ├── p6.go                 # Phase 6 REST compatibility (/api/v1/bindings/catalog, /api/v1/routes/table, /api/v1/workers/:name/{settings,scaling,domains,routes,metrics})
     │   ├── branding.go           # Public GET /api/v1/branding & admin-only PUT /api/v1/branding (data URI <= 512 KiB)
     │   ├── clusters.go           # Multi-region GET /api/v1/clusters, /api/v1/clusters/:popId, /api/v1/pop/lag aggregation
     │   ├── resources.go          # /api/v1/storage/backends & /api/v1/resources/{kv,r2(+backing),d1,do,queues,analytics}
     │   └── pop.go                # /api/v1/pop/{status,lag,peers,versions,kv/status,sync,failover}
     ├── anycast/
     │   ├── config.go             # Anycast VIPs, single domain, JSON or compact pipe-delimited ANYCAST_POPS parser
-    │   └── router.go             # Anycast Edge Router (East Main Ingress + Geo Worker Data Plane + active health & failover)
-    ├── gateway/gateway.go        # Edge HTTP Gateway (/w/:worker/* and <worker>.<PUBLIC_DOMAIN>) via ReverseProxy
-    └── server/server.go          # Top-level dispatcher combining Host Gateway, Probes, OAuth2, OIDC/SAML, Federation proxy, Tail WS, Wrangler, UI, Path Gateway, Static UI
+    │   └── router.go             # Anycast Edge Router (East Main Ingress incl. /grpc/* + Geo Worker Data Plane incl. Custom Domains & Wildcard Routes)
+    ├── gateway/
+    │   ├── gateway.go            # Edge HTTP Gateway via ReverseProxy with X-Workerd-Route-Match & isolate slot headers
+    │   ├── routing.go            # Exact precedence matcher: Custom Domain -> priority-sorted wildcard Custom Route -> subdomain -> /w/:worker/*
+    │   └── concurrency.go        # Live per-worker Isolate Concurrency Limiter, least-loaded slot routing, backpressure queue, p50/p95/p99 latency ring & scale events
+    └── server/server.go          # Top-level dispatcher combining Custom Domain/Route/Host Gateway, Probes, OAuth2, OIDC/SAML, Federation proxy, Tail WS, gRPC-Web, Wrangler, UI, Path Gateway, Static UI
 ```
 
 ---
@@ -56,16 +74,20 @@ api/
 
 Incoming requests on `:8787` (`API_PORT`) are dispatched in strict order:
 
-1. **Host-Based Edge Gateway**: If `PUBLIC_DOMAIN` (or `WORKERD_DOMAIN`) is set and `Host` matches `<worker>.<PUBLIC_DOMAIN>`, proxies directly to the Worker's upstream `workerd` endpoint.
+1. **Edge Gateway Host & Custom Route Matching** (strict precedence):
+   1. Exact Custom Domain (`spec.customDomains[].hostname`) -> stamps `X-Workerd-Route-Match: custom-domain:<hostname>`.
+   2. Priority-sorted wildcard Custom Route (`spec.routes[].pattern`, e.g., `*.example.com/api/*`) -> stamps `X-Workerd-Route-Match: route:<pattern>`.
+   3. Worker Subdomain (`<worker>.<PUBLIC_DOMAIN>`) -> stamps `X-Workerd-Route-Match: subdomain:<worker>`.
 2. **Probes**: `/healthz`, `/readyz` -> `200 {"ok": true, "backend": "...", "pop_id": "..."}`.
 3. **OAuth 2.0 + PKCE (`wrangler login` / `logout`)**: `/oauth2/{auth,consent,token,revoke}`.
 4. **Enterprise SSO**: `/auth/oidc/{login,callback}` and `/auth/saml/{metadata,login,acs}`.
 5. **Multi-POP Federation Proxy**: `/rpc/v1/federation/*` -> reverse-proxied to Erlang RPC HTTP `:8081` when `RPC_HTTP_URL` is configured.
 6. **Tail WebSocket**: `/ws/tail/:id` (and `/client/v4/tails/:id`) -> RFC 6455 `trace-v1` WebSocket stream.
-7. **Wrangler v4 API**: `/client/v4/*` -> Cloudflare v4 compatible API (honoring OAuth tokens `wkd_oa_*`, PATs `wkd_pat_*`, and static `API_TOKEN`).
-8. **Web UI API**: `/api/v1/*` -> REST & SSE endpoints for `ui/` (with `AUTH_MODE=disabled|optional|required` + RBAC + CORS).
-9. **Path-Based Edge Gateway**: `/w/:worker/*` -> strips `/w/:worker` prefix and proxies to the Worker's upstream `workerd` endpoint.
-10. **Static Web UI**: `/` -> serves `UI_DIST_DIR` with SPA `index.html` fallback.
+7. **Zero-Envoy gRPC-Web & Connect-Web Management API**: `/grpc/workerd.v1.<Service>/<Method>` -> all 6 management services (`WorkerService`, `TriggerService`, `BindingService`, `ResourceService`, `ClusterService`, `PlatformService`).
+8. **Wrangler v4 API**: `/client/v4/*` -> Cloudflare v4 compatible API (including Custom Domains `/accounts/:a/workers/domains` & Custom Routes `/zones/:z/workers/routes`).
+9. **Web UI REST & SSE API**: `/api/v1/*` -> backwards-compatible REST & SSE endpoints (including `/api/v1/bindings/catalog`, `/api/v1/routes/table`, and `/api/v1/workers/:name/{settings,scaling,domains,routes,metrics}`).
+10. **Path-Based Edge Gateway**: `/w/:worker/*` -> strips `/w/:worker` prefix and proxies to the Worker's upstream `workerd` endpoint.
+11. **Static Web UI**: `/` -> serves `UI_DIST_DIR` with SPA `index.html` fallback.
 
 ---
 
@@ -126,7 +148,38 @@ All endpoints were empirically verified against the real **`wrangler@4.171.1`** 
 
 ---
 
-## 5. Running & Testing Locally
+## 5. Phase 6: Zero-Envoy gRPC-Web API, Custom Domains/Routes & Isolate Concurrency
+
+### 5.1 Zero-Envoy gRPC-Web Management Server (`internal/grpcweb/`)
+- Mounted directly inside `workerd-api` (`:8787`) at `/grpc/workerd.v1.<Service>/<Method>` — **zero Envoy sidecar required** (see [GRPC_WEB.md](./GRPC_WEB.md)).
+- Implements all 6 services defined in [proto/workerd/v1/management.proto](../proto/workerd/v1/management.proto) with generated Proto3 Go types (`internal/grpcweb/workerdv1/management.pb.go`):
+  - **`WorkerService`**: `ListWorkers`, `GetWorker`, `DeployWorker`, `DeleteWorker`, `UpdateWorkerSettings`, `UpdateWorkerScaling`, `ListDeployments`, `RollbackDeployment`, `InvokeWorker`, `GetWorkerMetrics`, `ListWorkerSecrets`, `UpsertWorkerSecret`, `DeleteWorkerSecret`, `GetWorkerLogs`.
+  - **`TriggerService`**: `ListCustomDomains`, `AddCustomDomain`, `DeleteCustomDomain`, `ListCustomRoutes`, `AddCustomRoute`, `DeleteCustomRoute`, `ListCronTriggers`, `UpdateCronTriggers`, `TriggerCronNow`.
+  - **`BindingService`**: `ListBindingCatalog` (all 26 official Cloudflare bindings with live `BINDINGS_CONFIG_JSON` / `BINDING_<KEY_UPPER>_ENABLED` Helm toggles plus `requiresDownstream`, `downstreamConfigured`, `downstreamProvider`, and `downstreamHint` metadata), `ListWorkerBindings`, `UpdateWorkerBindings`, `ListCustomBindings`, `UpsertCustomBinding`, `DeleteCustomBinding`, `TestCustomBinding`.
+  - **`ResourceService`**: `GetStorageBackends`, KV CRUD/keys/values, R2 buckets + `ConfigureR2Backing` + objects, D1 CRUD + `QueryD1`, Durable Objects (`ListDurableObjectNamespaces` / `ListDurableObjects` + `InspectDurableObject`), Queues, Analytics + `QueryAnalyticsSQL`, Vectorize, Workflows, Secrets Store, and `InvokeNativeBinding`.
+  - **`ClusterService`**: `GetClusters`, `GetClusterDetail`, `GetLagMatrix`, `TriggerSync`, `TriggerFailover`, `GetAnycastStatus`.
+  - **`PlatformService`**: `GetBranding` (public), `UpdateBranding` (admin), `GetAuthProviders` (public), `GetCurrentUser` (public), `Login` (public), `Logout`, `ListUsers`/`CreateUser`/`UpdateUser`/`DeleteUser` (admin), `ListTokens`/`CreateToken`/`DeleteToken`.
+- **Wire Protocol Support**:
+  - `application/grpc-web+json` & `application/grpc-web-text+json` (5-byte length-prefixed `0x00` JSON data frame + `0x80` trailer frame; base64-encoded for `-text`; accepts both `camelCase` and `snake_case` input and emits deterministic `camelCase` JSON).
+  - `application/grpc-web+proto` & `application/grpc-web-text+proto` (real Proto3 binary wire format via `google.golang.org/protobuf` with 5-byte framing + `0x80` trailer frame).
+  - `application/json` (Connect-Web unary JSON fallback for `curl` debugging with `Grpc-Status` / `Grpc-Message` HTTP headers).
+- **CORS & Auth/RBAC**: Exposes `grpc-status, grpc-message, grpc-status-details-bin, x-grpc-web`; wires into `auth.Manager` (keeping `PlatformService/GetBranding`, `GetAuthProviders`, `GetCurrentUser`, and `Login` public even under `AUTH_MODE=required`).
+
+### 5.2 Custom Domains & Wildcard Custom Routes (Wrangler + Store + Gateway + Anycast)
+- **Wrangler v4 API (`internal/wrangler/domains_routes.go`)**:
+  - `GET/PUT/DELETE /client/v4/accounts/:a/workers/domains[ /records ][/:id]`
+  - `GET/POST/PUT/DELETE /client/v4/zones/:z/workers/routes[/:id]`
+  - Parses `routes[]`, `custom_domain`, `custom_domains[]`, `placement`, and `scaling` directly from Wrangler deploy multipart `metadata` JSON.
+- **Persistence (`internal/store/`)**: Both `MemoryStore` and `K8sStore` persist `customDomains[]`, `routes[]`, `scaling`, `placement`, `usageModel`, and `bindings` on the `Worker` CRD `spec` and sync changes to Erlang RPC (`domain.upsert`, `route.pattern_upsert`, `scaling.set_policy`).
+- **Anycast Router (`internal/anycast/router.go`)**: Syncs the live custom domain/route table from Primary Ingress (`GET /api/v1/routes/table`), routes Custom Domain and wildcard Custom Route traffic to the nearest healthy POP (with `X-Workerd-Route-Match` and cross-coast failover), and forwards `/grpc/*` to East Coast Primary Ingress with automatic failover.
+
+### 5.3 Live Per-Worker Isolate Concurrency Limiter & Metrics (`internal/gateway/concurrency.go`)
+- Instruments every proxied Worker request with per-worker atomic `inFlight` tracking, active/desired isolate pools, request/error counters, a 1024-sample `p50`/`p95`/`p99` latency ring buffer, 60-minute time-series buckets, and a bounded 50-entry `scaleEvents[]` log.
+- Enforces `maxRequestsPerIsolate` using least-loaded isolate slot routing (`X-Workerd-Isolate-Slot`, `X-Workerd-Active-Isolates`), automatic scale-up within `[minIsolates, maxIsolates]`, queueing/backpressure when saturated (returning `429 Too Many Requests` on context expiration), cooldown-protected scale-down (`scaleDownCooldownSeconds`), and asynchronous Erlang RPC `scaling.record_request` telemetry.
+
+---
+
+## 6. Running & Testing Locally
 
 ```bash
 # Run all unit, crypto (OIDC/SAML/OAuth2), Branding, Multi-Region Clusters, Anycast Router, K8s fake client, and real wrangler login E2E tests

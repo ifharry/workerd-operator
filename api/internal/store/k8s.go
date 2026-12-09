@@ -218,6 +218,8 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 			AccountID:   nonEmpty(req.AccountID, s.cfg.AccountID),
 			Tag:         strings.ReplaceAll(NewUUID(), "-", ""),
 			Phase:       "Deploying",
+			Placement:   "off",
+			Scaling:     model.DefaultIsolateScalingConfig(),
 			Subdomain:   model.SubdomainSettings{Enabled: true, PreviewsEnabled: true},
 			Settings:    model.ScriptSettings{TailConsumers: []map[string]any{}, Tags: []string{}},
 			TailEnabled: true,
@@ -265,8 +267,19 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 	w.MainModule = req.MainModule
 	w.CompatibilityDate = compatDate
 	w.CompatibilityFlags = nonNilStrings(req.CompatibilityFlags)
+	if req.Placement != "" {
+		w.Placement = req.Placement
+	}
+	if w.Placement == "" {
+		w.Placement = "off"
+	}
 	w.UsageModel = usageModel
 	w.Limits = req.Limits
+	if req.Scaling != nil {
+		w.Scaling = req.Scaling.Normalized(true)
+	} else if w.Scaling.MaxIsolates == 0 {
+		w.Scaling = model.DefaultIsolateScalingConfig()
+	}
 	w.Replicas = replicas
 	if req.Image != "" {
 		w.Image = req.Image
@@ -277,6 +290,57 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 	w.Bindings = mergedBindings
 	w.SecretNames = sortedKeys(updatedSecrets)
 	w.Annotations = annotations
+	if len(req.CustomDomains) > 0 {
+		for _, dom := range req.CustomDomains {
+			if norm, err := NormalizeHostname(dom.Hostname); err == nil {
+				dom.Hostname = norm
+				dom.WorkerName = req.Name
+				if dom.ID == "" {
+					dom.ID = "dom-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+				}
+				if dom.ZoneName == "" {
+					dom.ZoneName = inferZoneFromHostOrPattern(norm)
+				}
+				if dom.Status == "" {
+					dom.Status = "active"
+				}
+				if dom.CreatedAt.IsZero() {
+					dom.CreatedAt = now
+				}
+				upsertDomainSlice(&w.CustomDomains, dom)
+			}
+		}
+	}
+	if len(req.Routes) > 0 {
+		for _, rt := range req.Routes {
+			if norm, err := NormalizeRoutePattern(rt.Pattern); err == nil {
+				rt.Pattern = norm
+				rt.WorkerName = req.Name
+				if rt.ID == "" {
+					rt.ID = "rt-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+				}
+				if rt.ZoneName == "" {
+					rt.ZoneName = inferZoneFromHostOrPattern(norm)
+				}
+				if rt.Priority == 0 {
+					rt.Priority = 100
+				}
+				if rt.CreatedAt.IsZero() {
+					rt.CreatedAt = now
+				}
+				upsertRouteSlice(&w.Routes, rt)
+			}
+		}
+	}
+	if len(req.Crons) > 0 {
+		scheds := make([]model.Schedule, 0, len(req.Crons))
+		for _, c := range req.Crons {
+			if strings.TrimSpace(c) != "" {
+				scheds = append(scheds, model.Schedule{Cron: strings.TrimSpace(c), CreatedOn: now})
+			}
+		}
+		w.Schedules = scheds
+	}
 	if req.Migrations != nil {
 		w.Migrations = req.Migrations
 	}
@@ -304,6 +368,7 @@ func (s *K8sStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*mod
 		return nil, nil, nil, err
 	}
 	s.resources.TrackBindings(w.Name, w.Bindings)
+	s.syncTriggersAndScalingToRPC(ctx, w)
 	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, w, false)
 	return w, &ver, &dep, nil
 }
@@ -496,6 +561,316 @@ func (s *K8sStore) UpdateScriptSettings(ctx context.Context, name string, settin
 	}
 	cp := w.Settings
 	return &cp, nil
+}
+
+func (s *K8sStore) UpdateWorkerSettings(ctx context.Context, name string, patch model.WorkerSettingsPatch) (*model.Worker, error) {
+	w, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	applyWorkerSettingsPatch(w, patch)
+	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+name, "worker-secrets-"+name); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+func (s *K8sStore) UpdateWorkerScaling(ctx context.Context, name string, scaling model.IsolateScalingConfig, hasExplicitMin bool) (*model.IsolateScalingConfig, error) {
+	w, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	norm := scaling.Normalized(hasExplicitMin)
+	w.Scaling = norm
+	if norm.MinIsolates > 0 && w.Replicas < norm.MinIsolates {
+		w.Replicas = norm.MinIsolates
+	}
+	if norm.MaxIsolates > 0 && w.Replicas > norm.MaxIsolates {
+		w.Replicas = norm.MaxIsolates
+	}
+	w.UpdatedAt = time.Now().UTC()
+	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+name, "worker-secrets-"+name); err != nil {
+		return nil, err
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.ScalingSetPolicy(ctx, name, norm)
+	}
+	cp := norm
+	return &cp, nil
+}
+
+func (s *K8sStore) UpdateWorkerBindings(ctx context.Context, name string, bindings []model.Binding) ([]model.Binding, error) {
+	w, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	existingSecrets, _ := s.readSecretMap(ctx, name)
+	merged, updatedSecrets := MergeBindings(w.Bindings, existingSecrets, bindings, nil)
+	if err := s.upsertSecretMap(ctx, "worker-secrets-"+name, name, updatedSecrets); err != nil {
+		return nil, err
+	}
+	w.Bindings = merged
+	w.SecretNames = sortedKeys(updatedSecrets)
+	w.UpdatedAt = time.Now().UTC()
+	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+name, "worker-secrets-"+name); err != nil {
+		return nil, err
+	}
+	s.resources.TrackBindings(w.Name, w.Bindings)
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, w, false)
+	return merged, nil
+}
+
+func (s *K8sStore) RollbackDeployment(ctx context.Context, name, versionID, message, authorEmail string) (*model.Worker, *model.WorkerDeployment, error) {
+	w, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	found := false
+	for _, v := range w.Versions {
+		if v.ID == versionID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, nil, ErrNotFound
+	}
+	ann := map[string]string{"workers/triggered_by": "rollback"}
+	if strings.TrimSpace(message) != "" {
+		ann["workers/message"] = strings.TrimSpace(message)
+	}
+	dep, err := s.CreateDeployment(ctx, name, "percentage", []model.DeploymentVersion{{VersionID: versionID, Percentage: 100}}, ann, authorEmail)
+	if err != nil {
+		return nil, nil, err
+	}
+	updated, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return updated, dep, nil
+}
+
+func (s *K8sStore) ListCustomDomains(ctx context.Context, workerName string) ([]model.CustomDomain, error) {
+	out := make([]model.CustomDomain, 0)
+	if workerName != "" {
+		w, err := s.GetWorker(ctx, workerName)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w.CustomDomains...)
+	} else {
+		workers, err := s.ListWorkers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range workers {
+			out = append(out, w.CustomDomains...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
+	return out, nil
+}
+
+func (s *K8sStore) AddCustomDomain(ctx context.Context, dom model.CustomDomain) (*model.CustomDomain, error) {
+	host, err := NormalizeHostname(dom.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	w, err := s.GetWorker(ctx, dom.WorkerName)
+	if err != nil {
+		return nil, err
+	}
+	all, _ := s.ListWorkers(ctx)
+	for _, other := range all {
+		if other.Name == dom.WorkerName {
+			continue
+		}
+		for i, existing := range other.CustomDomains {
+			if existing.Hostname == host {
+				if !dom.OverrideExistingDNS {
+					return nil, ErrAlreadyExists
+				}
+				other.CustomDomains = append(other.CustomDomains[:i], other.CustomDomains[i+1:]...)
+				_ = s.upsertWorkerCR(ctx, other, "worker-bundle-"+other.Name, "worker-secrets-"+other.Name)
+				break
+			}
+		}
+	}
+	now := time.Now().UTC()
+	dom.Hostname = host
+	if dom.ID == "" {
+		dom.ID = "dom-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+	}
+	if dom.ZoneName == "" {
+		dom.ZoneName = inferZoneFromHostOrPattern(host)
+	}
+	if dom.Status == "" {
+		dom.Status = "active"
+	}
+	dom.CreatedAt = now
+	upsertDomainSlice(&w.CustomDomains, dom)
+	w.UpdatedAt = now
+	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+w.Name, "worker-secrets-"+w.Name); err != nil {
+		return nil, err
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.DomainUpsert(ctx, dom, w.Namespace)
+	}
+	cp := dom
+	return &cp, nil
+}
+
+func (s *K8sStore) DeleteCustomDomain(ctx context.Context, workerName, hostnameOrID string) error {
+	target := strings.ToLower(strings.TrimSpace(hostnameOrID))
+	var workers []*model.Worker
+	if workerName != "" {
+		w, err := s.GetWorker(ctx, workerName)
+		if err != nil {
+			return err
+		}
+		workers = []*model.Worker{w}
+	} else {
+		var err error
+		workers, err = s.ListWorkers(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	for _, w := range workers {
+		for i, d := range w.CustomDomains {
+			if strings.EqualFold(d.Hostname, target) || strings.EqualFold(d.ID, target) {
+				deletedHost := d.Hostname
+				w.CustomDomains = append(w.CustomDomains[:i], w.CustomDomains[i+1:]...)
+				w.UpdatedAt = time.Now().UTC()
+				if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+w.Name, "worker-secrets-"+w.Name); err != nil {
+					return err
+				}
+				if s.rpc != nil && s.rpc.Configured() {
+					_ = s.rpc.DomainDelete(ctx, w.Name, deletedHost)
+				}
+				return nil
+			}
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *K8sStore) ListCustomRoutes(ctx context.Context, workerName string) ([]model.CustomRoute, error) {
+	out := make([]model.CustomRoute, 0)
+	if workerName != "" {
+		w, err := s.GetWorker(ctx, workerName)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w.Routes...)
+	} else {
+		workers, err := s.ListWorkers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range workers {
+			out = append(out, w.Routes...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].Pattern < out[j].Pattern
+	})
+	return out, nil
+}
+
+func (s *K8sStore) AddCustomRoute(ctx context.Context, rt model.CustomRoute) (*model.CustomRoute, error) {
+	pat, err := NormalizeRoutePattern(rt.Pattern)
+	if err != nil {
+		return nil, err
+	}
+	w, err := s.GetWorker(ctx, rt.WorkerName)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	rt.Pattern = pat
+	if rt.ID == "" {
+		rt.ID = "rt-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+	}
+	if rt.ZoneName == "" {
+		rt.ZoneName = inferZoneFromHostOrPattern(pat)
+	}
+	if rt.Priority == 0 {
+		rt.Priority = 100
+	}
+	rt.CreatedAt = now
+	upsertRouteSlice(&w.Routes, rt)
+	w.UpdatedAt = now
+	if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+w.Name, "worker-secrets-"+w.Name); err != nil {
+		return nil, err
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.RoutePatternUpsert(ctx, rt, w.Namespace)
+	}
+	cp := rt
+	return &cp, nil
+}
+
+func (s *K8sStore) DeleteCustomRoute(ctx context.Context, workerName, idOrPattern string) error {
+	target := strings.TrimSpace(idOrPattern)
+	var workers []*model.Worker
+	if workerName != "" {
+		w, err := s.GetWorker(ctx, workerName)
+		if err != nil {
+			return err
+		}
+		workers = []*model.Worker{w}
+	} else {
+		var err error
+		workers, err = s.ListWorkers(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	for _, w := range workers {
+		for i, rt := range w.Routes {
+			if rt.ID == target || strings.EqualFold(rt.Pattern, target) {
+				deletedID, deletedPattern := rt.ID, rt.Pattern
+				w.Routes = append(w.Routes[:i], w.Routes[i+1:]...)
+				w.UpdatedAt = time.Now().UTC()
+				if err := s.upsertWorkerCR(ctx, w, "worker-bundle-"+w.Name, "worker-secrets-"+w.Name); err != nil {
+					return err
+				}
+				if s.rpc != nil && s.rpc.Configured() {
+					_ = s.rpc.RoutePatternDelete(ctx, w.Name, deletedID, deletedPattern)
+				}
+				return nil
+			}
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *K8sStore) syncTriggersAndScalingToRPC(ctx context.Context, w *model.Worker) {
+	if s.rpc == nil || !s.rpc.Configured() || w == nil {
+		return
+	}
+	if w.Scaling.MaxIsolates > 0 {
+		_ = s.rpc.ScalingSetPolicy(ctx, w.Name, w.Scaling)
+	}
+	for _, dom := range w.CustomDomains {
+		_ = s.rpc.DomainUpsert(ctx, dom, w.Namespace)
+	}
+	for _, rt := range w.Routes {
+		_ = s.rpc.RoutePatternUpsert(ctx, rt, w.Namespace)
+	}
+	if len(w.Schedules) > 0 {
+		crons := make([]string, 0, len(w.Schedules))
+		for _, sc := range w.Schedules {
+			if sc.Cron != "" {
+				crons = append(crons, sc.Cron)
+			}
+		}
+		_ = s.rpc.CronUpsert(ctx, w.Name, w.Namespace, crons)
+	}
 }
 
 func (s *K8sStore) UpdateWorkerSubdomain(ctx context.Context, name string, sub model.SubdomainSettings) (*model.SubdomainSettings, error) {
@@ -1064,6 +1439,57 @@ func workerToUnstructured(w *model.Worker, ns, bundleCMName, secretName string) 
 	if len(crons) > 0 {
 		spec["crons"] = crons
 	}
+	if w.Placement != "" {
+		spec["placement"] = map[string]any{"mode": w.Placement}
+	}
+	if w.UsageModel != "" {
+		spec["usageModel"] = w.UsageModel
+	}
+	if w.Scaling.MaxIsolates > 0 || w.Scaling.MaxRequestsPerIsolate > 0 {
+		spec["scaling"] = map[string]any{
+			"minIsolates":              int64(w.Scaling.MinIsolates),
+			"maxIsolates":              int64(w.Scaling.MaxIsolates),
+			"maxRequestsPerIsolate":    int64(w.Scaling.MaxRequestsPerIsolate),
+			"scaleUpThresholdPct":      int64(w.Scaling.ScaleUpThresholdPct),
+			"scaleDownCooldownSeconds": int64(w.Scaling.ScaleDownCooldownSeconds),
+			"targetConcurrency":        int64(w.Scaling.TargetConcurrency),
+		}
+	}
+	if len(w.CustomDomains) > 0 {
+		doms := make([]any, 0, len(w.CustomDomains))
+		for _, d := range w.CustomDomains {
+			item := map[string]any{
+				"id":                  d.ID,
+				"hostname":            d.Hostname,
+				"zoneName":            d.ZoneName,
+				"tlsSecretRef":        d.TLSSecretRef,
+				"overrideExistingDNS": d.OverrideExistingDNS,
+				"status":              d.Status,
+			}
+			if !d.CreatedAt.IsZero() {
+				item["createdAt"] = d.CreatedAt.UTC().Format(time.RFC3339)
+			}
+			doms = append(doms, item)
+		}
+		spec["customDomains"] = doms
+	}
+	if len(w.Routes) > 0 {
+		rts := make([]any, 0, len(w.Routes))
+		for _, rt := range w.Routes {
+			item := map[string]any{
+				"id":           rt.ID,
+				"pattern":      rt.Pattern,
+				"zoneName":     rt.ZoneName,
+				"priority":     int64(rt.Priority),
+				"customDomain": rt.CustomDomain,
+			}
+			if !rt.CreatedAt.IsZero() {
+				item["createdAt"] = rt.CreatedAt.UTC().Format(time.RFC3339)
+			}
+			rts = append(rts, item)
+		}
+		spec["routes"] = rts
+	}
 	if w.SourcePOP != "" {
 		spec["sourcePOP"] = w.SourcePOP
 	}
@@ -1107,7 +1533,9 @@ func (s *K8sStore) workerFromUnstructured(u *unstructured.Unstructured) *model.W
 		Replicas:           int(intField(spec, "replicas", 1)),
 		Image:              strField(spec, "image"),
 		ActiveVersionID:    strField(spec, "activeVersionId"),
-		UsageModel:         "standard",
+		Placement:          "off",
+		UsageModel:         nonEmpty(strField(spec, "usageModel"), "standard"),
+		Scaling:            model.DefaultIsolateScalingConfig(),
 		Subdomain: model.SubdomainSettings{
 			Enabled:         boolField(spec, "subdomainEnabled", true),
 			PreviewsEnabled: boolField(spec, "subdomainEnabled", true),
@@ -1210,6 +1638,73 @@ func (s *K8sStore) workerFromUnstructured(u *unstructured.Unstructured) *model.W
 		}
 	}
 	w.SourcePOP = strField(spec, "sourcePOP")
+	if pm, ok := spec["placement"].(map[string]any); ok {
+		if m := strField(pm, "mode"); m != "" {
+			w.Placement = m
+		}
+	} else if ps := strField(spec, "placement"); ps != "" {
+		w.Placement = ps
+	}
+	if sm, ok := spec["scaling"].(map[string]any); ok {
+		_, hasMin := sm["minIsolates"]
+		w.Scaling = model.IsolateScalingConfig{
+			MinIsolates:              int(intField(sm, "minIsolates", 1)),
+			MaxIsolates:              int(intField(sm, "maxIsolates", 10)),
+			MaxRequestsPerIsolate:    int(intField(sm, "maxRequestsPerIsolate", 100)),
+			ScaleUpThresholdPct:      int(intField(sm, "scaleUpThresholdPct", 75)),
+			ScaleDownCooldownSeconds: int(intField(sm, "scaleDownCooldownSeconds", 60)),
+			TargetConcurrency:        int(intField(sm, "targetConcurrency", 0)),
+		}.Normalized(hasMin)
+	}
+	if rawDoms, ok := spec["customDomains"].([]any); ok {
+		for _, rd := range rawDoms {
+			dm, ok := rd.(map[string]any)
+			if !ok {
+				continue
+			}
+			dom := model.CustomDomain{
+				ID:                  nonEmpty(strField(dm, "id"), "dom-"+strField(dm, "hostname")),
+				WorkerName:          w.Name,
+				Hostname:            strField(dm, "hostname"),
+				ZoneName:            strField(dm, "zoneName"),
+				TLSSecretRef:        strField(dm, "tlsSecretRef"),
+				OverrideExistingDNS: boolField(dm, "overrideExistingDNS", false),
+				Status:              nonEmpty(strField(dm, "status"), "active"),
+			}
+			if ts := strField(dm, "createdAt"); ts != "" {
+				if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
+					dom.CreatedAt = parsed
+				}
+			}
+			if dom.Hostname != "" {
+				w.CustomDomains = append(w.CustomDomains, dom)
+			}
+		}
+	}
+	if rawRoutes, ok := spec["routes"].([]any); ok {
+		for _, rr := range rawRoutes {
+			rm, ok := rr.(map[string]any)
+			if !ok {
+				continue
+			}
+			rt := model.CustomRoute{
+				ID:           nonEmpty(strField(rm, "id"), "rt-"+strField(rm, "pattern")),
+				WorkerName:   w.Name,
+				Pattern:      strField(rm, "pattern"),
+				ZoneName:     strField(rm, "zoneName"),
+				Priority:     int(intField(rm, "priority", 100)),
+				CustomDomain: boolField(rm, "customDomain", false),
+			}
+			if ts := strField(rm, "createdAt"); ts != "" {
+				if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
+					rt.CreatedAt = parsed
+				}
+			}
+			if rt.Pattern != "" {
+				w.Routes = append(w.Routes, rt)
+			}
+		}
+	}
 	if raw := ann[annUnsafeMeta]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &w.UnsafeMetadata)
 	}

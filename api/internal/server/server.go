@@ -10,14 +10,16 @@ import (
 	"github.com/ifharry/workerd-operator/api/internal/auth"
 	"github.com/ifharry/workerd-operator/api/internal/config"
 	"github.com/ifharry/workerd-operator/api/internal/gateway"
+	"github.com/ifharry/workerd-operator/api/internal/grpcweb"
 	"github.com/ifharry/workerd-operator/api/internal/rpcclient"
 	"github.com/ifharry/workerd-operator/api/internal/store"
 	"github.com/ifharry/workerd-operator/api/internal/uiapi"
 	"github.com/ifharry/workerd-operator/api/internal/wrangler"
 )
 
-// Server combines the Wrangler v4 API, OAuth 2.0 + PKCE, OIDC/SAML SSO, Web UI REST/SSE API,
-// Multi-POP federation proxy, Edge HTTP Gateway, unmasked-frame-tolerant Tail WebSocket, and Static UI.
+// Server combines the Zero-Envoy gRPC-Web Management API, Wrangler v4 API, OAuth 2.0 + PKCE,
+// OIDC/SAML SSO, Web UI REST/SSE API, Multi-POP federation proxy, Custom Domain/Route Edge Gateway,
+// unmasked-frame-tolerant Tail WebSocket, and Static UI.
 type Server struct {
 	cfg      config.Config
 	store    store.Store
@@ -25,6 +27,7 @@ type Server struct {
 	auth     *auth.Manager
 	wrangler *wrangler.Handler
 	ui       *uiapi.Handler
+	grpc     *grpcweb.Handler
 	gateway  *gateway.Gateway
 	staticUI http.Handler
 	fedProxy *httputil.ReverseProxy
@@ -44,17 +47,24 @@ func NewWithAuth(cfg config.Config, st store.Store, rpc *rpcclient.Client, authM
 			fedProxy = httputil.NewSingleHostReverseProxy(target)
 		}
 	}
+	uiHandler := uiapi.NewHandler(cfg, st, rpc, gw, authMgr)
 	return &Server{
 		cfg:      cfg,
 		store:    st,
 		rpc:      rpc,
 		auth:     authMgr,
 		wrangler: wrangler.NewHandler(cfg, st, rpc, authMgr),
-		ui:       uiapi.NewHandler(cfg, st, rpc, gw, authMgr),
+		ui:       uiHandler,
+		grpc:     grpcweb.NewHandler(cfg, st, rpc, gw, authMgr, uiHandler),
 		gateway:  gw,
 		staticUI: uiapi.StaticUIHandler(cfg.UIDistDir),
 		fedProxy: fedProxy,
 	}
+}
+
+// Gateway returns the Server's Edge HTTP Gateway (useful for tests & concurrency metrics).
+func (s *Server) Gateway() *gateway.Gateway {
+	return s.gateway
 }
 
 // Auth returns the Server's Auth Manager (useful for tests).
@@ -64,9 +74,10 @@ func (s *Server) Auth() *auth.Manager {
 
 // ServeHTTP dispatches incoming HTTP/WebSocket traffic across all subsystems.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// 1. Host-based Edge Gateway: <worker>.<PUBLIC_DOMAIN>
-	if workerName, ok := s.gateway.MatchHost(r.Host); ok {
-		s.gateway.ServeHostRoute(w, r, workerName)
+	// 1. Edge Gateway Host & Custom Route matching (exact precedence):
+	//    Custom Domain -> Priority-sorted wildcard Custom Route -> <worker>.<PUBLIC_DOMAIN>
+	if match, ok := s.gateway.MatchRequest(r.Context(), r.Host, r.URL.Path); ok {
+		s.gateway.ServeMatchedRoute(w, r, match)
 		return
 	}
 
@@ -113,24 +124,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 7. Wrangler v4-compatible Cloudflare API (/client/v4/*)
+	// 7. Zero-Envoy gRPC-Web & Connect-Web Management API (/grpc/workerd.v1.<Service>/<Method>)
+	if strings.HasPrefix(p, "/grpc/") {
+		s.grpc.ServeHTTP(w, r)
+		return
+	}
+
+	// 8. Wrangler v4-compatible Cloudflare API (/client/v4/*)
 	if p == "/client/v4" || strings.HasPrefix(p, "/client/v4/") {
 		s.wrangler.ServeHTTP(w, r)
 		return
 	}
 
-	// 8. Web UI REST & SSE API (/api/v1/*)
+	// 9. Web UI REST & SSE API (/api/v1/*)
 	if p == "/api/v1" || strings.HasPrefix(p, "/api/v1/") {
 		s.ui.ServeHTTP(w, r)
 		return
 	}
 
-	// 9. Path-based Edge Gateway (/w/:worker/*)
+	// 10. Path-based Edge Gateway (/w/:worker/*)
 	if strings.HasPrefix(p, "/w/") {
 		s.gateway.ServePathRoute(w, r)
 		return
 	}
 
-	// 10. Static Web UI SPA
+	// 11. Static Web UI SPA
 	s.staticUI.ServeHTTP(w, r)
 }

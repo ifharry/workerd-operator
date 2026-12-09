@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
@@ -50,6 +51,9 @@ type Config struct {
 	BrandDomain      string
 	BrandAccentColor string
 	BrandSupportURL  string
+
+	// Phase 6: 26-Binding Feature Toggle Config (BINDINGS_CONFIG_JSON + BINDING_<KEY>_ENABLED)
+	BindingsEnabled map[string]bool
 
 	// Phase 4: Authentication & OAuth 2.0
 	AuthMode              string // "disabled" | "optional" | "required"
@@ -241,6 +245,8 @@ func LoadFromEnv() Config {
 		BrandAccentColor: envOrDefault("BRAND_ACCENT_COLOR", "#F6821F"),
 		BrandSupportURL:  strings.TrimSpace(os.Getenv("BRAND_SUPPORT_URL")),
 
+		BindingsEnabled: ParseBindingsConfig(os.Getenv("BINDINGS_CONFIG_JSON")),
+
 		AuthMode:              authMode,
 		AuthAdminUser:         envOrDefault("AUTH_ADMIN_USER", "admin"),
 		AuthAdminEmail:        envOrDefault("AUTH_ADMIN_EMAIL", "admin@workerd.local"),
@@ -368,4 +374,72 @@ func InferCoast(popID, region string) string {
 	default:
 		return ""
 	}
+}
+
+// ParseBindingsConfig parses BINDINGS_CONFIG_JSON of the form
+// {"ai":{"enabled":true},"stream":{"enabled":false}} or {"stream":false}.
+func ParseBindingsConfig(raw string) map[string]bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(parsed))
+	for k, v := range parsed {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			continue
+		}
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			out[key] = b
+			continue
+		}
+		var obj struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(v, &obj); err == nil && obj.Enabled != nil {
+			out[key] = *obj.Enabled
+		}
+	}
+	return out
+}
+
+// IsBindingEnabled reports whether the given canonical Cloudflare binding key (e.g. "ai", "vectorize")
+// is enabled according to per-binding env override (BINDING_<KEY_UPPER>_ENABLED),
+// BINDINGS_CONFIG_JSON, and Config.BindingsEnabled. Defaults to true when unspecified.
+func (c Config) IsBindingEnabled(key string) bool {
+	norm := strings.ToLower(strings.TrimSpace(key))
+	if norm == "" {
+		return true
+	}
+	// 1. Highest precedence: per-binding env var BINDING_<KEY_UPPER>_ENABLED=true|false
+	envKey := "BINDING_" + strings.ToUpper(strings.ReplaceAll(norm, "-", "_")) + "_ENABLED"
+	if raw, ok := os.LookupEnv(envKey); ok {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "false" || v == "0" || v == "no" || v == "off" {
+			return false
+		}
+		if v == "true" || v == "1" || v == "yes" || v == "on" {
+			return true
+		}
+	}
+	// 2. Explicit map on Config
+	if c.BindingsEnabled != nil {
+		if enabled, ok := c.BindingsEnabled[norm]; ok {
+			return enabled
+		}
+	}
+	// 3. Fallback dynamic lookup of BINDINGS_CONFIG_JSON if Config wasn't loaded via LoadFromEnv
+	if raw := strings.TrimSpace(os.Getenv("BINDINGS_CONFIG_JSON")); raw != "" {
+		if m := ParseBindingsConfig(raw); m != nil {
+			if enabled, ok := m[norm]; ok {
+				return enabled
+			}
+		}
+	}
+	return true
 }

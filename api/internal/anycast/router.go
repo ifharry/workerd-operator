@@ -14,6 +14,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ifharry/workerd-operator/api/internal/gateway"
+	"github.com/ifharry/workerd-operator/api/internal/model"
 )
 
 const routingPolicyName = "geo-nearest-with-primary-ingress"
@@ -76,9 +79,10 @@ func (p *popState) markWorkerdUnhealthy(errMsg string) {
 }
 
 // Router is a production-clean Go reverse proxy and Anycast VIP edge router.
-// Control-plane & Web UI traffic always routes to the primary_ingress POP (East Coast)
-// with automatic failover; Worker data-plane traffic (/w/:worker/* or <worker>.<domain>)
-// routes to the nearest healthy POP by override, X-Client-Region/Coast, IP CIDR, or lowest RTT.
+// Control-plane, gRPC-Web (/grpc/*), & Web UI traffic always routes to the primary_ingress POP (East Coast)
+// with automatic failover; Worker data-plane traffic (Custom Domains, Custom Routes,
+// <worker>.<domain>, or /w/:worker/*) routes to the nearest healthy POP by override,
+// X-Client-Region/Coast, IP CIDR, or lowest RTT.
 type Router struct {
 	cfg           Config
 	pops          []*popState
@@ -86,6 +90,49 @@ type Router struct {
 	transport     *http.Transport
 	healthClient  *http.Client
 	failoverCount atomic.Int64
+
+	routeMu       sync.RWMutex
+	customDomains []model.CustomDomain
+	customRoutes  []model.CustomRoute
+}
+
+// SetCustomRoutes configures the live Custom Domains and wildcard Custom Routes table
+// used by the Anycast router to dispatch custom-domain and wildcard-route traffic to edge POPs.
+func (rt *Router) SetCustomRoutes(domains []model.CustomDomain, routes []model.CustomRoute) {
+	rt.routeMu.Lock()
+	rt.customDomains = append([]model.CustomDomain(nil), domains...)
+	rt.customRoutes = append([]model.CustomRoute(nil), routes...)
+	rt.routeMu.Unlock()
+}
+
+// syncCustomRoutes fetches the latest Custom Domains and Custom Routes from the healthy
+// control-plane POP's GET /api/v1/routes/table endpoint (best-effort).
+func (rt *Router) syncCustomRoutes(ctx context.Context) {
+	pop, _ := rt.selectControlPlanePOP(nil)
+	if pop == nil || pop.apiURL == nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, rt.cfg.HealthTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(syncCtx, http.MethodGet, strings.TrimRight(pop.apiURL.String(), "/")+"/api/v1/routes/table", nil)
+	if err != nil {
+		return
+	}
+	resp, err := rt.healthClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	var payload struct {
+		Domains []model.CustomDomain `json:"domains"`
+		Routes  []model.CustomRoute  `json:"routes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err == nil {
+		rt.SetCustomRoutes(payload.Domains, payload.Routes)
+	}
 }
 
 // NewRouter constructs a Router from Config and initializes parsed POP targets.
@@ -191,7 +238,7 @@ func (rt *Router) Start(ctx context.Context) {
 }
 
 // CheckAll actively checks every POP's /api/v1/health endpoint (measuring live RTT) and
-// workerd TCP reachability concurrently.
+// workerd TCP reachability concurrently, and refreshes custom domain/route tables.
 func (rt *Router) CheckAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, p := range rt.pops {
@@ -202,6 +249,7 @@ func (rt *Router) CheckAll(ctx context.Context) {
 		}(p)
 	}
 	wg.Wait()
+	rt.syncCustomRoutes(ctx)
 }
 
 func (rt *Router) checkPOP(ctx context.Context, p *popState) {
@@ -288,30 +336,58 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Classify Worker Data Plane vs Control Plane / Main Ingress.
-	if workerName, forwardPath, isHostRoute, ok := rt.matchDataPlane(r); ok {
-		rt.serveDataPlane(w, r, workerName, forwardPath, isHostRoute)
+	// Explicit control-plane paths on the platform entrypoint (including gRPC-Web /grpc/*)
+	// always route to East Coast Main Ingress unless matched by a dedicated Custom Domain/Route.
+	if workerName, forwardPath, routeMatch, isHostRoute, ok := rt.matchDataPlane(r); ok {
+		rt.serveDataPlane(w, r, workerName, forwardPath, routeMatch, isHostRoute)
 		return
 	}
 
 	rt.serveControlPlane(w, r)
 }
 
-func (rt *Router) matchDataPlane(r *http.Request) (workerName, forwardPath string, isHostRoute, ok bool) {
-	// 1. Host-based single global domain: <worker>.<ANYCAST_DOMAIN>
+func isControlPlanePath(p string) bool {
+	return p == "/grpc" || strings.HasPrefix(p, "/grpc/") ||
+		p == "/api/v1" || strings.HasPrefix(p, "/api/v1/") ||
+		p == "/client/v4" || strings.HasPrefix(p, "/client/v4/") ||
+		strings.HasPrefix(p, "/oauth2/") ||
+		strings.HasPrefix(p, "/auth/") ||
+		strings.HasPrefix(p, "/ws/") ||
+		strings.HasPrefix(p, "/rpc/v1/federation/") ||
+		p == "/healthz" || p == "/readyz"
+}
+
+func (rt *Router) matchDataPlane(r *http.Request) (workerName, forwardPath, routeMatch string, isHostRoute, ok bool) {
+	// 1 & 2. Exact Custom Domain -> Priority-sorted wildcard Custom Route (docs/PROTOCOL.md §11.2)
+	rt.routeMu.RLock()
+	domains := rt.customDomains
+	routes := rt.customRoutes
+	rt.routeMu.RUnlock()
+	if len(domains) > 0 || len(routes) > 0 {
+		if m, matched := gateway.MatchCustomDomainOrRoute(domains, routes, r.Host, r.URL.Path); matched {
+			return m.WorkerName, m.ForwardPath, m.MatchHeader, true, true
+		}
+	}
+
+	// Never treat explicit management / gRPC-Web control-plane paths on platform hosts as worker data plane.
+	if isControlPlanePath(r.URL.Path) {
+		return "", "", "", false, false
+	}
+
+	// 3. Host-based single global domain: <worker>.<ANYCAST_DOMAIN>
 	if wName, matched := rt.MatchWorkerHost(r.Host); matched {
 		p := r.URL.Path
 		if p == "" {
 			p = "/"
 		}
-		return wName, p, true, true
+		return wName, p, "subdomain:" + wName, true, true
 	}
 
-	// 2. Path-based worker data plane: /w/:worker/*
+	// 4. Path-based worker data plane: /w/:worker/*
 	if strings.HasPrefix(r.URL.Path, "/w/") {
 		trimmed := strings.TrimPrefix(r.URL.Path, "/w/")
 		if trimmed == "" {
-			return "", "", false, false
+			return "", "", "", false, false
 		}
 		if idx := strings.IndexByte(trimmed, '/'); idx >= 0 {
 			workerName = trimmed[:idx]
@@ -321,10 +397,10 @@ func (rt *Router) matchDataPlane(r *http.Request) (workerName, forwardPath strin
 			forwardPath = "/"
 		}
 		if workerName != "" {
-			return workerName, forwardPath, false, true
+			return workerName, forwardPath, "path:/w/" + workerName, false, true
 		}
 	}
-	return "", "", false, false
+	return "", "", "", false, false
 }
 
 // MatchWorkerHost checks whether Host matches <worker>.<ANYCAST_DOMAIN>.
@@ -413,16 +489,16 @@ func (rt *Router) proxyControlPlane(w http.ResponseWriter, r *http.Request, pop 
 	proxy.ServeHTTP(w, r)
 }
 
-func (rt *Router) serveDataPlane(w http.ResponseWriter, r *http.Request, workerName, forwardPath string, isHostRoute bool) {
+func (rt *Router) serveDataPlane(w http.ResponseWriter, r *http.Request, workerName, forwardPath, routeMatch string, isHostRoute bool) {
 	selected, failover := rt.selectDataPlanePOP(r, nil)
 	if selected == nil {
 		rt.writeNoHealthyPOP(w, "all edge POPs are unreachable")
 		return
 	}
-	rt.proxyDataPlane(w, r, selected, workerName, forwardPath, isHostRoute, failover, false)
+	rt.proxyDataPlane(w, r, selected, workerName, forwardPath, routeMatch, isHostRoute, failover, false)
 }
 
-func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *popState, workerName, forwardPath string, isHostRoute, failover, retried bool) {
+func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *popState, workerName, forwardPath, routeMatch string, isHostRoute, failover, retried bool) {
 	pop.requests.Add(1)
 	if failover {
 		rt.failoverCount.Add(1)
@@ -460,6 +536,9 @@ func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *po
 			}
 			outReq.Header.Set("X-Forwarded-Proto", origProto)
 			outReq.Header.Set("X-Workerd-Worker", workerName)
+			if routeMatch != "" {
+				outReq.Header.Set("X-Workerd-Route-Match", routeMatch)
+			}
 			outReq.Header.Set("X-Anycast-IP", vip)
 			outReq.Header.Set("X-Served-By-POP", pop.cfg.POPID)
 			outReq.Header.Set("X-POP-Region", pop.cfg.Region)
@@ -467,6 +546,9 @@ func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *po
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			stampAnycastHeaders(resp.Header, vip, pop.cfg, failover, rttMs)
+			if routeMatch != "" && resp.Header.Get("X-Workerd-Route-Match") == "" {
+				resp.Header.Set("X-Workerd-Route-Match", routeMatch)
+			}
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
@@ -480,7 +562,7 @@ func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *po
 			}
 			if !retried && canRetryMethod(req.Method) {
 				if next, _ := rt.selectDataPlanePOP(req, pop); next != nil {
-					rt.proxyDataPlane(rw, req, next, workerName, forwardPath, isHostRoute, true, true)
+					rt.proxyDataPlane(rw, req, next, workerName, forwardPath, routeMatch, isHostRoute, true, true)
 					return
 				}
 			}
@@ -721,18 +803,25 @@ func (rt *Router) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		popItems = append(popItems, item)
 	}
 
+	rt.routeMu.RLock()
+	domCount := len(rt.customDomains)
+	rtCount := len(rt.customRoutes)
+	rt.routeMu.RUnlock()
+
 	w.Header().Set("X-Anycast-IP", rt.primaryVIP())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":             true,
-		"vips":                rt.cfg.VIPs,
-		"single_domain":       rt.cfg.Domain,
-		"primary_ingress_pop": primaryID,
-		"routing_policy":      routingPolicyName,
-		"healthy_pops":        healthyCount,
-		"total_pops":          len(rt.pops),
-		"requests_by_pop":     requestsByPOP,
-		"failover_count":      rt.failoverCount.Load(),
-		"pops":                popItems,
+		"enabled":              true,
+		"vips":                 rt.cfg.VIPs,
+		"single_domain":        rt.cfg.Domain,
+		"primary_ingress_pop":  primaryID,
+		"routing_policy":       routingPolicyName,
+		"healthy_pops":         healthyCount,
+		"total_pops":           len(rt.pops),
+		"requests_by_pop":      requestsByPOP,
+		"failover_count":       rt.failoverCount.Load(),
+		"custom_domains_count": domCount,
+		"custom_routes_count":  rtCount,
+		"pops":                 popItems,
 	})
 }
 

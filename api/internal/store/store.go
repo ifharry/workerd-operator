@@ -18,6 +18,10 @@ import (
 var (
 	// ErrNotFound indicates the requested Worker, Version, Secret, or CustomBinding does not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrAlreadyExists indicates a conflicting resource (such as a duplicate Custom Domain).
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalidArgument indicates a validation failure.
+	ErrInvalidArgument = errors.New("invalid argument")
 )
 
 // UploadRequest carries a parsed Worker upload from Wrangler or Web UI.
@@ -28,11 +32,16 @@ type UploadRequest struct {
 	MainModule         string
 	CompatibilityDate  string
 	CompatibilityFlags []string
+	Placement          string
 	UsageModel         string
 	Limits             map[string]any
+	Scaling            *model.IsolateScalingConfig
 	Bindings           []model.Binding
 	KeepBindings       []string
 	Modules            []model.Module
+	CustomDomains      []model.CustomDomain
+	Routes             []model.CustomRoute
+	Crons              []string
 	Annotations        map[string]string
 	UnsafeMetadata     map[string]any
 	Migrations         *model.Migration
@@ -66,9 +75,21 @@ type Store interface {
 	CreateDeployment(ctx context.Context, name string, strategy string, versions []model.DeploymentVersion, annotations map[string]string, authorEmail string) (*model.WorkerDeployment, error)
 	ListDeployments(ctx context.Context, name string) ([]model.WorkerDeployment, error)
 	UpdateScriptSettings(ctx context.Context, name string, settings model.ScriptSettings) (*model.ScriptSettings, error)
+	UpdateWorkerSettings(ctx context.Context, name string, patch model.WorkerSettingsPatch) (*model.Worker, error)
+	UpdateWorkerScaling(ctx context.Context, name string, scaling model.IsolateScalingConfig, hasExplicitMin bool) (*model.IsolateScalingConfig, error)
+	UpdateWorkerBindings(ctx context.Context, name string, bindings []model.Binding) ([]model.Binding, error)
+	RollbackDeployment(ctx context.Context, name, versionID, message, authorEmail string) (*model.Worker, *model.WorkerDeployment, error)
 	UpdateWorkerSubdomain(ctx context.Context, name string, sub model.SubdomainSettings) (*model.SubdomainSettings, error)
 	UpdateSchedules(ctx context.Context, name string, schedules []model.Schedule) ([]model.Schedule, error)
 	DeleteWorker(ctx context.Context, name string) error
+
+	// Phase 6: Custom Domains & Custom Routes
+	ListCustomDomains(ctx context.Context, workerName string) ([]model.CustomDomain, error)
+	AddCustomDomain(ctx context.Context, dom model.CustomDomain) (*model.CustomDomain, error)
+	DeleteCustomDomain(ctx context.Context, workerName, hostnameOrID string) error
+	ListCustomRoutes(ctx context.Context, workerName string) ([]model.CustomRoute, error)
+	AddCustomRoute(ctx context.Context, rt model.CustomRoute) (*model.CustomRoute, error)
+	DeleteCustomRoute(ctx context.Context, workerName, idOrPattern string) error
 
 	// Secrets
 	ListSecrets(ctx context.Context, workerName string) ([]string, error)
