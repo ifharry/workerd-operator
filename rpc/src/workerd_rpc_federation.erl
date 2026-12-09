@@ -21,6 +21,8 @@
     handle_kv_sync/1,
     handle_versions_replicate/1,
     handle_versions_sync/1,
+    handle_routing_replicate/1,
+    handle_routing_sync/1,
     %% Peer HTTP helper
     post_peer/3
 ]).
@@ -252,6 +254,39 @@ handle_versions_sync(Payload) when is_map(Payload) ->
     #{
         <<"missing_versions">> => Missing,
         <<"digests">> => build_version_digests(),
+        <<"server_time_ms">> => erlang:system_time(millisecond)
+    }.
+
+handle_routing_replicate(Payload) when is_map(Payload) ->
+    Domains = case maps:get(<<"custom_domains">>, Payload, []) of
+        DL when is_list(DL) -> DL;
+        _ -> []
+    end,
+    Routes = case maps:get(<<"custom_routes">>, Payload, []) of
+        RL when is_list(RL) -> RL;
+        _ -> []
+    end,
+    DRes = case Domains of
+        [] -> #{<<"applied">> => 0, <<"skipped">> => 0};
+        _ -> workerd_rpc_registry:domain_merge_crdt(Domains)
+    end,
+    RRes = case Routes of
+        [] -> #{<<"applied">> => 0, <<"skipped">> => 0};
+        _ -> workerd_rpc_registry:route_pattern_merge_crdt(Routes)
+    end,
+    #{
+        <<"domains">> => DRes,
+        <<"routes">> => RRes,
+        <<"applied">> => maps:get(<<"applied">>, DRes, 0) + maps:get(<<"applied">>, RRes, 0),
+        <<"skipped">> => maps:get(<<"skipped">>, DRes, 0) + maps:get(<<"skipped">>, RRes, 0),
+        <<"server_time_ms">> => erlang:system_time(millisecond)
+    }.
+
+handle_routing_sync(Payload) when is_map(Payload) ->
+    MergeRes = handle_routing_replicate(Payload),
+    MergeRes#{
+        <<"custom_domains">> => workerd_rpc_registry:domain_export_all(),
+        <<"custom_routes">> => workerd_rpc_registry:route_pattern_export_all(),
         <<"server_time_ms">> => erlang:system_time(millisecond)
     }.
 
@@ -498,6 +533,28 @@ handle_cast({replicate_kv, WireEntries}, State) ->
                             _ ->
                                 ok
                         end
+                    end,
+                    Peers
+                )
+            end)
+    end,
+    {noreply, State};
+
+handle_cast({replicate_routing, Domains, CustomRoutes}, State) ->
+    case raw_peers() of
+        [] ->
+            ok;
+        Peers ->
+            Body = #{
+                <<"custom_domains">> => Domains,
+                <<"custom_routes">> => CustomRoutes,
+                <<"origin_pop">> => maps:get(<<"pop_id">>, pop_info())
+            },
+            spawn(fun() ->
+                lists:foreach(
+                    fun(Peer) ->
+                        _ = post_peer(Peer, <<"/rpc/v1/federation/routing/replicate">>, Body),
+                        ok
                     end,
                     Peers
                 )
@@ -966,6 +1023,8 @@ run_full_sync() ->
     LocalKvEntries = workerd_rpc_registry:kv_export_entries(),
     LocalVerDigests = build_version_digests(),
     LocalVersions = version_list(),
+    LocalDomains = workerd_rpc_registry:domain_export_all(),
+    LocalCustomRoutes = workerd_rpc_registry:route_pattern_export_all(),
     lists:map(
         fun(Peer) ->
             PeerId = maps:get(<<"id">>, Peer),
@@ -1008,7 +1067,26 @@ run_full_sync() ->
                 {error, VReason} ->
                     #{<<"ok">> => false, <<"error">> => workerd_rpc_config:to_binary(VReason)}
             end,
-            #{<<"peer">> => PeerId, <<"kv">> => KvRes, <<"versions">> => VerRes}
+            RoutingRes = case post_peer(Peer, <<"/rpc/v1/federation/routing/sync">>, #{
+                <<"custom_domains">> => LocalDomains,
+                <<"custom_routes">> => LocalCustomRoutes
+            }) of
+                {ok, RResp} ->
+                    RDomains = maps:get(<<"custom_domains">>, RResp, []),
+                    RRoutes = maps:get(<<"custom_routes">>, RResp, []),
+                    DM = case RDomains of
+                        [] -> #{<<"applied">> => 0};
+                        _ -> workerd_rpc_registry:domain_merge_crdt(RDomains)
+                    end,
+                    RM = case RRoutes of
+                        [] -> #{<<"applied">> => 0};
+                        _ -> workerd_rpc_registry:route_pattern_merge_crdt(RRoutes)
+                    end,
+                    #{<<"ok">> => true, <<"applied">> => maps:get(<<"applied">>, DM, 0) + maps:get(<<"applied">>, RM, 0)};
+                {error, RReason} ->
+                    #{<<"ok">> => false, <<"error">> => workerd_rpc_config:to_binary(RReason)}
+            end,
+            #{<<"peer">> => PeerId, <<"kv">> => KvRes, <<"versions">> => VerRes, <<"routing">> => RoutingRes}
         end,
         Peers
     ).

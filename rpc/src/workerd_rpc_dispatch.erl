@@ -103,6 +103,43 @@ dispatch(<<"binding.list">>, Params) ->
 dispatch(<<"binding.invoke">>, Params) ->
     workerd_rpc_bindings:invoke(Params);
 
+%% --- Phase 6: 26-Binding Native Plugin Catalog & Invocation ---
+
+dispatch(M, Params) when M =:= <<"binding.catalog">>; M =:= <<"native_binding.catalog">> ->
+    Catalog = workerd_native_bindings:catalog(Params),
+    EnabledCount = length([E || E <- Catalog, maps:get(<<"enabled">>, E, false) =:= true]),
+    {ok, #{
+        <<"bindings">> => Catalog,
+        <<"total_count">> => length(Catalog),
+        <<"enabled_count">> => EnabledCount
+    }};
+
+dispatch(M, Params) when M =:= <<"binding.native_call">>; M =:= <<"native_binding.invoke">> ->
+    Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Params, maps:get(<<"binding">>, Params, <<>>))),
+    Op = workerd_rpc_config:to_binary(maps:get(<<"op">>, Params, maps:get(<<"method">>, Params, <<>>))),
+    Payload = workerd_rpc_config:ensure_map(maps:get(<<"payload">>, Params, maps:get(<<"params">>, Params, #{}))),
+    Meta0 = workerd_rpc_config:ensure_map(maps:get(<<"meta">>, Params, #{})),
+    Meta = maps:merge(
+        #{
+            <<"worker">> => workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, <<"unknown">>)),
+            <<"namespace">> => workerd_rpc_config:to_binary(maps:get(<<"namespace">>, Params, <<"default">>)),
+            <<"binding_name">> => workerd_rpc_config:to_binary(maps:get(<<"binding_name">>, Params, Key))
+        },
+        Meta0
+    ),
+    case {Key, Op} of
+        {<<>>, _} ->
+            {error, <<"invalid_params">>, <<"key is required">>};
+        {_, <<>>} ->
+            {error, <<"invalid_params">>, <<"op is required">>};
+        _ ->
+            workerd_native_bindings:invoke(Key, Op, Payload, Meta)
+    end;
+
+dispatch(M, _Params) when M =:= <<"binding.refresh">>; M =:= <<"native_binding.refresh">> ->
+    {ok, Count} = workerd_native_bindings:refresh(),
+    {ok, #{<<"refreshed">> => true, <<"total_count">> => Count}};
+
 %% --- Worker Routes ---
 
 dispatch(M, Params) when M =:= <<"route.upsert">>; M =:= <<"worker.upsert">> ->
@@ -154,6 +191,119 @@ dispatch(M, Params) when M =:= <<"route.resolve">>; M =:= <<"worker.get">> ->
 dispatch(M, Params) when M =:= <<"route.list">>; M =:= <<"worker.list">> ->
     Ns = maps:get(<<"namespace">>, Params, <<>>),
     {ok, #{<<"routes">> => workerd_rpc_registry:route_list(Ns)}};
+
+%% --- Phase 6: Custom Domains, Custom Routes & Cloudflare Route Matching ---
+
+dispatch(<<"domain.upsert">>, Params) ->
+    case workerd_rpc_registry:domain_upsert(Params) of
+        {ok, Domain} ->
+            {ok, #{<<"upserted">> => true, <<"domain">> => Domain}};
+        {error, Code, Msg} ->
+            {error, Code, Msg}
+    end;
+
+dispatch(<<"domain.delete">>, Params) ->
+    case workerd_rpc_registry:domain_delete(Params) of
+        {ok, Deleted} ->
+            {ok, #{<<"deleted">> => Deleted}};
+        {error, Code, Msg} ->
+            {error, Code, Msg}
+    end;
+
+dispatch(<<"domain.list">>, Params) ->
+    Worker = maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>)),
+    {ok, #{<<"domains">> => workerd_rpc_registry:domain_list(Worker)}};
+
+dispatch(M, Params) when M =:= <<"route.pattern_upsert">>; M =:= <<"route_pattern.upsert">> ->
+    case workerd_rpc_registry:route_pattern_upsert(Params) of
+        {ok, Route} ->
+            {ok, #{<<"upserted">> => true, <<"route">> => Route}};
+        {error, Code, Msg} ->
+            {error, Code, Msg}
+    end;
+
+dispatch(M, Params) when M =:= <<"route.pattern_delete">>; M =:= <<"route_pattern.delete">> ->
+    {ok, Deleted} = workerd_rpc_registry:route_pattern_delete(Params),
+    {ok, #{<<"deleted">> => Deleted}};
+
+dispatch(M, Params) when M =:= <<"route.pattern_list">>; M =:= <<"route_pattern.list">> ->
+    Worker = maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>)),
+    {ok, #{<<"routes">> => workerd_rpc_registry:route_pattern_list(Worker)}};
+
+dispatch(<<"route.match">>, Params) ->
+    Host = maps:get(<<"host">>, Params, maps:get(<<"hostname">>, Params, <<>>)),
+    Path = maps:get(<<"path">>, Params, <<"/">>),
+    {ok, workerd_rpc_registry:route_match(Host, Path, Params)};
+
+%% --- Phase 6: Isolate Concurrency Autoscaling & Live Worker Metrics ---
+
+dispatch(<<"scaling.set_policy">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            PolicyParams = case maps:get(<<"policy">>, Params, undefined) of
+                P when is_map(P) -> maps:merge(Params, P);
+                _ -> Params
+            end,
+            workerd_rpc_autoscaler:set_policy(Worker, PolicyParams)
+    end;
+
+dispatch(<<"scaling.get_policy">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            {ok, Policy} = workerd_rpc_autoscaler:get_policy(Worker),
+            {ok, #{<<"worker">> => Worker, <<"policy">> => Policy}}
+    end;
+
+dispatch(<<"scaling.status">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {ok, #{<<"workers">> => workerd_rpc_autoscaler:status_all()}};
+        _ ->
+            workerd_rpc_autoscaler:status(Worker)
+    end;
+
+dispatch(<<"scaling.record_request">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            workerd_rpc_autoscaler:record_request(Worker, Params)
+    end;
+
+dispatch(<<"scaling.record_event">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            workerd_rpc_autoscaler:record_event(Worker, Params)
+    end;
+
+dispatch(<<"metrics.report">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            workerd_rpc_autoscaler:report_metrics(Worker, Params)
+    end;
+
+dispatch(<<"metrics.get">>, Params) ->
+    Worker = workerd_rpc_config:to_binary(maps:get(<<"worker">>, Params, maps:get(<<"worker_name">>, Params, <<>>))),
+    case Worker of
+        <<>> ->
+            {error, <<"invalid_params">>, <<"worker is required">>};
+        _ ->
+            workerd_rpc_autoscaler:get_metrics(Worker)
+    end;
 
 %% --- Tail Events ---
 

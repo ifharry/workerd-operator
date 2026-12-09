@@ -365,12 +365,23 @@ east_west_lag_matrix_test_() ->
                  <<"peers">> => [#{<<"id">> => <<"pop-us-east">>, <<"region">> => <<"us-east-1">>, <<"endpoint">> => EastUrl, <<"priority">> => 100}]
              }]),
 
-             %% Register a worker route, a KV key, and a WorkerVersion on pop-us-east
+             %% Register a worker route, a KV key, a custom domain, a custom route, and a WorkerVersion on pop-us-east
              {ok, _} = erpc:call(EastNode, workerd_rpc_registry, route_upsert, [#{
                  <<"worker">> => <<"showcase">>,
                  <<"namespace">> => <<"default">>,
                  <<"service_url">> => <<"http://workerd-east:8080">>,
                  <<"ready">> => true
+             }]),
+             {ok, _} = erpc:call(EastNode, workerd_rpc_registry, domain_upsert, [#{
+                 <<"hostname">> => <<"showcase.acme.test">>,
+                 <<"worker">> => <<"showcase">>,
+                 <<"zone_name">> => <<"acme.test">>,
+                 <<"tls_secret">> => <<"showcase-tls">>
+             }]),
+             {ok, _} = erpc:call(EastNode, workerd_rpc_registry, route_pattern_upsert, [#{
+                 <<"pattern">> => <<"*.acme.test/api/*">>,
+                 <<"worker">> => <<"showcase">>,
+                 <<"priority">> => 50
              }]),
              ok = erpc:call(EastNode, workerd_rpc_registry, kv_put, [<<"edge-kv">>, <<"region-key">>, <<"east-val">>]),
              {ok, _} = erpc:call(EastNode, workerd_rpc_federation, version_publish, [#{
@@ -388,6 +399,16 @@ east_west_lag_matrix_test_() ->
              end, 5000),
              _ = erpc:call(EastNode, workerd_rpc_federation, sync_now, []),
              _ = erpc:call(WestNode, workerd_rpc_federation, sync_now, []),
+
+             %% Verify Custom Domain & Custom Route replicated from pop-us-east to pop-us-west
+             WestDomMatch = erpc:call(WestNode, workerd_rpc_registry, route_match, [<<"showcase.acme.test">>, <<"/hello">>]),
+             ?assertEqual(true, maps:get(<<"matched">>, WestDomMatch)),
+             ?assertEqual(<<"custom_domain">>, maps:get(<<"match_type">>, WestDomMatch)),
+             ?assertEqual(<<"showcase">>, maps:get(<<"worker">>, WestDomMatch)),
+             WestRouteMatch = erpc:call(WestNode, workerd_rpc_registry, route_match, [<<"sub.acme.test">>, <<"/api/v1">>]),
+             ?assertEqual(true, maps:get(<<"matched">>, WestRouteMatch)),
+             ?assertEqual(<<"custom_route">>, maps:get(<<"match_type">>, WestRouteMatch)),
+             ?assertEqual(<<"showcase">>, maps:get(<<"worker">>, WestRouteMatch)),
 
              %% 1. Verify HTTP GET /rpc/v1/pop/lag on pop-us-east
              {ok, {{_, 200, _}, _, EastLagBin}} = httpc:request(

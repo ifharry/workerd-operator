@@ -21,7 +21,13 @@
     pop_public_url/0,
     anycast_ips/0,
     anycast_domain/0,
+    public_domain/0,
     simulated_wan_rtt_ms/0,
+    %% Phase 6: 26-Binding Feature Gating & Config (BINDINGS_MATRIX.md §3)
+    bindings_config/0,
+    binding_config/1,
+    is_binding_enabled/1,
+    is_binding_enabled/2,
     federation_enabled/0,
     federation_token/0,
     check_federation_auth/1,
@@ -46,6 +52,8 @@
     node_bin/0,
     record_start_time/0,
     uptime_ms/0,
+    iso8601_now/0,
+    iso8601_from_ms/1,
     json_encode/1,
     json_decode/1,
     to_binary/1,
@@ -199,8 +207,72 @@ anycast_domain() ->
             list_to_binary(Val)
     end.
 
+public_domain() ->
+    case first_non_empty_env(["PUBLIC_DOMAIN", "ANYCAST_DOMAIN"]) of
+        undefined ->
+            case application:get_env(workerd_rpc, public_domain, <<>>) of
+                <<>> -> anycast_domain();
+                "" -> anycast_domain();
+                undefined -> anycast_domain();
+                Val -> to_binary(Val)
+            end;
+        Val ->
+            list_to_binary(Val)
+    end.
+
 simulated_wan_rtt_ms() ->
     max(0, get_int_env("SIMULATED_WAN_RTT_MS", simulated_wan_rtt_ms, 0)).
+
+%%%===================================================================
+%%% Phase 6: 26-Binding Feature Gating & Config (BINDINGS_MATRIX.md §3)
+%%%===================================================================
+
+bindings_config() ->
+    Base = case application:get_env(workerd_rpc, bindings_config, #{}) of
+        M when is_map(M) -> normalize_bindings_cfg_map(M);
+        _ -> #{}
+    end,
+    case first_non_empty_env(["BINDINGS_CONFIG_JSON"]) of
+        undefined ->
+            Base;
+        Raw ->
+            case json_decode(list_to_binary(Raw)) of
+                {ok, Parsed} when is_map(Parsed) ->
+                    maps:merge(Base, normalize_bindings_cfg_map(Parsed));
+                _ ->
+                    Base
+            end
+    end.
+
+binding_config(Key) ->
+    KeyBin = normalize_binding_key(Key),
+    case maps:get(KeyBin, bindings_config(), #{}) of
+        M when is_map(M) -> M;
+        B when is_boolean(B) -> #{<<"enabled">> => B};
+        _ -> #{}
+    end.
+
+is_binding_enabled(Key) ->
+    is_binding_enabled(Key, true).
+
+is_binding_enabled(Key, DefaultEnabled) when is_boolean(DefaultEnabled) ->
+    KeyBin = normalize_binding_key(Key),
+    EnvKey = "BINDING_" ++ string:uppercase(binary_to_list(KeyBin)) ++ "_ENABLED",
+    case first_non_empty_env([EnvKey]) of
+        undefined ->
+            case maps:get(KeyBin, bindings_config(), undefined) of
+                undefined ->
+                    DefaultEnabled;
+                Bool when is_boolean(Bool) ->
+                    Bool;
+                Cfg when is_map(Cfg) ->
+                    parse_bool(maps:get(<<"enabled">>, Cfg, DefaultEnabled), DefaultEnabled);
+                Other ->
+                    parse_bool(Other, DefaultEnabled)
+            end;
+        Val ->
+            parse_bool(Val, DefaultEnabled)
+    end.
 
 federation_enabled() ->
     case first_non_empty_env(["FEDERATION_ENABLED"]) of
@@ -371,6 +443,14 @@ uptime_ms() ->
     Start = persistent_term:get(?START_TIME_KEY, Now),
     max(0, Now - Start).
 
+iso8601_now() ->
+    iso8601_from_ms(erlang:system_time(millisecond)).
+
+iso8601_from_ms(Ms) when is_integer(Ms), Ms > 0 ->
+    list_to_binary(calendar:system_time_to_rfc3339(Ms, [{unit, millisecond}, {offset, "Z"}]));
+iso8601_from_ms(_) ->
+    <<>>.
+
 json_encode(Term) ->
     iolist_to_binary(json:encode(sanitize_json(Term))).
 
@@ -531,3 +611,46 @@ sanitize_json(A) when is_atom(A) -> atom_to_binary(A, utf8);
 sanitize_json(B) when is_binary(B) -> B;
 sanitize_json(N) when is_integer(N); is_float(N) -> N;
 sanitize_json(Other) -> to_binary(Other).
+
+normalize_binding_key(Key) ->
+    string:lowercase(string:trim(to_binary(Key))).
+
+normalize_bindings_cfg_map(Map) ->
+    maps:fold(
+        fun(K, V, Acc) ->
+            KeyBin = normalize_binding_key(K),
+            NormV = case V of
+                M when is_map(M) ->
+                    maps:fold(
+                        fun(MK, MV, MAcc) -> MAcc#{to_binary(MK) => MV} end,
+                        #{},
+                        M
+                    );
+                Other ->
+                    Other
+            end,
+            Acc#{KeyBin => NormV}
+        end,
+        #{},
+        Map
+    ).
+
+parse_bool(true, _Default) -> true;
+parse_bool(false, _Default) -> false;
+parse_bool(B, Default) when is_binary(B) ->
+    parse_bool(string:lowercase(string:trim(binary_to_list(B))), Default);
+parse_bool(L, Default) when is_list(L) ->
+    case string:lowercase(string:trim(L)) of
+        "true" -> true;
+        "1" -> true;
+        "yes" -> true;
+        "on" -> true;
+        "false" -> false;
+        "0" -> false;
+        "no" -> false;
+        "off" -> false;
+        _ -> Default
+    end;
+parse_bool(1, _Default) -> true;
+parse_bool(0, _Default) -> false;
+parse_bool(_, Default) -> Default.

@@ -1,6 +1,6 @@
 # Erlang/OTP RPC Layer (`workerd_rpc`)
 
-`workerd_rpc` (`rpc/`) is a pure Erlang/OTP 27–29 application (27 modules, zero Hex / `rebar3` dependencies, compiles with `erlc -Wall -Werror`) that serves as the fault-tolerant control-plane and data-plane RPC hub for `workerd-operator`.
+`workerd_rpc` (`rpc/`) is a pure Erlang/OTP 27–29 application (30 core modules + auto-discovered `src/bindings/workerd_binding_*.erl` plugins, zero Hex / `rebar3` dependencies, compiles with `erlc -Wall -Werror`) that serves as the fault-tolerant control-plane and data-plane RPC hub for `workerd-operator`.
 
 ---
 
@@ -15,19 +15,22 @@ flowchart TD
     SUP --> LDR["workerd_rpc_leader<br/>(Intra-POP Erlang + Inter-POP Global Leader)"]
     SUP --> FED["workerd_rpc_federation<br/>(WAN peer mesh, Version store, HLC KV sync)"]
     SUP --> NAT["Native Binding Backends<br/>(DO, R2, D1 SQL, Queue Consumer,<br/>Analytics, RateLimit, Hyperdrive, Cron)"]
+    SUP --> PLUG["workerd_native_bindings<br/>(26-Binding Catalog, Feature Gating,<br/>Auto-Discovered workerd_binding_* Plugins)"]
+    SUP --> AUTO["workerd_rpc_autoscaler<br/>(Isolate Concurrency Scaling &amp;<br/>Live p50/p95/p99 Worker Metrics)"]
     SUP --> TCP["workerd_rpc_tcp (:9090 {packet, 4})"]
     SUP --> HTTP["workerd_rpc_http (:8081 HTTP/1.1 + SSE)"]
 ```
 
 ### Supervision Strategy (`rest_for_one`)
-`workerd_rpc_sup` supervises 15 permanent workers in strict dependency order:
+`workerd_rpc_sup` supervises 17 permanent workers in strict dependency order:
 1. `pg` (dedicated scope `workerd_rpc_pg`)
-2. `workerd_rpc_registry` (ETS routes, custom bindings, HLC + tombstone KV, static assets, pubsub/queue history)
+2. `workerd_rpc_registry` (ETS routes, custom domains, wildcard custom routes, custom bindings, HLC + tombstone KV, static assets, pubsub/queue history)
 3. `workerd_rpc_tail` (distributed `pg` fan-out + 200-event per-worker ring buffer)
 4. `workerd_rpc_leader` (Tier-1 intra-POP Erlang leader election + Tier-2 inter-POP Global Leader election)
-5. `workerd_rpc_federation` (WAN HTTP federation peer table, WorkerVersion replication, periodic HLC anti-entropy)
+5. `workerd_rpc_federation` (WAN HTTP federation peer table, WorkerVersion replication, custom domain/route CRDT sync, periodic HLC anti-entropy)
 6. Native Cloudflare binding services: `workerd_rpc_do`, `workerd_rpc_r2`, `workerd_rpc_d1`, `workerd_rpc_queue`, `workerd_rpc_analytics`, `workerd_rpc_ratelimit`, `workerd_rpc_hyperdrive`, `workerd_rpc_cron`
-7. Dual transport servers: `workerd_rpc_tcp` (`:9090`, `{packet, 4}`, 16 MiB max frame) and `workerd_rpc_http` (`:8081`, HTTP/1.1 keep-alive, chunked transfer encoding, `HEAD`, `100-continue`, SSE streaming).
+7. Phase 6 platform services: `workerd_native_bindings` (26-binding plugin registry & Helm feature gating) and `workerd_rpc_autoscaler` (per-worker isolate concurrency autoscaling & latency percentiles)
+8. Dual transport servers: `workerd_rpc_tcp` (`:9090`, `{packet, 4}`, 16 MiB max frame) and `workerd_rpc_http` (`:8081`, HTTP/1.1 keep-alive, chunked transfer encoding, `HEAD`, `100-continue`, SSE streaming).
 
 ---
 
@@ -46,6 +49,33 @@ flowchart TD
 | **Static Assets** | `workerd_rpc_registry` | Per-worker static asset storage with `Content-Type` preservation, `HEAD` support, and `/` → `index.html` fallback | `PUT/GET/HEAD /rpc/v1/assets/:worker/*` |
 | **Cron Triggers** | `workerd_rpc_cron` | Standard 5-field cron matcher (`*`, `*/N`, `A-B`, lists), leader-only minute scheduler + manual trigger dispatching `POST /__workerd_cron` | `GET /rpc/v1/cron`, `POST/DELETE /rpc/v1/cron/:worker`, `/trigger`, `cron.*` |
 | **Custom Bindings** | `workerd_rpc_bindings` + `workerd_rpc_provider_*` | Fault-isolated `spawn_monitor` + `timeout_ms` behaviour (`echo`, `kv`, `pubsub`, `redis` RESP2 TCP + `memory://`, `http_service`, or any custom Erlang module) | `POST /rpc/v1/binding/invoke`, `binding.*` |
+
+---
+
+## 2.5 Phase 6 Core Extensions: 26-Binding Plugin Framework, Custom Routing & Isolate Autoscaling
+
+### Native Binding Plugin Framework & Feature Gating (`workerd_native_binding` + `workerd_native_bindings`)
+- **Behaviour (`rpc/src/workerd_native_binding.erl`)**: Defines required callbacks `info/0` and `handle_rpc/3`, plus optional callbacks `init/1`, `handle_http/5`, and `stats/0` matching [PROTOCOL.md §13.1](./PROTOCOL.md#131-erlang-native-binding-behaviour-rpcsrcworkerd_native_bindingerl).
+- **Auto-Discovery & 26-Binding Catalog (`rpc/src/workerd_native_bindings.erl`)**:
+  - `rpc/Makefile` compiles both `src/*.erl` and `src/bindings/*.erl` into `ebin/` automatically (compiling `workerd_rpc_binding.erl` and `workerd_native_binding.erl` first).
+  - Scans `ebin/` (and loaded modules) for any `workerd_binding_*` module exporting `info/0` and `handle_rpc/3`, runs optional `init/1` inside the long-lived `workerd_native_bindings` process (plugins creating ETS tables in `init/1` should use `public` access), and runs `handle_rpc/3` / `handle_http/5` in fault-isolated `spawn_monitor` workers with timeouts.
+  - Always exposes the full **26 official Cloudflare bindings** inventory via TCP `binding.catalog` / `native_binding.catalog` and HTTP `GET /rpc/v1/bindings/catalog` (with `enabled`, `category`, `implemented`, `wrangler_type`, `wrangler_types`, `description`, `usage_count`, `helm_flag`, `resource_count`, `docs_url`).
+  - Evaluates live feature gating per binding: `BINDING_<KEY_UPPER>_ENABLED` > `BINDINGS_CONFIG_JSON` > default `true`. Disabled bindings are rejected with HTTP `403` / JSON-RPC error `binding_disabled` on `POST /rpc/v1/native/:key/:op`, `Method /rpc/v1/native/:key/*`, and TCP `binding.native_call` / `native_binding.invoke`.
+
+### Custom Domains, Custom Routes & Cloudflare Precedence (`workerd_rpc_registry` + `workerd_rpc_federation`)
+- **Storage & Multi-POP Replication**:
+  - `custom_domains`: `{hostname, worker, namespace, zone_name, tls_secret, status, created_at}` via TCP `domain.upsert` (conflict-checked unless `override_existing_dns: true`), `domain.delete`, `domain.list`, and HTTP `/rpc/v1/domains`.
+  - `custom_routes`: `{id, pattern, worker, namespace, zone_name, priority, created_at}` via TCP `route.pattern_upsert` (`route_pattern.upsert`), `route.pattern_delete` (`route_pattern.delete`), `route.pattern_list` (`route_pattern.list`), and HTTP `/rpc/v1/route-patterns`.
+  - Both replicate across intra-POP Erlang nodes and across federated POPs using HLC LWW CRDT + tombstones (`/rpc/v1/federation/routing/{replicate,sync}`).
+- **Exact 4-Tier Cloudflare Route Matching (`route.match` / `GET /rpc/v1/route/match?host=...&path=...`)**:
+  1. Exact Custom Domain (`hostname == host`)
+  2. Priority-sorted wildcard Custom Route (`priority` ascending, then exact host > wildcard host > longer literal prefix)
+  3. Worker Subdomain (`<worker>.<domain>`)
+  4. Path Prefix (`/w/<worker>/*` with `stripped_path`)
+
+### Isolate Concurrency Scaling & Live Worker Metrics (`workerd_rpc_autoscaler`)
+- Per-worker policy (`min_isolates`, `max_isolates`, `max_requests_per_isolate`, `scale_up_threshold_pct`, `scale_down_cooldown_seconds`, `target_concurrency`) managed via TCP `scaling.set_policy`, `scaling.get_policy`, `scaling.status`, `scaling.record_request`, `scaling.record_event`, `metrics.report`, `metrics.get` and HTTP `GET/PUT /rpc/v1/scaling/:worker`, `POST /rpc/v1/scaling/:worker/record`, `GET/POST /rpc/v1/metrics/:worker`.
+- Computes `desired_isolates` from `in_flight` concurrency against `effective_max_req_per_isolate` with immediate scale-from-zero wake-up, threshold-triggered scale-up, cooldown-protected scale-down, bounded 50-entry `scale_events[]`, 1024-sample rolling `p50_ms`/`p95_ms`/`p99_ms` latency percentiles, error rate, and 1-minute metric buckets.
 
 ---
 
@@ -101,6 +131,9 @@ flowchart TD
 | `POP_PUBLIC_URL` | `pop_public_url` | `""` | POP public ingress base URL |
 | `ANYCAST_IPS` / `ANYCAST_VIPS` | `anycast_ips` | `[]` | Comma-separated Anycast VIPs (e.g. `"198.51.100.10,203.0.113.10"`) |
 | `ANYCAST_DOMAIN` | `anycast_domain` | `""` | Single global Anycast domain (e.g. `"edge.workerd.local"`) |
+| `PUBLIC_DOMAIN` | `public_domain` | `ANYCAST_DOMAIN` | Primary wildcard domain used for `<worker>.<domain>` subdomain matching |
+| `BINDINGS_CONFIG_JSON` | `bindings_config` | `{}` | JSON map of per-binding Helm config & enabled flags (`{"ai":{"enabled":true}}`) |
+| `BINDING_<KEY_UPPER>_ENABLED` | — | `true` | Highest-precedence per-binding toggle (`true` \| `false`) for any of the 26 bindings |
 | `SIMULATED_WAN_RTT_MS` | `simulated_wan_rtt_ms` | `0` | Optional simulated WAN RTT (ms) for local multi-POP East↔West testing |
 | `FEDERATION_ENABLED` | `federation_enabled` | auto | Enable Multi-POP federation (`true` automatically if peers configured) |
 | `FEDERATION_TOKEN` / `FEDERATION_SECRET` | `federation_token` | `<<>>` | Shared secret checked via `X-Workerd-Federation-Token` |
@@ -119,11 +152,12 @@ flowchart TD
 ## 5. Building, Running, and Testing
 
 ```bash
-# Build all 27 OTP modules (-Wall -Werror)
+# Build all core + src/bindings/*.erl OTP modules (-Wall -Werror)
 make -C rpc build
 
 # Run full test suite (EUnit suites: unit, integration, native bindings + capnpgen parity,
-# storage backends, 2-node cluster replication, intra-POP failover, 2/3-POP federation & East/West lag matrix)
+# storage backends, Phase 6 plugin/routing/autoscaler, 2-node cluster replication,
+# intra-POP failover, 2/3-POP federation & East/West lag matrix)
 make -C rpc test
 
 # Run locally
@@ -135,7 +169,8 @@ RPC_TCP_PORT=9090 RPC_HTTP_PORT=8081 ./rpc/scripts/start.sh
 ## 6. Verified Erlang/OTP 27–29 Learnings & Gotchas
 
 1. **OTP 29 deprecates legacy `catch Expr` syntax**: Compiling with `-Wall -Werror` on OTP 29 fails on old-style `catch gen_tcp:close(Sock)`. Always use structured `try ... catch _:_ -> ok end`.
-2. **Custom `-behaviour(...)` compilation order with `erlc`**: Compile `workerd_rpc_binding.beam` first and pass `-pa ebin` when compiling provider modules.
+2. **Custom `-behaviour(...)` compilation order with `erlc`**: Compile `workerd_rpc_binding.beam` and `workerd_native_binding.beam` first and pass `-pa ebin` when compiling provider and `src/bindings/*.erl` plugin modules.
+3. **Plugin ETS ownership in `workerd_native_binding:init/1`**: `init/1` runs directly in the long-lived `workerd_native_bindings` gen_server process so ETS tables survive for the app's lifetime; plugins should create tables as `public` so fault-isolated `handle_rpc/3` / `handle_http/5` worker processes can read and write them concurrently.
 3. **`application:set_env/3` before `application:load/1`**: Always call `_ = application:load(workerd_rpc)` before setting test env overrides so `.app` defaults don't overwrite them.
 4. **OTP `peer` module (`peer:call/4` vs `erpc:call/4`)**: Standard distributed `peer:start_link` connects via Erlang distribution (`nodes()`); use `erpc:call(PeerNode, M, F, A)`. Pass `"-connect_all", "false"` when testing WAN-only multi-POP federation between independent BEAM nodes so `pg` does not accidentally bridge them!
 5. **Kubernetes StatefulSet DNS peer discovery must be async and PTR-only for FQDN nodes (verified live on 2-replica AKS)**: Calling `net_adm:ping/1` synchronously inside `workerd_rpc_registry` or emitting IP node names alongside resolved PTR FQDNs causes ~7s stalls (`Cannot get connection id`). Spawning a monitored async discovery process and emitting only the PTR FQDN when resolved keeps the registry non-blocking and error-free.

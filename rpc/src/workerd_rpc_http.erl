@@ -212,6 +212,16 @@ route_federation(<<"POST">>, [<<"versions">>, <<"sync">>], _Query, Body) ->
         json_reply(200, workerd_rpc_federation:handle_versions_sync(Map))
     end);
 
+route_federation(<<"POST">>, [<<"routing">>, <<"replicate">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_routing_replicate(Map))
+    end);
+
+route_federation(<<"POST">>, [<<"routing">>, <<"sync">>], _Query, Body) ->
+    with_json_object(Body, fun(Map) ->
+        json_reply(200, workerd_rpc_federation:handle_routing_sync(Map))
+    end);
+
 route_federation(_, _, _Query, _Body) ->
     json_reply(404, #{
         <<"ok">> => false,
@@ -254,6 +264,117 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"binding">>, <<"i
                     <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}
                 })
         end
+    end);
+
+%% --- Phase 6: 26-Binding Native Plugin Catalog & Dispatch ---
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"bindings">>, <<"catalog">>], Query, _Headers, _Body, _Auth) ->
+    Catalog = workerd_native_bindings:catalog(Query),
+    EnabledCount = length([E || E <- Catalog, maps:get(<<"enabled">>, E, false) =:= true]),
+    json_reply(200, #{
+        <<"ok">> => true,
+        <<"bindings">> => Catalog,
+        <<"total_count">> => length(Catalog),
+        <<"enabled_count">> => EnabledCount
+    });
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"native">>, <<"catalog">>], Query, _Headers, _Body, _Auth) ->
+    Catalog = workerd_native_bindings:catalog(Query),
+    EnabledCount = length([E || E <- Catalog, maps:get(<<"enabled">>, E, false) =:= true]),
+    json_reply(200, #{
+        <<"ok">> => true,
+        <<"bindings">> => Catalog,
+        <<"total_count">> => length(Catalog),
+        <<"enabled_count">> => EnabledCount
+    });
+
+route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"native">>, Key | SubPath], Query, Headers, Body, _Auth) ->
+    Meta = #{
+        <<"worker">> => maps:get(<<"x-worker-name">>, Headers, <<"unknown">>),
+        <<"namespace">> => maps:get(<<"x-worker-namespace">>, Headers, <<"default">>),
+        <<"binding_name">> => maps:get(<<"x-binding-name">>, Headers, Key),
+        <<"query">> => Query,
+        <<"headers">> => Headers
+    },
+    workerd_native_bindings:handle_http(Key, Method, SubPath, Headers, Body, Meta);
+
+%% --- Phase 6: Custom Domains, Custom Routes & Route Matching ---
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"route">>, <<"match">>], Query, _Headers, _Body, _Auth) ->
+    Host = maps:get(<<"host">>, Query, maps:get(<<"hostname">>, Query, <<>>)),
+    Path = maps:get(<<"path">>, Query, <<"/">>),
+    Res = workerd_rpc_registry:route_match(Host, Path, Query),
+    json_reply(200, Res#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"domains">>], Query, _Headers, _Body, _Auth) ->
+    Worker = maps:get(<<"worker">>, Query, maps:get(<<"worker_name">>, Query, <<>>)),
+    json_reply(200, #{<<"ok">> => true, <<"domains">> => workerd_rpc_registry:domain_list(Worker)});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"domains">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case workerd_rpc_registry:domain_upsert(Map) of
+            {ok, Domain} ->
+                json_reply(200, #{<<"ok">> => true, <<"domain">> => Domain});
+            {error, <<"domain_conflict">> = Code, Msg} ->
+                json_reply(409, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}});
+            {error, Code, Msg} ->
+                json_reply(400, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+        end
+    end);
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"domains">>, Hostname], Query, _Headers, _Body, _Auth) ->
+    Worker = maps:get(<<"worker">>, Query, maps:get(<<"worker_name">>, Query, <<>>)),
+    {ok, Deleted} = workerd_rpc_registry:domain_delete(Worker, Hostname),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => Deleted});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"route-patterns">>], Query, _Headers, _Body, _Auth) ->
+    Worker = maps:get(<<"worker">>, Query, maps:get(<<"worker_name">>, Query, <<>>)),
+    json_reply(200, #{<<"ok">> => true, <<"routes">> => workerd_rpc_registry:route_pattern_list(Worker)});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"route-patterns">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        case workerd_rpc_registry:route_pattern_upsert(Map) of
+            {ok, Route} ->
+                json_reply(200, #{<<"ok">> => true, <<"route">> => Route});
+            {error, Code, Msg} ->
+                json_reply(400, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
+        end
+    end);
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"route-patterns">>, Id], _Query, _Headers, _Body, _Auth) ->
+    {ok, Deleted} = workerd_rpc_registry:route_pattern_delete(#{<<"id">> => Id}),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => Deleted});
+
+%% --- Phase 6: Isolate Concurrency Scaling & Live Metrics ---
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"scaling">>, Worker], _Query, _Headers, _Body, _Auth) ->
+    {ok, Status} = workerd_rpc_autoscaler:status(Worker),
+    json_reply(200, Status#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"scaling">>, Worker], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        PolicyParams = case maps:get(<<"policy">>, Map, undefined) of
+            P when is_map(P) -> maps:merge(Map, P);
+            _ -> Map
+        end,
+        {ok, Res} = workerd_rpc_autoscaler:set_policy(Worker, PolicyParams),
+        json_reply(200, Res#{<<"ok">> => true})
+    end);
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"scaling">>, Worker, <<"record">>], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Status} = workerd_rpc_autoscaler:record_request(Worker, Map),
+        json_reply(200, Status#{<<"ok">> => true})
+    end);
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"metrics">>, Worker], _Query, _Headers, _Body, _Auth) ->
+    {ok, Metrics} = workerd_rpc_autoscaler:get_metrics(Worker),
+    json_reply(200, Metrics#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"metrics">>, Worker], _Query, _Headers, Body, _Auth) ->
+    with_json_object(Body, fun(Map) ->
+        {ok, Metrics} = workerd_rpc_autoscaler:report_metrics(Worker, Map),
+        json_reply(200, Metrics#{<<"ok">> => true})
     end);
 
 %% --- Tail Ingestion, History & SSE ---
@@ -1160,13 +1281,16 @@ reason_phrase(201) -> <<"Created">>;
 reason_phrase(204) -> <<"No Content">>;
 reason_phrase(400) -> <<"Bad Request">>;
 reason_phrase(401) -> <<"Unauthorized">>;
+reason_phrase(403) -> <<"Forbidden">>;
 reason_phrase(404) -> <<"Not Found">>;
 reason_phrase(405) -> <<"Method Not Allowed">>;
 reason_phrase(409) -> <<"Conflict">>;
 reason_phrase(412) -> <<"Precondition Failed">>;
 reason_phrase(413) -> <<"Payload Too Large">>;
 reason_phrase(500) -> <<"Internal Server Error">>;
+reason_phrase(501) -> <<"Not Implemented">>;
 reason_phrase(502) -> <<"Bad Gateway">>;
+reason_phrase(504) -> <<"Gateway Timeout">>;
 reason_phrase(_) -> <<"OK">>.
 
 %%%===================================================================
