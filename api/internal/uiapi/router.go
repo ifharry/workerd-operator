@@ -320,6 +320,7 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"backend": h.store.BackendMode(),
+		"gateway": h.cfg.DefaultWorkerdURL != "" || h.store.BackendMode() == "k8s",
 		"rpc":     rpcInfo,
 		"wrangler": map[string]any{
 			"api_base_url": h.effectiveWranglerBaseURL(r),

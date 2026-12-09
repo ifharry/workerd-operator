@@ -30,11 +30,18 @@ type popState struct {
 	mu             sync.RWMutex
 	healthy        bool
 	workerdHealthy bool
+	gatewayCapable bool
 	rttMs          int64
 	lastCheckedAt  time.Time
 	lastError      string
 
 	requests atomic.Int64
+}
+
+func (p *popState) isGatewayCapable() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.gatewayCapable
 }
 
 func (p *popState) snapshot() (healthy, workerdHealthy bool, rttMs int64, lastChecked time.Time, lastErr string) {
@@ -91,9 +98,11 @@ type Router struct {
 	healthClient  *http.Client
 	failoverCount atomic.Int64
 
-	routeMu       sync.RWMutex
-	customDomains []model.CustomDomain
-	customRoutes  []model.CustomRoute
+	routeMu         sync.RWMutex
+	routeSyncMu     sync.Mutex
+	customDomains   []model.CustomDomain
+	customRoutes    []model.CustomRoute
+	lastRouteSyncAt time.Time
 }
 
 // SetCustomRoutes configures the live Custom Domains and wildcard Custom Routes table
@@ -131,8 +140,40 @@ func (rt *Router) syncCustomRoutes(ctx context.Context) {
 		Routes  []model.CustomRoute  `json:"routes"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err == nil {
-		rt.SetCustomRoutes(payload.Domains, payload.Routes)
+		rt.routeMu.Lock()
+		rt.customDomains = append([]model.CustomDomain(nil), payload.Domains...)
+		rt.customRoutes = append([]model.CustomRoute(nil), payload.Routes...)
+		rt.lastRouteSyncAt = time.Now()
+		rt.routeMu.Unlock()
 	}
+}
+
+func (rt *Router) invalidateRouteCache() {
+	rt.routeMu.Lock()
+	rt.lastRouteSyncAt = time.Time{}
+	rt.routeMu.Unlock()
+}
+
+func (rt *Router) syncCustomRoutesDebounced(ctx context.Context) {
+	rt.routeSyncMu.Lock()
+	defer rt.routeSyncMu.Unlock()
+	rt.routeMu.RLock()
+	recent := !rt.lastRouteSyncAt.IsZero() && time.Since(rt.lastRouteSyncAt) < 250*time.Millisecond
+	rt.routeMu.RUnlock()
+	if recent {
+		return
+	}
+	rt.syncCustomRoutes(ctx)
+}
+
+func isRouteMutationRequest(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return false
+	}
+	p := r.URL.Path
+	return strings.HasPrefix(p, "/grpc/workerd.v1.TriggerService/") ||
+		strings.Contains(p, "/domains") ||
+		strings.Contains(p, "/routes")
 }
 
 // NewRouter constructs a Router from Config and initializes parsed POP targets.
@@ -257,10 +298,11 @@ func (rt *Router) checkPOP(ctx context.Context, p *popState) {
 	defer cancel()
 
 	var (
-		apiOK   = true
-		wkOK    = true
-		rttMs   int64
-		errMsgs []string
+		apiOK          = true
+		wkOK           = true
+		gatewayCapable = false
+		rttMs          int64
+		errMsgs        []string
 	)
 
 	if p.apiURL != nil {
@@ -277,10 +319,16 @@ func (rt *Router) checkPOP(ctx context.Context, p *popState) {
 				apiOK = false
 				errMsgs = append(errMsgs, "api health: "+err.Error())
 			} else {
+				var healthBody struct {
+					Gateway bool `json:"gateway"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&healthBody)
 				_ = resp.Body.Close()
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 					apiOK = false
 					errMsgs = append(errMsgs, fmt.Sprintf("api health status %d", resp.StatusCode))
+				} else {
+					gatewayCapable = healthBody.Gateway
 				}
 			}
 		}
@@ -307,6 +355,7 @@ func (rt *Router) checkPOP(ctx context.Context, p *popState) {
 	p.mu.Lock()
 	p.healthy = apiOK
 	p.workerdHealthy = wkOK
+	p.gatewayCapable = gatewayCapable
 	if apiOK || (p.apiURL == nil && wkOK) {
 		p.rttMs = rttMs
 	}
@@ -372,6 +421,23 @@ func (rt *Router) matchDataPlane(r *http.Request) (workerName, forwardPath, rout
 	// Never treat explicit management / gRPC-Web control-plane paths on platform hosts as worker data plane.
 	if isControlPlanePath(r.URL.Path) {
 		return "", "", "", false, false
+	}
+
+	// If an unknown custom hostname arrives before the periodic health tick refreshes /api/v1/routes/table,
+	// perform a debounced on-demand sync so newly registered Custom Domains & Wildcard Routes take effect immediately.
+	if host := gateway.StripHostPort(r.Host); host != "" &&
+		host != "localhost" && net.ParseIP(host) == nil &&
+		host != rt.cfg.Domain && !strings.HasSuffix(host, "."+rt.cfg.Domain) {
+		rt.syncCustomRoutesDebounced(r.Context())
+		rt.routeMu.RLock()
+		domains = rt.customDomains
+		routes = rt.customRoutes
+		rt.routeMu.RUnlock()
+		if len(domains) > 0 || len(routes) > 0 {
+			if m, matched := gateway.MatchCustomDomainOrRoute(domains, routes, r.Host, r.URL.Path); matched {
+				return m.WorkerName, m.ForwardPath, m.MatchHeader, true, true
+			}
+		}
 	}
 
 	// 3. Host-based single global domain: <worker>.<ANYCAST_DOMAIN>
@@ -487,6 +553,9 @@ func (rt *Router) proxyControlPlane(w http.ResponseWriter, r *http.Request, pop 
 	}
 
 	proxy.ServeHTTP(w, r)
+	if isRouteMutationRequest(r) {
+		rt.invalidateRouteCache()
+	}
 }
 
 func (rt *Router) serveDataPlane(w http.ResponseWriter, r *http.Request, workerName, forwardPath, routeMatch string, isHostRoute bool) {
@@ -504,10 +573,14 @@ func (rt *Router) proxyDataPlane(w http.ResponseWriter, r *http.Request, pop *po
 		rt.failoverCount.Add(1)
 	}
 
-	useWorkerd := pop.workerdURL != nil
+	// Route through the POP's workerd-api Edge Gateway whenever the POP reports gateway capability
+	// (e.g. DEFAULT_WORKERD_URL or k8s mode) or DataPlaneViaGateway is set, so per-worker
+	// IsolateLimiter concurrency caps, slot routing, scaling events, and latency metrics run live!
+	useGateway := pop.apiURL != nil && (rt.cfg.DataPlaneViaGateway || pop.isGatewayCapable() || pop.workerdURL == nil)
+	useWorkerd := !useGateway && pop.workerdURL != nil
 	target := pop.workerdURL
 	targetPath := forwardPath
-	if !useWorkerd {
+	if useGateway {
 		target = pop.apiURL
 		if isHostRoute {
 			targetPath = "/w/" + workerName + forwardPath

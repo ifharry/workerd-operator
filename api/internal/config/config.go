@@ -27,6 +27,7 @@ type Config struct {
 	RPCHTTPURL        string
 	RPCAuthToken      string
 	UIDistDir         string
+	DefaultWorkerdURL string
 
 	// Phase 4: POP identity
 	POPID       string
@@ -223,6 +224,7 @@ func LoadFromEnv() Config {
 		RPCHTTPURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("RPC_HTTP_URL")), "/"),
 		RPCAuthToken:      os.Getenv("RPC_AUTH_TOKEN"),
 		UIDistDir:         strings.TrimSpace(os.Getenv("UI_DIST_DIR")),
+		DefaultWorkerdURL: strings.TrimRight(strings.TrimSpace(os.Getenv("DEFAULT_WORKERD_URL")), "/"),
 
 		POPID:       popID,
 		POPName:     strings.TrimSpace(os.Getenv("POP_NAME")),
