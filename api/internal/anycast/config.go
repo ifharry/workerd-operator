@@ -25,12 +25,13 @@ type POPConfig struct {
 
 // Config holds runtime configuration for the Anycast Edge Router.
 type Config struct {
-	ListenAddr     string
-	VIPs           []string
-	Domain         string
-	HealthInterval time.Duration
-	HealthTimeout  time.Duration
-	POPs           []POPConfig
+	ListenAddr          string
+	VIPs                []string
+	Domain              string
+	HealthInterval      time.Duration
+	HealthTimeout       time.Duration
+	DataPlaneViaGateway bool
+	POPs                []POPConfig
 }
 
 // LoadConfigFromEnv parses Anycast Router configuration from environment variables.
@@ -80,13 +81,19 @@ func LoadConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 
+	viaGateway := false
+	if raw := strings.ToLower(strings.TrimSpace(os.Getenv("ANYCAST_DATA_PLANE_VIA_GATEWAY"))); raw == "true" || raw == "1" || raw == "yes" {
+		viaGateway = true
+	}
+
 	return Config{
-		ListenAddr:     listenAddr,
-		VIPs:           vips,
-		Domain:         domain,
-		HealthInterval: healthInterval,
-		HealthTimeout:  healthTimeout,
-		POPs:           pops,
+		ListenAddr:          listenAddr,
+		VIPs:                vips,
+		Domain:              domain,
+		HealthInterval:      healthInterval,
+		HealthTimeout:       healthTimeout,
+		DataPlaneViaGateway: viaGateway,
+		POPs:                pops,
 	}, nil
 }
 

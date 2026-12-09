@@ -135,12 +135,18 @@ func (g *Gateway) ResolveUpstream(ctx context.Context, workerName string) (strin
 	wk, err := g.store.GetWorker(ctx, workerName)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if g.cfg.DefaultWorkerdURL != "" {
+				return g.cfg.DefaultWorkerdURL, nil
+			}
 			return "", ErrWorkerNotFound
 		}
 		return "", err
 	}
 	if wk.ServiceURL != "" {
 		return wk.ServiceURL, nil
+	}
+	if g.cfg.DefaultWorkerdURL != "" {
+		return g.cfg.DefaultWorkerdURL, nil
 	}
 	if g.store.BackendMode() == "k8s" {
 		ns := wk.Namespace
@@ -206,6 +212,9 @@ func (g *Gateway) proxyToWorker(w http.ResponseWriter, r *http.Request, workerNa
 		origProto = "https"
 	}
 
+	if incomingMatch := strings.TrimSpace(r.Header.Get("X-Workerd-Route-Match")); incomingMatch != "" {
+		routeMatch = incomingMatch
+	}
 	if routeMatch != "" {
 		rec.Header().Set("X-Workerd-Route-Match", routeMatch)
 	}
