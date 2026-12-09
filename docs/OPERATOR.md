@@ -8,11 +8,11 @@ This document covers the architecture, package layout, complete native Cloudflar
 
 | Package | Responsibility |
 | --- | --- |
-| `operator/api/v1alpha1/` | Strongly-typed Kubernetes CRDs (`Worker`, `CustomBinding`, `WorkerdCluster`) with `AddToScheme` registration and complete `DeepCopy` implementations matching [PROTOCOL.md](./PROTOCOL.md) §3 and §7–§10 (all native bindings, `crons`, `queueConsumers`, `migrations`, `sourcePOP`/`replicatedVersion`, `WorkerdCluster.spec.pop`, `spec.federation`, `spec.leaderElection`, `status.leaderStatus`, `status.federationPeers`). |
-| `operator/pkg/capnpgen/` | Deterministic Cap'n Proto (`config.capnp`) generator + built-in internal ES module shims (`workerd-operator:rpc-binding`, `do-binding`, `r2-binding`, `d1-binding`, `analytics-binding`, `hyperdrive-binding`, `ratelimit-binding`, `assets-binding`, `operator-ingress`, `operator-health`, `operator-tail`). Verified live against `docker.io/cloudflare/workerd:1.20261207.1`. |
-| `operator/pkg/rpcclient/` | Thread-safe, auto-reconnecting TCP `{packet, 4}` (4-byte big-endian uint32 length-prefixed) JSON-RPC client for Erlang `workerd_rpc` (`:9090`), covering routes, bindings, crons, POP configuration/status, leader election, and replicated Worker versions. |
-| `operator/internal/controller/` | `controller-runtime` reconcilers for `Worker`, `CustomBinding`, `WorkerdCluster`, plus leader-elected `FederationSync` runnable that reconciles replicated multi-POP `WorkerVersion` envelopes into local Kubernetes `ConfigMap`s and `Worker` CRs. |
-| `operator/internal/app/` & `cmd/{operator,manager}/` | Shared operator entrypoint wiring CLI flags, environment variables, POP-scoped Kubernetes Lease leader election, health/ready probes (`:8082`), metrics, and `FederationSync`. Both `./cmd/operator` (expected by root `Makefile`) and `./cmd/manager` build the same binary. |
+| `operator/api/v1alpha1/` | Strongly-typed Kubernetes CRDs (`Worker`, `CustomBinding`, `WorkerdCluster`) with `AddToScheme` registration and complete `DeepCopy` implementations matching [PROTOCOL.md](./PROTOCOL.md) §3 and §7–§13 (all native bindings, `customDomains`, `routes`, `scaling`, `placement`, `usageModel`, `crons`, `queueConsumers`, `migrations`, `sourcePOP`/`replicatedVersion`, `WorkerdCluster.spec.bindings`, `spec.pop`, `spec.federation`, `spec.leaderElection`, `status.leaderStatus`, `status.federationPeers`). |
+| `operator/pkg/capnpgen/` | Deterministic Cap'n Proto (`config.capnp`) generator, self-registering modular `NativeBindingRenderer` plugin registry (`registry.go`), feature-toggle enforcement (`BindingEnabled` / `BindingDisabledError`), and built-in internal ES module shims (`workerd-operator:rpc-binding`, `do-binding`, `r2-binding`, `d1-binding`, `analytics-binding`, `hyperdrive-binding`, `ratelimit-binding`, `assets-binding`, `operator-ingress`, `operator-health`, `operator-tail`). Verified live against `docker.io/cloudflare/workerd:1.20261207.1`. |
+| `operator/pkg/rpcclient/` | Thread-safe, auto-reconnecting TCP `{packet, 4}` (4-byte big-endian uint32 length-prefixed) JSON-RPC client for Erlang `workerd_rpc` (`:9090`), covering routes, custom domains, wildcard route patterns, bindings, binding catalog, crons, isolate scaling policy/status, POP configuration/status, leader election, and replicated Worker versions. |
+| `operator/internal/controller/` | `controller-runtime` reconcilers for `Worker` (including `networking.k8s.io/v1` `Ingress` for Custom Domains/Routes and `BindingDisabled` Conditions), `CustomBinding`, `WorkerdCluster`, plus leader-elected `FederationSync` and `IsolateAutoscaler` runnables. |
+| `operator/internal/app/` & `cmd/{operator,manager}/` | Shared operator entrypoint wiring CLI flags, environment variables, POP-scoped Kubernetes Lease leader election, health/ready probes (`:8082`), metrics, `FederationSync`, and `IsolateAutoscaler`. Both `./cmd/operator` (expected by root `Makefile`) and `./cmd/manager` build the same binary. |
 
 ---
 
@@ -29,6 +29,33 @@ Every native Cloudflare Workers binding type runs on stock `docker.io/cloudflare
 - **Cron Triggers**: `WorkerReconciler` syncs `spec.crons` / `spec.triggers.crons` to Erlang RPC (`cron.upsert` / `cron.delete`); internal `operator-ingress` Worker bridges `POST /__workerd_cron` and `GET /__scheduled` directly to `userWorker.scheduled({ cron, scheduledTime })`.
 - **Static Assets**: `assets` mounts `assetConfigMap` into `/etc/workerd/assets/` via `ProjectedVolume` and exposes a read-only `workerd` `DiskDirectory` service (or falls back to `"workerd-operator:assets-binding"` over Erlang RPC).
 - **Custom Bindings**: Any non-standard type uses `"workerd-operator:rpc-binding"` JS `Proxy` (or a `CustomBinding` CRD's custom `clientShim`) dispatching to `POST /rpc/v1/binding/invoke`.
+
+### 2.1 Modular Native Binding Plugin Registry (`pkg/capnpgen/registry.go`)
+
+Phase 6 bindings plug into `capnpgen` with zero edits to `generator.go` by placing a single self-registering file at `operator/pkg/capnpgen/binding_<key>.go`:
+
+```go
+func init() {
+    RegisterNativeBinding(myBindingPlugin{})
+}
+```
+
+- **`NativeBindingRenderer`**: implements `Key() string`, `WranglerTypes() []string`, and `Render(ctx *RenderContext, idx int, b v1alpha1.BindingSpec) (string, error)`.
+- **`RenderContext` helpers**: `RegisterExtension`, `RenderWrappedBinding`, `RenderTextBinding`, `RenderJSONBinding`, `RenderRawJSONBinding`, `RenderDataBinding`, `RenderServiceBinding`, `AddExternalService`, `AddDiskService`, `RequireErlangRPC`, `IsBindingEnabled`, `WorkerName`, `WorkerNamespace`, `ActiveVersionID`, `Annotations`, `RPCHTTPAddress`, `RPCAuthToken`, `RPCAuthHeaders`, and `ClusterDomain`.
+- **Feature Toggle Gating**: `BindingEnabled(key)` evaluates `BINDING_<KEY_UPPER>_ENABLED` (highest precedence) then `BINDINGS_CONFIG_JSON`, overlaid with `WorkerdCluster.spec.bindings[<key>].enabled` (default `true`). Any Worker referencing a disabled binding fails reconciliation cleanly with `Phase: Failed` and `Condition{Type: "BindingDisabled", Status: True, Reason: "BindingDisabled"}`.
+
+---
+
+## 2.2 Custom Domains, Custom Routes & Isolate Concurrency Autoscaler
+
+- **Custom Domains & Custom Routes (`WorkerReconciler`)**:
+  - Reconciles a Kubernetes `networking.k8s.io/v1` `Ingress` (`worker-domains-<name>`) covering all `Worker.spec.customDomains[]` (adding `spec.tls[]` whenever `tlsSecretRef` is specified) and `Worker.spec.routes[]` (parsing Cloudflare wildcard patterns like `*.acme.example.com/v1/*` and `*/health` via `ParseRoutePattern`).
+  - Deletes the `Ingress` automatically when both `customDomains` and `routes` are empty.
+  - Syncs entries to Erlang RPC (`domain.upsert`, `route.pattern_upsert`) and cleans them up on Worker deletion (`domain.delete`, `route.pattern_delete`).
+- **Per-Worker Isolate Concurrency Autoscaler (`IsolateAutoscaler`)**:
+  - Leader-elected `controller-runtime` runnable polling every `AUTOSCALER_POLL_INTERVAL_SEC` (default `5s`).
+  - Syncs `Worker.spec.scaling` (`minIsolates`, `maxIsolates`, `maxRequestsPerIsolate`, `scaleUpThresholdPct`, `scaleDownCooldownSeconds`, `targetConcurrency`) via `scaling.set_policy` and polls `scaling.status`.
+  - Patches `Deployment.spec.replicas` cleanly clamped within `[minIsolates, maxIsolates]` and records scale transitions (up to 50 recent events) in `Worker.status.scaleEvents` and `Worker.status.scaling`.
 
 ---
 
@@ -85,6 +112,7 @@ go build -o ../bin/workerd-operator ./cmd/operator
 | `--pop-id` | `POP_ID` | *(empty)* |
 | `--pop-region` | `POP_REGION` | *(empty)* |
 | `--federation-sync-interval` | `FEDERATION_SYNC_INTERVAL_SEC` | `5` |
+| `--autoscaler-poll-interval` | `AUTOSCALER_POLL_INTERVAL_SEC` | `5` |
 | `--health-probe-bind-address` | `HEALTH_PROBE_BIND_ADDRESS` | `:8082` |
 | `--metrics-bind-address` | `METRICS_BIND_ADDRESS` | `0` |
 | `--leader-elect` | — | `false` |

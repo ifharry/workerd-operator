@@ -148,6 +148,63 @@ func (s *fakeRPCServer) handleConn(conn net.Conn) {
 				_ = json.Unmarshal(req.Params, &p)
 				resp["ok"] = true
 				resp["result"] = map[string]any{"configured": true, "bucket": p.Bucket, "provider": p.Provider}
+			case "domain.upsert":
+				var p DomainUpsertParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"upserted": true, "hostname": p.Hostname, "worker": p.Worker, "status": "active"}
+			case "domain.delete":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"deleted": true}
+			case "domain.list":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"domains": []map[string]any{
+						{"hostname": "api.example.com", "worker": "hello", "zone_name": "example.com", "tls_secret_ref": "api-tls", "status": "active"},
+					},
+				}
+			case "route.pattern_upsert":
+				var p RoutePatternUpsertParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"upserted": true, "id": p.ID, "pattern": p.Pattern}
+			case "route.pattern_delete":
+				resp["ok"] = true
+				resp["result"] = map[string]any{"deleted": true}
+			case "route.pattern_list":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"routes": []map[string]any{
+						{"id": "rt-1", "pattern": "example.com/api/*", "worker": "hello", "priority": 50},
+					},
+				}
+			case "scaling.set_policy":
+				var p ScalingPolicyParams
+				_ = json.Unmarshal(req.Params, &p)
+				resp["ok"] = true
+				resp["result"] = map[string]any{"updated": true, "worker": p.Worker}
+			case "scaling.status":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"worker":           "hello",
+					"active_isolates":  2,
+					"desired_isolates": 4,
+					"in_flight":        180,
+					"total_requests":   1200,
+					"utilization_pct":  90.0,
+					"scale_events": []map[string]any{
+						{"timestamp": "2026-12-09T22:00:00Z", "from_isolates": 1, "to_isolates": 2, "reason": "scale-up"},
+					},
+				}
+			case "binding.catalog":
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"total_count":   26,
+					"enabled_count": 25,
+					"bindings": []map[string]any{
+						{"key": "vectorize", "name": "Vectorize", "category": "AI & Data", "enabled": true, "implemented": true},
+					},
+				}
 			default:
 				resp["ok"] = false
 				resp["error"] = map[string]string{"code": "method_not_found", "message": req.Method}
@@ -286,6 +343,35 @@ func TestTCPClientFullProtocolAndReconnect(t *testing.T) {
 	}
 	if r2Cfg, err := client.ConfigureR2Bucket(ctx, ConfigureR2BucketParams{Bucket: "media", Provider: "s3", BackingBucket: "corp-media", Region: "us-east-1"}); err != nil || !r2Cfg.Configured {
 		t.Fatalf("ConfigureR2Bucket failed: %v, %+v", err, r2Cfg)
+	}
+
+	// Phase 6: Custom Domains, Custom Routes, Isolate Scaling, and Binding Catalog.
+	if du, err := client.DomainUpsert(ctx, DomainUpsertParams{Worker: "hello", Hostname: "api.example.com", TLSSecretRef: "api-tls"}); err != nil || !du.Upserted {
+		t.Fatalf("DomainUpsert failed: %v, %+v", err, du)
+	}
+	if dl, err := client.DomainList(ctx, "hello"); err != nil || len(dl.Domains) != 1 || dl.Domains[0].Hostname != "api.example.com" {
+		t.Fatalf("DomainList failed: %v, %+v", err, dl)
+	}
+	if dd, err := client.DomainDelete(ctx, DomainDeleteParams{Worker: "hello", Hostname: "api.example.com"}); err != nil || !dd.Deleted {
+		t.Fatalf("DomainDelete failed: %v, %+v", err, dd)
+	}
+	if ru, err := client.RoutePatternUpsert(ctx, RoutePatternUpsertParams{ID: "rt-1", Worker: "hello", Pattern: "example.com/api/*", Priority: 50}); err != nil || !ru.Upserted {
+		t.Fatalf("RoutePatternUpsert failed: %v, %+v", err, ru)
+	}
+	if rl, err := client.RoutePatternList(ctx, "hello"); err != nil || len(rl.Routes) != 1 || rl.Routes[0].Pattern != "example.com/api/*" {
+		t.Fatalf("RoutePatternList failed: %v, %+v", err, rl)
+	}
+	if rd, err := client.RoutePatternDelete(ctx, RoutePatternDeleteParams{Worker: "hello", ID: "rt-1"}); err != nil || !rd.Deleted {
+		t.Fatalf("RoutePatternDelete failed: %v, %+v", err, rd)
+	}
+	if sp, err := client.ScalingSetPolicy(ctx, ScalingPolicyParams{Worker: "hello", MinIsolates: 1, MaxIsolates: 10, MaxRequestsPerIsolate: 100, ScaleUpThresholdPct: 75, ScaleDownCooldownSeconds: 60}); err != nil || !sp.Updated {
+		t.Fatalf("ScalingSetPolicy failed: %v, %+v", err, sp)
+	}
+	if ss, err := client.ScalingGetStatus(ctx, "hello"); err != nil || ss.DesiredIsolates != 4 || ss.EffectiveInFlight() != 180 || len(ss.ScaleEvents) != 1 {
+		t.Fatalf("ScalingGetStatus failed: %v, %+v", err, ss)
+	}
+	if cat, err := client.BindingCatalog(ctx); err != nil || cat.TotalCount != 26 || len(cat.Bindings) != 1 {
+		t.Fatalf("BindingCatalog failed: %v, %+v", err, cat)
 	}
 }
 

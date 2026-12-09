@@ -68,6 +68,7 @@ func Run() {
 		popID                  string
 		popRegion              string
 		federationSyncSec      uint
+		autoscalerPollSec      uint
 	)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", envOrDefault("METRICS_BIND_ADDRESS", "0"),
@@ -102,6 +103,8 @@ func Run() {
 		"Optional POP region label (e.g. us-east).")
 	flag.UintVar(&federationSyncSec, "federation-sync-interval", uint(envUint32OrDefault("FEDERATION_SYNC_INTERVAL_SEC", 5)),
 		"Interval (seconds) for polling Erlang RPC for replicated multi-POP Worker versions.")
+	flag.UintVar(&autoscalerPollSec, "autoscaler-poll-interval", uint(envUint32OrDefault("AUTOSCALER_POLL_INTERVAL_SEC", 5)),
+		"Interval (seconds) for polling Erlang RPC isolate concurrency scaling status.")
 
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
@@ -123,6 +126,7 @@ func Run() {
 		POPID:                  popID,
 		POPRegion:              popRegion,
 		FederationSyncInterval: time.Duration(federationSyncSec) * time.Second,
+		AutoscalerPollInterval: time.Duration(autoscalerPollSec) * time.Second,
 	}.WithDefaults()
 
 	leaderElectionID := "workerd-operator-leader"
@@ -202,6 +206,15 @@ func Run() {
 			RPCClient: rpcClient,
 		}); err != nil {
 			setupLog.Error(err, "unable to register FederationSync runnable")
+			os.Exit(1)
+		}
+		if err := mgr.Add(&controller.IsolateAutoscaler{
+			Client:       mgr.GetClient(),
+			Config:       opCfg,
+			RPCClient:    rpcClient,
+			PollInterval: opCfg.AutoscalerPollInterval,
+		}); err != nil {
+			setupLog.Error(err, "unable to register IsolateAutoscaler runnable")
 			os.Exit(1)
 		}
 	}

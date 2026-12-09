@@ -22,6 +22,7 @@ const (
 	DefaultShutdownDelayMs        = uint32(5000)
 	DefaultClusterDomain          = "svc.cluster.local"
 	DefaultFederationSyncInterval = 5 * time.Second
+	DefaultAutoscalerPollInterval = 5 * time.Second
 )
 
 // OperatorConfig holds operator-wide runtime defaults loaded from CLI flags and env vars.
@@ -39,6 +40,7 @@ type OperatorConfig struct {
 	POPID                  string
 	POPRegion              string
 	FederationSyncInterval time.Duration
+	AutoscalerPollInterval time.Duration
 }
 
 // WithDefaults returns a copy of OperatorConfig with empty fields populated with standard defaults.
@@ -66,6 +68,9 @@ func (c OperatorConfig) WithDefaults() OperatorConfig {
 	}
 	if c.FederationSyncInterval <= 0 {
 		c.FederationSyncInterval = DefaultFederationSyncInterval
+	}
+	if c.AutoscalerPollInterval <= 0 {
+		c.AutoscalerPollInterval = DefaultAutoscalerPollInterval
 	}
 	return c
 }

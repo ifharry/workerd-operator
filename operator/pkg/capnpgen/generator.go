@@ -35,17 +35,19 @@ type ModuleFile struct {
 
 // RenderInput contains all resolved inputs required to render a deterministic config.capnp.
 type RenderInput struct {
-	Worker          *v1alpha1.Worker
-	Modules         []ModuleFile
-	Secrets         map[string]string
-	CustomBindings  map[string]*v1alpha1.CustomBinding // keyed by CustomBinding.Spec.BindingType
-	RPCHTTPAddress  string
-	RPCAuthToken    string
-	ShutdownDelayMs uint32
-	BaseDir         string
-	HTTPAddress     string
-	HealthAddress   string
-	ClusterDomain   string
+	Worker           *v1alpha1.Worker
+	Modules          []ModuleFile
+	Secrets          map[string]string
+	CustomBindings   map[string]*v1alpha1.CustomBinding // keyed by CustomBinding.Spec.BindingType
+	DisabledBindings map[string]bool                    // canonical binding keys explicitly disabled (e.g. "ai": true)
+	BindingToggles   map[string]bool                    // canonical binding key -> enabled override (e.g. from WorkerdCluster.spec.bindings)
+	RPCHTTPAddress   string
+	RPCAuthToken     string
+	ShutdownDelayMs  uint32
+	BaseDir          string
+	HTTPAddress      string
+	HealthAddress    string
+	ClusterDomain    string
 }
 
 // RenderOutput contains the rendered config.capnp, auxiliary extension files, and content hash.
@@ -131,6 +133,12 @@ func SanitizeIdentifier(raw string) string {
 	return res
 }
 
+// Generate is an alias for Render that generates a deterministic config.capnp and
+// dispatches registered NativeBindingRenderer plugins.
+func Generate(in RenderInput) (*RenderOutput, error) {
+	return Render(in)
+}
+
 // Render generates a deterministic config.capnp and associated internal extension shims.
 func Render(in RenderInput) (*RenderOutput, error) {
 	if in.Worker == nil {
@@ -207,40 +215,20 @@ func Render(in RenderInput) (*RenderOutput, error) {
 	extModulesMap := map[string]extensionDef{}
 	needsErlangRPC := tailEnabled
 
-	registerExt := func(modName, fileName string, content []byte) {
-		extModulesMap[modName] = extensionDef{
-			ModuleName: modName,
-			FileName:   fileName,
-			Content:    content,
-		}
-		extensions[fileName] = content
+	rctx := &RenderContext{
+		in:              in,
+		workerName:      workerName,
+		workerNamespace: workerNS,
+		clusterDomain:   clusterDomain,
+		extensions:      extensions,
+		extModulesMap:   extModulesMap,
+		extraExternals:  &extraExternals,
+		diskServices:    &diskServices,
+		needsErlangRPC:  &needsErlangRPC,
 	}
 
-	renderWrappedBinding := func(name, moduleName string, withRPC bool, metaObj any) (string, error) {
-		metaBytes, err := json.Marshal(metaObj)
-		if err != nil {
-			return "", fmt.Errorf("capnpgen: marshal meta for %q: %w", name, err)
-		}
-		var inner strings.Builder
-		if withRPC {
-			inner.WriteString("          ( name = \"rpc\", service = \"erlang-rpc\" ),\n")
-		}
-		inner.WriteString(fmt.Sprintf("          ( name = \"meta\", json = %s ),\n", quoteCapnp(string(metaBytes))))
-		return fmt.Sprintf(
-			"    (\n"+
-				"      name = %s,\n"+
-				"      wrapped = (\n"+
-				"        moduleName = %s,\n"+
-				"        innerBindings = [\n"+
-				"%s"+
-				"        ],\n"+
-				"      ),\n"+
-				"    ),",
-			quoteCapnp(name),
-			quoteCapnp(moduleName),
-			inner.String(),
-		), nil
-	}
+	registerExt := rctx.RegisterExtension
+	renderWrappedBinding := rctx.RenderWrappedBinding
 
 	var renderedBindings []string
 	for idx, b := range in.Worker.Spec.Bindings {
@@ -249,6 +237,35 @@ func Render(in RenderInput) (*RenderOutput, error) {
 		}
 		if b.Type == "" {
 			return nil, fmt.Errorf("capnpgen: binding %q has empty type", b.Name)
+		}
+
+		// 1. Dispatch through modular NativeBindingRenderer plugins first (Phase 6 registry).
+		if plugin, ok := LookupNativeBinding(b.Type); ok {
+			key := NormalizeBindingKey(plugin.Key())
+			if !rctx.IsBindingEnabled(key) {
+				return nil, &BindingDisabledError{
+					BindingName: b.Name,
+					BindingType: b.Type,
+					Key:         key,
+				}
+			}
+			line, err := plugin.Render(rctx, idx, b)
+			if err != nil {
+				return nil, err
+			}
+			if line != "" {
+				renderedBindings = append(renderedBindings, line)
+			}
+			continue
+		}
+
+		// 2. Enforce feature toggles for standard built-in bindings as well.
+		if key := CanonicalBindingKey(b.Type); key != "" && !rctx.IsBindingEnabled(key) {
+			return nil, &BindingDisabledError{
+				BindingName: b.Name,
+				BindingType: b.Type,
+				Key:         key,
+			}
 		}
 
 		switch b.Type {
@@ -693,6 +710,10 @@ func Render(in RenderInput) (*RenderOutput, error) {
 			}
 			renderedBindings = append(renderedBindings, rb)
 		}
+	}
+
+	if needsErlangRPC && in.RPCHTTPAddress == "" {
+		return nil, errors.New("capnpgen: rendered bindings require RPCHTTPAddress for erlang-rpc service")
 	}
 
 	// Build Cap'n Proto document deterministically.
