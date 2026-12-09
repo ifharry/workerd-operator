@@ -126,9 +126,16 @@ func (r *ResourceRegistry) ListKVNamespaces() []model.KVNamespace {
 }
 
 func (r *ResourceRegistry) CreateKVNamespace(title string) model.KVNamespace {
+	return r.CreateKVNamespaceWithID("", title)
+}
+
+func (r *ResourceRegistry) CreateKVNamespaceWithID(id, title string) model.KVNamespace {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id := strings.ReplaceAll(NewUUID(), "-", "")
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = strings.ReplaceAll(NewUUID(), "-", "")
+	}
 	ns := &model.KVNamespace{
 		ID:        id,
 		Title:     nonEmpty(strings.TrimSpace(title), id),

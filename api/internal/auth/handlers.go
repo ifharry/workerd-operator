@@ -70,12 +70,21 @@ func (m *Manager) HandleAPI(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleProviders(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimRight(m.cfg.PublicBaseURL, "/")
-	if r != nil && r.Host != "" && strings.Contains(base, "localhost") {
+	if r != nil {
 		scheme := "http"
 		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 			scheme = "https"
 		}
-		base = scheme + "://" + r.Host
+		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+			if idx := strings.IndexByte(xfh, ','); idx >= 0 {
+				xfh = strings.TrimSpace(xfh[:idx])
+			}
+			if xfh != "" {
+				base = scheme + "://" + xfh
+			}
+		} else if base == "" && r.Host != "" {
+			base = scheme + "://" + r.Host
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -1083,7 +1083,24 @@ func formatWorkerDetail(wk *model.Worker) map[string]any {
 }
 
 func (h *Handler) effectiveWranglerBaseURL(r *http.Request) string {
-	if r != nil && r.Host != "" && strings.Contains(h.cfg.PublicBaseURL, "localhost") {
+	if r != nil {
+		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+			if idx := strings.IndexByte(xfh, ','); idx >= 0 {
+				xfh = strings.TrimSpace(xfh[:idx])
+			}
+			if xfh != "" {
+				scheme := "http"
+				if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+					scheme = "https"
+				}
+				return scheme + "://" + xfh + "/client/v4"
+			}
+		}
+	}
+	if strings.TrimSpace(h.cfg.PublicBaseURL) != "" {
+		return h.cfg.WranglerAPIBaseURL()
+	}
+	if r != nil && r.Host != "" {
 		scheme := "http"
 		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 			scheme = "https"

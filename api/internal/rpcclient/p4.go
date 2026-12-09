@@ -70,25 +70,153 @@ func (c *Client) POPLagMatrix(ctx context.Context) (map[string]any, error) {
 
 // StorageBackends fetches active KV/R2/D1/DO/Queue storage backend details from Erlang RPC.
 func (c *Client) StorageBackends(ctx context.Context) (map[string]any, error) {
+	if c == nil || !c.Configured() {
+		return nil, errors.New("erlang rpc client not configured")
+	}
+	hasBackendKeys := func(m map[string]any) bool {
+		for _, k := range []string{"kv", "r2", "d1", "durable_objects", "queues"} {
+			if _, ok := m[k]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	unwrap := func(raw map[string]any) map[string]any {
+		if raw == nil {
+			return nil
+		}
+		if b, ok := raw["storage_backends"].(map[string]any); ok && hasBackendKeys(b) {
+			return b
+		}
+		if b, ok := raw["backends"].(map[string]any); ok && hasBackendKeys(b) {
+			return b
+		}
+		if b, ok := raw["storage"].(map[string]any); ok && hasBackendKeys(b) {
+			return b
+		}
+		if hasBackendKeys(raw) {
+			return raw
+		}
+		return nil
+	}
+
 	raw, err := c.Call(ctx, "storage.backends", map[string]any{})
 	if err == nil {
 		var out map[string]any
-		if err := json.Unmarshal(raw, &out); err == nil {
-			if b, ok := out["backends"].(map[string]any); ok {
+		if json.Unmarshal(raw, &out) == nil {
+			if b := unwrap(out); len(b) > 0 {
+				return b, nil
+			}
+		}
+	}
+	if c.httpURL != "" {
+		if status, _, data, httpErr := c.doHTTP(ctx, http.MethodGet, "/rpc/v1/storage/backends", nil, nil); httpErr == nil && status == http.StatusOK {
+			var out map[string]any
+			if json.Unmarshal(data, &out) == nil {
+				if b := unwrap(out); len(b) > 0 {
+					return b, nil
+				}
+			}
+		}
+	}
+	if st, stErr := c.POPStatus(ctx); stErr == nil && st != nil {
+		if b := unwrap(st); len(b) > 0 {
+			return b, nil
+		}
+	}
+	return nil, err
+}
+
+// R2ListBuckets lists all live R2 buckets (including their backing configs) known to Erlang RPC.
+func (c *Client) R2ListBuckets(ctx context.Context) ([]map[string]any, error) {
+	status, _, data, err := c.doHTTP(ctx, http.MethodGet, "/rpc/v1/r2/buckets", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("r2 list buckets status %d: %s", status, string(data))
+	}
+	var wrap struct {
+		Buckets []map[string]any `json:"buckets"`
+	}
+	if err := json.Unmarshal(data, &wrap); err != nil {
+		return nil, err
+	}
+	return wrap.Buckets, nil
+}
+
+// R2GetBacking fetches the sanitized backing storage configuration for an R2 bucket from Erlang RPC.
+func (c *Client) R2GetBacking(ctx context.Context, bucket string) (map[string]any, error) {
+	if raw, err := c.Call(ctx, "r2.get_backing", map[string]any{"bucket": bucket}); err == nil {
+		var out map[string]any
+		if json.Unmarshal(raw, &out) == nil {
+			if b, ok := out["backing"].(map[string]any); ok {
 				return b, nil
 			}
 			return out, nil
 		}
 	}
-	if st, stErr := c.POPStatus(ctx); stErr == nil && st != nil {
-		if storage, ok := st["storage"].(map[string]any); ok {
-			return storage, nil
-		}
-		if storage, ok := st["storage_backends"].(map[string]any); ok {
-			return storage, nil
+	p := fmt.Sprintf("/rpc/v1/r2/%s/backing", url.PathEscape(bucket))
+	status, _, data, err := c.doHTTP(ctx, http.MethodGet, p, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("r2 get backing status %d: %s", status, string(data))
+	}
+	var wrap struct {
+		Backing map[string]any `json:"backing"`
+	}
+	if err := json.Unmarshal(data, &wrap); err != nil {
+		return nil, err
+	}
+	return wrap.Backing, nil
+}
+
+// D1ListDatabases lists all live D1 databases known to Erlang RPC.
+func (c *Client) D1ListDatabases(ctx context.Context) ([]map[string]any, error) {
+	status, _, data, err := c.doHTTP(ctx, http.MethodGet, "/rpc/v1/d1/databases", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("d1 list databases status %d: %s", status, string(data))
+	}
+	var wrap struct {
+		Databases []map[string]any `json:"databases"`
+	}
+	if err := json.Unmarshal(data, &wrap); err != nil {
+		return nil, err
+	}
+	return wrap.Databases, nil
+}
+
+// KVDiscoverNamespaces discovers live KV namespace IDs present in Erlang RPC via its KV CRDT digest.
+func (c *Client) KVDiscoverNamespaces(ctx context.Context) ([]string, error) {
+	status, _, data, err := c.doHTTP(ctx, http.MethodGet, "/rpc/v1/federation/kv/digest", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("kv digest status %d", status)
+	}
+	var wrap struct {
+		Digest map[string]any `json:"digest"`
+	}
+	if err := json.Unmarshal(data, &wrap); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	for composite := range wrap.Digest {
+		if idx := bytes.IndexByte([]byte(composite), 0); idx > 0 {
+			seen[composite[:idx]] = struct{}{}
 		}
 	}
-	return nil, err
+	out := make([]string, 0, len(seen))
+	for ns := range seen {
+		out = append(out, ns)
+	}
+	return out, nil
 }
 
 // POPConfigure dynamically updates POP & peer federation configuration.
