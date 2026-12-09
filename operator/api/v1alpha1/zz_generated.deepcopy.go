@@ -554,6 +554,36 @@ func (in *WorkerSpec) DeepCopyInto(out *WorkerSpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.TailConsumers != nil {
+		in, out := &in.TailConsumers, &out.TailConsumers
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Logpush != nil {
+		in, out := &in.Logpush, &out.Logpush
+		*out = new(bool)
+		**out = **in
+	}
+	if in.Placement != nil {
+		in, out := &in.Placement, &out.Placement
+		*out = new(PlacementSpec)
+		**out = **in
+	}
+	if in.CustomDomains != nil {
+		in, out := &in.CustomDomains, &out.CustomDomains
+		*out = make([]CustomDomainSpec, len(*in))
+		copy(*out, *in)
+	}
+	if in.Routes != nil {
+		in, out := &in.Routes, &out.Routes
+		*out = make([]CustomRouteSpec, len(*in))
+		copy(*out, *in)
+	}
+	if in.Scaling != nil {
+		in, out := &in.Scaling, &out.Scaling
+		*out = new(IsolateScalingSpec)
+		**out = **in
+	}
 	if in.BundleRef != nil {
 		in, out := &in.BundleRef, &out.BundleRef
 		*out = new(BundleRef)
@@ -628,6 +658,21 @@ func (in *WorkerSpec) DeepCopy() *WorkerSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *WorkerStatus) DeepCopyInto(out *WorkerStatus) {
 	*out = *in
+	if in.CustomDomains != nil {
+		in, out := &in.CustomDomains, &out.CustomDomains
+		*out = make([]CustomDomainStatus, len(*in))
+		copy(*out, *in)
+	}
+	if in.ScaleEvents != nil {
+		in, out := &in.ScaleEvents, &out.ScaleEvents
+		*out = make([]ScaleEvent, len(*in))
+		copy(*out, *in)
+	}
+	if in.Scaling != nil {
+		in, out := &in.Scaling, &out.Scaling
+		*out = new(WorkerScalingStatus)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))
@@ -734,6 +779,15 @@ func (in *WorkerdClusterSpec) DeepCopyInto(out *WorkerdClusterSpec) {
 		in, out := &in.Storage, &out.Storage
 		*out = new(StorageSpec)
 		(*in).DeepCopyInto(*out)
+	}
+	if in.Bindings != nil {
+		in, out := &in.Bindings, &out.Bindings
+		*out = make(map[string]BindingToggleSpec, len(*in))
+		for key, val := range *in {
+			var outVal BindingToggleSpec
+			val.DeepCopyInto(&outVal)
+			(*out)[key] = outVal
+		}
 	}
 	if in.POP != nil {
 		in, out := &in.POP, &out.POP
@@ -882,6 +936,136 @@ func (in *WorkerdClusterStatus) DeepCopy() *WorkerdClusterStatus {
 		return nil
 	}
 	out := new(WorkerdClusterStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *CustomDomainSpec) DeepCopyInto(out *CustomDomainSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new CustomDomainSpec.
+func (in *CustomDomainSpec) DeepCopy() *CustomDomainSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(CustomDomainSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *CustomRouteSpec) DeepCopyInto(out *CustomRouteSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new CustomRouteSpec.
+func (in *CustomRouteSpec) DeepCopy() *CustomRouteSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(CustomRouteSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *IsolateScalingSpec) DeepCopyInto(out *IsolateScalingSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new IsolateScalingSpec.
+func (in *IsolateScalingSpec) DeepCopy() *IsolateScalingSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(IsolateScalingSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *PlacementSpec) DeepCopyInto(out *PlacementSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new PlacementSpec.
+func (in *PlacementSpec) DeepCopy() *PlacementSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(PlacementSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *CustomDomainStatus) DeepCopyInto(out *CustomDomainStatus) {
+	*out = *in
+}
+
+// DeepCopy creates a new CustomDomainStatus.
+func (in *CustomDomainStatus) DeepCopy() *CustomDomainStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(CustomDomainStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ScaleEvent) DeepCopyInto(out *ScaleEvent) {
+	*out = *in
+}
+
+// DeepCopy creates a new ScaleEvent.
+func (in *ScaleEvent) DeepCopy() *ScaleEvent {
+	if in == nil {
+		return nil
+	}
+	out := new(ScaleEvent)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *WorkerScalingStatus) DeepCopyInto(out *WorkerScalingStatus) {
+	*out = *in
+	if in.ScaleEvents != nil {
+		in, out := &in.ScaleEvents, &out.ScaleEvents
+		*out = make([]ScaleEvent, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new WorkerScalingStatus.
+func (in *WorkerScalingStatus) DeepCopy() *WorkerScalingStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(WorkerScalingStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *BindingToggleSpec) DeepCopyInto(out *BindingToggleSpec) {
+	*out = *in
+	if in.Config != nil {
+		in, out := &in.Config, &out.Config
+		*out = new(apiextensionsv1.JSON)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy creates a new BindingToggleSpec.
+func (in *BindingToggleSpec) DeepCopy() *BindingToggleSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(BindingToggleSpec)
 	in.DeepCopyInto(out)
 	return out
 }

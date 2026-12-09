@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,6 +76,29 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 						Namespace: worker.Namespace,
 					})
 				}
+				for _, cd := range worker.Spec.CustomDomains {
+					if host := strings.ToLower(strings.TrimSpace(cd.Hostname)); host != "" {
+						_, _ = r.RPCClient.DomainDelete(ctx, rpcclient.DomainDeleteParams{
+							Worker:    scriptName,
+							Namespace: worker.Namespace,
+							Hostname:  host,
+						})
+					}
+				}
+				for i, rt := range worker.Spec.Routes {
+					if pat := strings.TrimSpace(rt.Pattern); pat != "" {
+						routeID := rt.ID
+						if routeID == "" {
+							routeID = fmt.Sprintf("%s-route-%d", scriptName, i)
+						}
+						_, _ = r.RPCClient.RoutePatternDelete(ctx, rpcclient.RoutePatternDeleteParams{
+							ID:        routeID,
+							Worker:    scriptName,
+							Namespace: worker.Namespace,
+							Pattern:   pat,
+						})
+					}
+				}
 			}
 			controllerutil.RemoveFinalizer(&worker, v1alpha1.FinalizerWorker)
 			if err := r.Update(ctx, &worker); err != nil {
@@ -114,18 +139,46 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	// 4. Render deterministic config.capnp + internal extension shims.
+	var bindingToggles map[string]bool
+	if clusterCR != nil && len(clusterCR.Spec.Bindings) > 0 {
+		bindingToggles = make(map[string]bool, len(clusterCR.Spec.Bindings))
+		for k, v := range clusterCR.Spec.Bindings {
+			bindingToggles[capnpgen.NormalizeBindingKey(k)] = v.Enabled
+		}
+	}
+
 	rendered, err := capnpgen.Render(capnpgen.RenderInput{
 		Worker:          &worker,
 		Modules:         modules,
 		Secrets:         secretsMap,
 		CustomBindings:  customBindings,
+		BindingToggles:  bindingToggles,
 		RPCHTTPAddress:  cfg.RPCHTTPAddress,
 		RPCAuthToken:    cfg.RPCAuthToken,
 		ShutdownDelayMs: cfg.ShutdownDelayMs,
 		ClusterDomain:   cfg.ClusterDomain,
 	})
 	if err != nil {
+		if _, isDisabled := capnpgen.IsBindingDisabledError(err); isDisabled {
+			apimeta.SetStatusCondition(&worker.Status.Conditions, metav1.Condition{
+				Type:               "BindingDisabled",
+				Status:             metav1.ConditionTrue,
+				ObservedGeneration: worker.Generation,
+				Reason:             "BindingDisabled",
+				Message:            err.Error(),
+			})
+			return r.failStatus(ctx, &worker, "BindingDisabled", err.Error()), nil
+		}
 		return r.failStatus(ctx, &worker, "ConfigGenerationFailed", err.Error()), nil
+	}
+	if apimeta.FindStatusCondition(worker.Status.Conditions, "BindingDisabled") != nil {
+		apimeta.SetStatusCondition(&worker.Status.Conditions, metav1.Condition{
+			Type:               "BindingDisabled",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: worker.Generation,
+			Reason:             "BindingsEnabled",
+			Message:            "All referenced bindings are enabled",
+		})
 	}
 
 	// 5. Reconcile rendered config Secret: workerd-cfg-<name>.
@@ -146,7 +199,13 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.failStatus(ctx, &worker, "ServiceReconcileFailed", err.Error()), err
 	}
 
-	// 8. Compute URLs & readiness and sync route to Erlang RPC.
+	// 7b. Reconcile Kubernetes Ingress for spec.customDomains[] and spec.routes[].
+	ingressName, err := r.reconcileIngress(ctx, &worker, workloadName)
+	if err != nil {
+		return r.failStatus(ctx, &worker, "IngressReconcileFailed", err.Error()), err
+	}
+
+	// 8. Compute URLs & readiness and sync route, custom domains, routes, crons, and scaling policy to Erlang RPC.
 	serviceURL := fmt.Sprintf("http://%s.%s.%s:%d", workloadName, worker.Namespace, cfg.ClusterDomain, workerdHTTPPort)
 	subdomainEnabled := true
 	if worker.Spec.SubdomainEnabled != nil {
@@ -155,12 +214,46 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	publicURL := cfg.BuildPublicURL(scriptName, subdomainEnabled)
 
 	desiredReplicas := worker.EffectiveReplicas()
+	if dep.Spec.Replicas != nil {
+		desiredReplicas = *dep.Spec.Replicas
+	}
 	readyReplicas := dep.Status.ReadyReplicas
 	isReady := desiredReplicas == 0 || readyReplicas >= desiredReplicas
 
 	accountID := worker.Spec.AccountID
 	if accountID == "" {
 		accountID = "default"
+	}
+
+	domainStatuses := make([]v1alpha1.CustomDomainStatus, 0, len(worker.Spec.CustomDomains))
+	for _, cd := range worker.Spec.CustomDomains {
+		host := strings.ToLower(strings.TrimSpace(cd.Hostname))
+		if host == "" {
+			continue
+		}
+		ds := v1alpha1.CustomDomainStatus{
+			Hostname:     host,
+			ZoneName:     cd.ZoneName,
+			TLSSecretRef: cd.TLSSecretRef,
+			IngressName:  ingressName,
+			Status:       "active",
+		}
+		if r.RPCClient != nil {
+			if _, dErr := r.RPCClient.DomainUpsert(ctx, rpcclient.DomainUpsertParams{
+				Worker:              scriptName,
+				Namespace:           worker.Namespace,
+				Hostname:            host,
+				ZoneName:            cd.ZoneName,
+				TLSSecretRef:        cd.TLSSecretRef,
+				OverrideExistingDNS: cd.OverrideExistingDNS,
+				Status:              "active",
+			}); dErr != nil && !isRPCMethodNotFound(dErr) {
+				logger.Error(dErr, "domain.upsert failed", "worker", scriptName, "hostname", host)
+				ds.Status = "error"
+				ds.Message = dErr.Error()
+			}
+		}
+		domainStatuses = append(domainStatuses, ds)
 	}
 
 	if r.RPCClient != nil {
@@ -175,6 +268,50 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}); err != nil {
 			logger.Error(err, "failed to sync Worker route to Erlang RPC", "worker", scriptName)
 			return r.failStatus(ctx, &worker, "RPCRouteSyncFailed", err.Error()), err
+		}
+
+		// Sync custom route patterns to Erlang RPC.
+		for i, rt := range worker.Spec.Routes {
+			pat := strings.TrimSpace(rt.Pattern)
+			if pat == "" {
+				continue
+			}
+			routeID := rt.ID
+			if routeID == "" {
+				routeID = fmt.Sprintf("%s-route-%d", scriptName, i)
+			}
+			priority := rt.Priority
+			if priority <= 0 {
+				priority = 100
+			}
+			if _, rErr := r.RPCClient.RoutePatternUpsert(ctx, rpcclient.RoutePatternUpsertParams{
+				ID:           routeID,
+				Worker:       scriptName,
+				Namespace:    worker.Namespace,
+				Pattern:      pat,
+				ZoneName:     rt.ZoneName,
+				Priority:     priority,
+				CustomDomain: rt.CustomDomain,
+			}); rErr != nil && !isRPCMethodNotFound(rErr) {
+				logger.V(1).Info("route.pattern_upsert failed (continuing)", "worker", scriptName, "pattern", pat, "error", rErr)
+			}
+		}
+
+		// Sync isolate concurrency scaling policy to Erlang RPC.
+		if worker.Spec.Scaling != nil {
+			pol := worker.Spec.Scaling.Normalized()
+			if _, sErr := r.RPCClient.ScalingSetPolicy(ctx, rpcclient.ScalingPolicyParams{
+				Worker:                   scriptName,
+				Namespace:                worker.Namespace,
+				MinIsolates:              pol.MinIsolates,
+				MaxIsolates:              pol.MaxIsolates,
+				MaxRequestsPerIsolate:    pol.MaxRequestsPerIsolate,
+				ScaleUpThresholdPct:      pol.ScaleUpThresholdPct,
+				ScaleDownCooldownSeconds: pol.ScaleDownCooldownSeconds,
+				TargetConcurrency:        pol.TargetConcurrency,
+			}); sErr != nil && !isRPCMethodNotFound(sErr) {
+				logger.V(1).Info("scaling.set_policy failed (continuing)", "worker", scriptName, "error", sErr)
+			}
 		}
 
 		// Sync cron trigger schedules to Erlang RPC (leader-only scheduler).
@@ -205,6 +342,9 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	worker.Status.Phase = phase
 	worker.Status.ReadyReplicas = readyReplicas
 	worker.Status.DesiredReplicas = desiredReplicas
+	worker.Status.ActiveIsolates = readyReplicas
+	worker.Status.DesiredIsolates = desiredReplicas
+	worker.Status.CustomDomains = domainStatuses
 	worker.Status.ObservedGeneration = worker.Generation
 	worker.Status.ActiveVersionID = worker.Spec.ActiveVersionID
 	worker.Status.ServiceName = workloadName
@@ -234,6 +374,11 @@ func ConfigSecretName(workerName string) string {
 // WorkloadName returns the deterministic Deployment and Service name for a Worker.
 func WorkloadName(workerName string) string {
 	return "worker-" + workerName
+}
+
+// IngressName returns the deterministic Kubernetes Ingress name for a Worker's custom domains/routes.
+func IngressName(workerName string) string {
+	return "worker-domains-" + workerName
 }
 
 func (r *WorkerReconciler) failStatus(ctx context.Context, w *v1alpha1.Worker, reason, message string) ctrl.Result {
@@ -374,6 +519,9 @@ func (r *WorkerReconciler) resolveSecrets(ctx context.Context, w *v1alpha1.Worke
 func (r *WorkerReconciler) resolveCustomBindings(ctx context.Context, w *v1alpha1.Worker, operatorNS string) (map[string]*v1alpha1.CustomBinding, error) {
 	needed := map[string]struct{}{}
 	for _, b := range w.Spec.Bindings {
+		if _, isPlugin := capnpgen.LookupNativeBinding(b.Type); isPlugin {
+			continue
+		}
 		if !v1alpha1.IsStandardBindingType(b.Type) {
 			needed[b.Type] = struct{}{}
 		}
@@ -591,7 +739,21 @@ func (r *WorkerReconciler) reconcileDeployment(
 			return err
 		}
 		dep.Labels = labels
-		dep.Spec.Replicas = &replicas
+		if w.Spec.Scaling != nil {
+			pol := w.Spec.Scaling.Normalized()
+			if dep.Spec.Replicas == nil {
+				initReplicas := clampInt32(replicas, pol.MinIsolates, pol.MaxIsolates)
+				if w.Spec.Replicas == nil {
+					initReplicas = pol.MinIsolates
+				}
+				dep.Spec.Replicas = &initReplicas
+			} else {
+				clamped := clampInt32(*dep.Spec.Replicas, pol.MinIsolates, pol.MaxIsolates)
+				dep.Spec.Replicas = &clamped
+			}
+		} else {
+			dep.Spec.Replicas = &replicas
+		}
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: selectorLabels}
 		dep.Spec.Strategy = appsv1.DeploymentStrategy{
 			Type: appsv1.RollingUpdateDeploymentStrategyType,
@@ -730,6 +892,188 @@ func (r *WorkerReconciler) reconcileService(ctx context.Context, w *v1alpha1.Wor
 	return err
 }
 
+// ParseRoutePattern parses a Cloudflare Workers route pattern (e.g. "api.example.com/v1/*",
+// "*.example.com/app/*", "*/health") into a Kubernetes Ingress host and path prefix.
+func ParseRoutePattern(pattern string) (host string, pathPrefix string) {
+	p := strings.TrimSpace(pattern)
+	if idx := strings.Index(p, "://"); idx >= 0 {
+		p = p[idx+3:]
+	}
+
+	rawHost := p
+	rawPath := "/"
+	if slashIdx := strings.IndexByte(p, '/'); slashIdx >= 0 {
+		rawHost = p[:slashIdx]
+		rawPath = p[slashIdx:]
+	}
+
+	rawHost = strings.ToLower(strings.TrimSpace(rawHost))
+	// Strip optional :port from host.
+	if colonIdx := strings.LastIndexByte(rawHost, ':'); colonIdx >= 0 {
+		rawHost = rawHost[:colonIdx]
+	}
+	switch {
+	case rawHost == "" || rawHost == "*":
+		host = ""
+	case strings.HasPrefix(rawHost, "*."):
+		host = rawHost
+	case strings.HasPrefix(rawHost, "*"):
+		// Wildcard prefix like "*example.com" -> normalize to "*.example.com" for valid K8s Ingress wildcard host.
+		trimmed := strings.TrimPrefix(rawHost, "*")
+		trimmed = strings.TrimPrefix(trimmed, ".")
+		if trimmed != "" {
+			host = "*." + trimmed
+		}
+	default:
+		host = rawHost
+	}
+
+	// Normalize path prefix by stripping trailing wildcards and extra slashes.
+	if starIdx := strings.IndexByte(rawPath, '*'); starIdx >= 0 {
+		rawPath = rawPath[:starIdx]
+	}
+	rawPath = strings.TrimSpace(rawPath)
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+	if len(rawPath) > 1 {
+		rawPath = strings.TrimRight(rawPath, "/")
+		if rawPath == "" {
+			rawPath = "/"
+		}
+	}
+	return host, rawPath
+}
+
+func (r *WorkerReconciler) reconcileIngress(ctx context.Context, w *v1alpha1.Worker, svcName string) (string, error) {
+	ingName := IngressName(w.Name)
+
+	if len(w.Spec.CustomDomains) == 0 && len(w.Spec.Routes) == 0 {
+		var existing networkingv1.Ingress
+		err := r.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: ingName}, &existing)
+		if err == nil {
+			if delErr := r.Delete(ctx, &existing); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return "", delErr
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return "", err
+		}
+		return "", nil
+	}
+
+	pathTypePrefix := networkingv1.PathTypePrefix
+	backend := networkingv1.IngressBackend{
+		Service: &networkingv1.IngressServiceBackend{
+			Name: svcName,
+			Port: networkingv1.ServiceBackendPort{Number: workerdHTTPPort},
+		},
+	}
+
+	hostOrder := make([]string, 0)
+	pathsByHost := map[string][]string{}
+	seenHostPath := map[string]struct{}{}
+	addHostPath := func(host, p string) {
+		key := host + "\x00" + p
+		if _, exists := seenHostPath[key]; exists {
+			return
+		}
+		seenHostPath[key] = struct{}{}
+		if _, exists := pathsByHost[host]; !exists {
+			hostOrder = append(hostOrder, host)
+		}
+		pathsByHost[host] = append(pathsByHost[host], p)
+	}
+
+	tlsHostsBySecret := map[string][]string{}
+	tlsSeen := map[string]struct{}{}
+
+	for _, cd := range w.Spec.CustomDomains {
+		host := strings.ToLower(strings.TrimSpace(cd.Hostname))
+		if host == "" {
+			continue
+		}
+		addHostPath(host, "/")
+		if secret := strings.TrimSpace(cd.TLSSecretRef); secret != "" {
+			tKey := secret + "\x00" + host
+			if _, ok := tlsSeen[tKey]; !ok {
+				tlsSeen[tKey] = struct{}{}
+				tlsHostsBySecret[secret] = append(tlsHostsBySecret[secret], host)
+			}
+		}
+	}
+
+	for _, rt := range w.Spec.Routes {
+		if strings.TrimSpace(rt.Pattern) == "" {
+			continue
+		}
+		host, pathPrefix := ParseRoutePattern(rt.Pattern)
+		addHostPath(host, pathPrefix)
+	}
+
+	if len(hostOrder) == 0 {
+		return "", nil
+	}
+
+	rules := make([]networkingv1.IngressRule, 0, len(hostOrder))
+	for _, host := range hostOrder {
+		paths := pathsByHost[host]
+		httpPaths := make([]networkingv1.HTTPIngressPath, 0, len(paths))
+		for _, p := range paths {
+			httpPaths = append(httpPaths, networkingv1.HTTPIngressPath{
+				Path:     p,
+				PathType: &pathTypePrefix,
+				Backend:  backend,
+			})
+		}
+		rules = append(rules, networkingv1.IngressRule{
+			Host: host,
+			IngressRuleValue: networkingv1.IngressRuleValue{
+				HTTP: &networkingv1.HTTPIngressRuleValue{
+					Paths: httpPaths,
+				},
+			},
+		})
+	}
+
+	var tlsBlocks []networkingv1.IngressTLS
+	if len(tlsHostsBySecret) > 0 {
+		secretNames := make([]string, 0, len(tlsHostsBySecret))
+		for s := range tlsHostsBySecret {
+			secretNames = append(secretNames, s)
+		}
+		sort.Strings(secretNames)
+		for _, s := range secretNames {
+			hosts := tlsHostsBySecret[s]
+			sort.Strings(hosts)
+			tlsBlocks = append(tlsBlocks, networkingv1.IngressTLS{
+				Hosts:      hosts,
+				SecretName: s,
+			})
+		}
+	}
+
+	ing := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ingName,
+			Namespace: w.Namespace,
+		},
+	}
+
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, ing, func() error {
+		if err := controllerutil.SetControllerReference(w, ing, r.Scheme); err != nil {
+			return err
+		}
+		ing.Labels = workerResourceLabels(w)
+		ing.Spec.Rules = rules
+		ing.Spec.TLS = tlsBlocks
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return ingName, nil
+}
+
 func workerResourceLabels(w *v1alpha1.Worker) map[string]string {
 	accountID := w.Spec.AccountID
 	if accountID == "" {
@@ -817,6 +1161,7 @@ func (r *WorkerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Owns(&networkingv1.Ingress{}).
 		Watches(&v1alpha1.CustomBinding{}, handler.EnqueueRequestsFromMapFunc(r.WorkersForCustomBinding)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.WorkersForBundleConfigMap)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.WorkersForSecretsRef)).

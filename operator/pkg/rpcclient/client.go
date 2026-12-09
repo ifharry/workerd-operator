@@ -43,6 +43,16 @@ type Client interface {
 	UpsertCrons(ctx context.Context, req UpsertCronsParams) (*UpsertCronsResult, error)
 	DeleteCrons(ctx context.Context, req DeleteCronsParams) (*DeleteCronsResult, error)
 	ConfigureR2Bucket(ctx context.Context, req ConfigureR2BucketParams) (*ConfigureR2BucketResult, error)
+	// Phase 6: Custom Domains, Custom Routes, Isolate Concurrency Scaling, and 26-Binding Catalog.
+	DomainUpsert(ctx context.Context, req DomainUpsertParams) (*DomainUpsertResult, error)
+	DomainDelete(ctx context.Context, req DomainDeleteParams) (*DomainDeleteResult, error)
+	DomainList(ctx context.Context, worker string) (*DomainListResult, error)
+	RoutePatternUpsert(ctx context.Context, req RoutePatternUpsertParams) (*RoutePatternUpsertResult, error)
+	RoutePatternDelete(ctx context.Context, req RoutePatternDeleteParams) (*RoutePatternDeleteResult, error)
+	RoutePatternList(ctx context.Context, worker string) (*RoutePatternListResult, error)
+	ScalingSetPolicy(ctx context.Context, req ScalingPolicyParams) (*ScalingPolicyResult, error)
+	ScalingGetStatus(ctx context.Context, worker string) (*ScalingStatusResult, error)
+	BindingCatalog(ctx context.Context) (*BindingCatalogResult, error)
 	Close() error
 }
 
@@ -350,6 +360,186 @@ type ConfigureR2BucketResult struct {
 	Configured bool   `json:"configured"`
 	Bucket     string `json:"bucket,omitempty"`
 	Provider   string `json:"provider,omitempty"`
+}
+
+// DomainUpsertParams is the params payload for domain.upsert (docs/PROTOCOL.md §11.3).
+type DomainUpsertParams struct {
+	Worker              string `json:"worker"`
+	Namespace           string `json:"namespace,omitempty"`
+	Hostname            string `json:"hostname"`
+	ZoneName            string `json:"zone_name,omitempty"`
+	TLSSecretRef        string `json:"tls_secret_ref,omitempty"`
+	TLSSecret           string `json:"tls_secret,omitempty"`
+	OverrideExistingDNS bool   `json:"override_existing_dns,omitempty"`
+	Status              string `json:"status,omitempty"`
+}
+
+// DomainUpsertResult is returned by domain.upsert.
+type DomainUpsertResult struct {
+	Upserted bool   `json:"upserted"`
+	Hostname string `json:"hostname,omitempty"`
+	Worker   string `json:"worker,omitempty"`
+	Status   string `json:"status,omitempty"`
+}
+
+// DomainDeleteParams is the params payload for domain.delete.
+type DomainDeleteParams struct {
+	Worker    string `json:"worker"`
+	Namespace string `json:"namespace,omitempty"`
+	Hostname  string `json:"hostname"`
+}
+
+// DomainDeleteResult is returned by domain.delete.
+type DomainDeleteResult struct {
+	Deleted bool `json:"deleted"`
+}
+
+// DomainRecord represents a registered custom domain returned by domain.list.
+type DomainRecord struct {
+	Hostname            string `json:"hostname"`
+	Worker              string `json:"worker"`
+	Namespace           string `json:"namespace,omitempty"`
+	ZoneName            string `json:"zone_name,omitempty"`
+	TLSSecretRef        string `json:"tls_secret_ref,omitempty"`
+	TLSSecret           string `json:"tls_secret,omitempty"`
+	OverrideExistingDNS bool   `json:"override_existing_dns,omitempty"`
+	Status              string `json:"status,omitempty"`
+	CreatedAt           string `json:"created_at,omitempty"`
+}
+
+// DomainListResult is returned by domain.list.
+type DomainListResult struct {
+	Domains []DomainRecord `json:"domains"`
+}
+
+// RoutePatternUpsertParams is the params payload for route.pattern_upsert.
+type RoutePatternUpsertParams struct {
+	ID           string `json:"id,omitempty"`
+	Worker       string `json:"worker"`
+	Namespace    string `json:"namespace,omitempty"`
+	Pattern      string `json:"pattern"`
+	ZoneName     string `json:"zone_name,omitempty"`
+	Priority     int32  `json:"priority,omitempty"`
+	CustomDomain bool   `json:"custom_domain,omitempty"`
+}
+
+// RoutePatternUpsertResult is returned by route.pattern_upsert.
+type RoutePatternUpsertResult struct {
+	Upserted bool   `json:"upserted"`
+	ID       string `json:"id,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
+}
+
+// RoutePatternDeleteParams is the params payload for route.pattern_delete.
+type RoutePatternDeleteParams struct {
+	ID        string `json:"id,omitempty"`
+	Worker    string `json:"worker"`
+	Namespace string `json:"namespace,omitempty"`
+	Pattern   string `json:"pattern,omitempty"`
+}
+
+// RoutePatternDeleteResult is returned by route.pattern_delete.
+type RoutePatternDeleteResult struct {
+	Deleted bool `json:"deleted"`
+}
+
+// RoutePatternRecord represents a registered custom route pattern returned by route.pattern_list.
+type RoutePatternRecord struct {
+	ID           string `json:"id,omitempty"`
+	Pattern      string `json:"pattern"`
+	Worker       string `json:"worker"`
+	Namespace    string `json:"namespace,omitempty"`
+	ZoneName     string `json:"zone_name,omitempty"`
+	Priority     int32  `json:"priority,omitempty"`
+	CustomDomain bool   `json:"custom_domain,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+}
+
+// RoutePatternListResult is returned by route.pattern_list.
+type RoutePatternListResult struct {
+	Routes []RoutePatternRecord `json:"routes"`
+}
+
+// ScalingPolicyParams is the params payload for scaling.set_policy.
+type ScalingPolicyParams struct {
+	Worker                   string `json:"worker"`
+	Namespace                string `json:"namespace,omitempty"`
+	MinIsolates              int32  `json:"min_isolates"`
+	MaxIsolates              int32  `json:"max_isolates"`
+	MaxRequestsPerIsolate    int32  `json:"max_requests_per_isolate"`
+	ScaleUpThresholdPct      int32  `json:"scale_up_threshold_pct"`
+	ScaleDownCooldownSeconds int32  `json:"scale_down_cooldown_seconds"`
+	TargetConcurrency        int32  `json:"target_concurrency,omitempty"`
+}
+
+// ScalingPolicyResult is returned by scaling.set_policy.
+type ScalingPolicyResult struct {
+	Updated bool   `json:"updated"`
+	Worker  string `json:"worker,omitempty"`
+}
+
+// ScalingEventRecord represents a scale transition recorded by Erlang workerd_rpc_autoscaler.
+type ScalingEventRecord struct {
+	Timestamp        string  `json:"timestamp"`
+	FromIsolates     int32   `json:"from_isolates"`
+	ToIsolates       int32   `json:"to_isolates"`
+	Reason           string  `json:"reason,omitempty"`
+	InFlightRequests int64   `json:"in_flight_requests,omitempty"`
+	UtilizationPct   float64 `json:"utilization_pct,omitempty"`
+}
+
+// ScalingStatusResult is returned by scaling.status.
+type ScalingStatusResult struct {
+	Worker           string               `json:"worker"`
+	ActiveIsolates   int32                `json:"active_isolates"`
+	DesiredIsolates  int32                `json:"desired_isolates"`
+	InFlight         int64                `json:"in_flight"`
+	InFlightRequests int64                `json:"in_flight_requests"`
+	TotalRequests    int64                `json:"total_requests"`
+	ErrorCount       int64                `json:"error_count"`
+	P50Ms            float64              `json:"p50_ms"`
+	P95Ms            float64              `json:"p95_ms"`
+	P99Ms            float64              `json:"p99_ms"`
+	UtilizationPct   float64              `json:"utilization_pct"`
+	LastScaleTime    string               `json:"last_scale_time,omitempty"`
+	ScaleEvents      []ScalingEventRecord `json:"scale_events,omitempty"`
+}
+
+// EffectiveInFlight returns the in-flight request count from either in_flight or in_flight_requests.
+func (s *ScalingStatusResult) EffectiveInFlight() int64 {
+	if s == nil {
+		return 0
+	}
+	if s.InFlightRequests > 0 {
+		return s.InFlightRequests
+	}
+	return s.InFlight
+}
+
+// BindingCatalogEntry represents a single official Cloudflare binding entry from binding.catalog.
+type BindingCatalogEntry struct {
+	Key           string   `json:"key"`
+	Name          string   `json:"name"`
+	Category      string   `json:"category"`
+	Description   string   `json:"description,omitempty"`
+	WranglerType  string   `json:"wrangler_type,omitempty"`
+	WranglerTypes []string `json:"wrangler_types,omitempty"`
+	TOMLBlock     string   `json:"toml_block,omitempty"`
+	HelmFlag      string   `json:"helm_flag,omitempty"`
+	Enabled       bool     `json:"enabled"`
+	Implemented   bool     `json:"implemented"`
+	UsageCount    int32    `json:"usage_count,omitempty"`
+	WorkerCount   int32    `json:"worker_count,omitempty"`
+	ResourceCount int32    `json:"resource_count,omitempty"`
+	DocsURL       string   `json:"docs_url,omitempty"`
+	Methods       []string `json:"methods,omitempty"`
+}
+
+// BindingCatalogResult is returned by binding.catalog / native_binding.catalog.
+type BindingCatalogResult struct {
+	Bindings     []BindingCatalogEntry `json:"bindings"`
+	TotalCount   int32                 `json:"total_count,omitempty"`
+	EnabledCount int32                 `json:"enabled_count,omitempty"`
 }
 
 // Options configures TCPClient.
@@ -732,4 +922,122 @@ func (c *TCPClient) ConfigureR2Bucket(ctx context.Context, req ConfigureR2Bucket
 		return nil, err
 	}
 	return &res, nil
+}
+
+// DomainUpsert executes domain.upsert to register a Worker custom domain in Erlang RPC.
+func (c *TCPClient) DomainUpsert(ctx context.Context, req DomainUpsertParams) (*DomainUpsertResult, error) {
+	if req.TLSSecret == "" && req.TLSSecretRef != "" {
+		req.TLSSecret = req.TLSSecretRef
+	} else if req.TLSSecretRef == "" && req.TLSSecret != "" {
+		req.TLSSecretRef = req.TLSSecret
+	}
+	var res DomainUpsertResult
+	if err := c.Call(ctx, "domain.upsert", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// DomainDelete executes domain.delete to remove a Worker custom domain from Erlang RPC.
+func (c *TCPClient) DomainDelete(ctx context.Context, req DomainDeleteParams) (*DomainDeleteResult, error) {
+	var res DomainDeleteResult
+	if err := c.Call(ctx, "domain.delete", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// DomainList executes domain.list (optionally filtered by worker).
+func (c *TCPClient) DomainList(ctx context.Context, worker string) (*DomainListResult, error) {
+	params := map[string]any{}
+	if worker != "" {
+		params["worker"] = worker
+	}
+	var res DomainListResult
+	if err := c.Call(ctx, "domain.list", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// RoutePatternUpsert executes route.pattern_upsert (falling back to route_pattern.upsert).
+func (c *TCPClient) RoutePatternUpsert(ctx context.Context, req RoutePatternUpsertParams) (*RoutePatternUpsertResult, error) {
+	var res RoutePatternUpsertResult
+	err := c.Call(ctx, "route.pattern_upsert", req, &res)
+	if isMethodNotFound(err) {
+		err = c.Call(ctx, "route_pattern.upsert", req, &res)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// RoutePatternDelete executes route.pattern_delete (falling back to route_pattern.delete).
+func (c *TCPClient) RoutePatternDelete(ctx context.Context, req RoutePatternDeleteParams) (*RoutePatternDeleteResult, error) {
+	var res RoutePatternDeleteResult
+	err := c.Call(ctx, "route.pattern_delete", req, &res)
+	if isMethodNotFound(err) {
+		err = c.Call(ctx, "route_pattern.delete", req, &res)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// RoutePatternList executes route.pattern_list (falling back to route_pattern.list).
+func (c *TCPClient) RoutePatternList(ctx context.Context, worker string) (*RoutePatternListResult, error) {
+	params := map[string]any{}
+	if worker != "" {
+		params["worker"] = worker
+	}
+	var res RoutePatternListResult
+	err := c.Call(ctx, "route.pattern_list", params, &res)
+	if isMethodNotFound(err) {
+		err = c.Call(ctx, "route_pattern.list", params, &res)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScalingSetPolicy executes scaling.set_policy for a Worker's isolate concurrency policy.
+func (c *TCPClient) ScalingSetPolicy(ctx context.Context, req ScalingPolicyParams) (*ScalingPolicyResult, error) {
+	var res ScalingPolicyResult
+	if err := c.Call(ctx, "scaling.set_policy", req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ScalingGetStatus executes scaling.status to fetch live isolate concurrency & scaling metrics.
+func (c *TCPClient) ScalingGetStatus(ctx context.Context, worker string) (*ScalingStatusResult, error) {
+	var res ScalingStatusResult
+	if err := c.Call(ctx, "scaling.status", map[string]any{"worker": worker}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// BindingCatalog executes binding.catalog (falling back to native_binding.catalog).
+func (c *TCPClient) BindingCatalog(ctx context.Context) (*BindingCatalogResult, error) {
+	var res BindingCatalogResult
+	err := c.Call(ctx, "binding.catalog", map[string]any{}, &res)
+	if isMethodNotFound(err) {
+		err = c.Call(ctx, "native_binding.catalog", map[string]any{}, &res)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func isMethodNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found"
 }

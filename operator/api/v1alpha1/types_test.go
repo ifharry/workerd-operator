@@ -158,4 +158,72 @@ func TestAddToSchemeAndDeepCopy(t *testing.T) {
 	if w2.Spec.Bindings[5].Simple.Limit != 10 {
 		t.Fatal("Worker DeepCopy aliased RateLimitSimpleSpec")
 	}
+
+	// Phase 6: CustomDomains, CustomRoutes, IsolateScaling, Placement, UsageModel, BindingToggles.
+	logpush := true
+	w6 := &Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "p6-worker", Namespace: "default"},
+		Spec: WorkerSpec{
+			Placement:     &PlacementSpec{Mode: "smart"},
+			UsageModel:    "standard",
+			Logpush:       &logpush,
+			TailConsumers: []string{"tail-sink"},
+			CustomDomains: []CustomDomainSpec{
+				{Hostname: "api.example.com", ZoneName: "example.com", TLSSecretRef: "api-tls", OverrideExistingDNS: true},
+			},
+			Routes: []CustomRouteSpec{
+				{ID: "r1", Pattern: "example.com/api/*", ZoneName: "example.com", Priority: 10},
+			},
+			Scaling: &IsolateScalingSpec{
+				MinIsolates:              1,
+				MaxIsolates:              8,
+				MaxRequestsPerIsolate:    50,
+				ScaleUpThresholdPct:      75,
+				ScaleDownCooldownSeconds: 45,
+				TargetConcurrency:        35,
+			},
+		},
+		Status: WorkerStatus{
+			ActiveIsolates:   2,
+			DesiredIsolates:  3,
+			InFlightRequests: 90,
+			CustomDomains:    []CustomDomainStatus{{Hostname: "api.example.com", Status: "active"}},
+			ScaleEvents:      []ScaleEvent{{Timestamp: "2026-12-09T22:00:00Z", FromIsolates: 1, ToIsolates: 2, Reason: "scale-up"}},
+			Scaling: &WorkerScalingStatus{
+				ActiveIsolates: 2,
+				ScaleEvents:    []ScaleEvent{{Timestamp: "2026-12-09T22:00:00Z", FromIsolates: 1, ToIsolates: 2}},
+			},
+		},
+	}
+	w6Copy := w6.DeepCopy()
+	w6Copy.Spec.Placement.Mode = "off"
+	w6Copy.Spec.CustomDomains[0].Hostname = "mutated.example.com"
+	w6Copy.Spec.Routes[0].Pattern = "mutated/*"
+	w6Copy.Spec.Scaling.MaxIsolates = 99
+	w6Copy.Status.CustomDomains[0].Status = "error"
+	w6Copy.Status.ScaleEvents[0].ToIsolates = 99
+	w6Copy.Status.Scaling.ScaleEvents[0].ToIsolates = 99
+	if w6.Spec.Placement.Mode != "smart" ||
+		w6.Spec.CustomDomains[0].Hostname != "api.example.com" ||
+		w6.Spec.Routes[0].Pattern != "example.com/api/*" ||
+		w6.Spec.Scaling.MaxIsolates != 8 ||
+		w6.Status.CustomDomains[0].Status != "active" ||
+		w6.Status.ScaleEvents[0].ToIsolates != 2 ||
+		w6.Status.Scaling.ScaleEvents[0].ToIsolates != 2 {
+		t.Fatal("Worker Phase 6 DeepCopy aliased slice or pointer fields")
+	}
+
+	wc6 := &WorkerdCluster{
+		Spec: WorkerdClusterSpec{
+			Bindings: map[string]BindingToggleSpec{
+				"ai": {Enabled: true, Config: MustJSON(map[string]any{"upstreamURL": "http://llm:8080"})},
+			},
+		},
+	}
+	wc6Copy := wc6.DeepCopy()
+	wc6Copy.Spec.Bindings["ai"].Config.Raw[0] = 'X'
+	wc6Copy.Spec.Bindings["stream"] = BindingToggleSpec{Enabled: false}
+	if _, exists := wc6.Spec.Bindings["stream"]; exists || wc6.Spec.Bindings["ai"].Config.Raw[0] == 'X' {
+		t.Fatal("WorkerdClusterSpec.Bindings DeepCopy aliased map or Config JSON")
+	}
 }

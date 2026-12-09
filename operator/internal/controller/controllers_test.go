@@ -7,9 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -18,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ifharry/workerd-operator/operator/api/v1alpha1"
+	"github.com/ifharry/workerd-operator/operator/pkg/capnpgen"
 	"github.com/ifharry/workerd-operator/operator/pkg/rpcclient"
 )
 
@@ -32,6 +36,12 @@ type mockRPCClient struct {
 	upsertedCrons      []rpcclient.UpsertCronsParams
 	deletedCrons       []rpcclient.DeleteCronsParams
 	configuredR2       []rpcclient.ConfigureR2BucketParams
+	upsertedDomains    []rpcclient.DomainUpsertParams
+	deletedDomains     []rpcclient.DomainDeleteParams
+	upsertedRoutes     []rpcclient.RoutePatternUpsertParams
+	deletedRoutes      []rpcclient.RoutePatternDeleteParams
+	scalingPolicies    []rpcclient.ScalingPolicyParams
+	scalingStatuses    map[string]*rpcclient.ScalingStatusResult
 	popStatus          *rpcclient.POPStatusResult
 	replicatedVersions []rpcclient.ReplicatedWorkerVersion
 }
@@ -153,6 +163,65 @@ func (m *mockRPCClient) ConfigureR2Bucket(ctx context.Context, req rpcclient.Con
 	defer m.mu.Unlock()
 	m.configuredR2 = append(m.configuredR2, req)
 	return &rpcclient.ConfigureR2BucketResult{Configured: true, Bucket: req.Bucket, Provider: req.Provider}, nil
+}
+
+func (m *mockRPCClient) DomainUpsert(ctx context.Context, req rpcclient.DomainUpsertParams) (*rpcclient.DomainUpsertResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertedDomains = append(m.upsertedDomains, req)
+	return &rpcclient.DomainUpsertResult{Upserted: true, Hostname: req.Hostname, Worker: req.Worker, Status: "active"}, nil
+}
+
+func (m *mockRPCClient) DomainDelete(ctx context.Context, req rpcclient.DomainDeleteParams) (*rpcclient.DomainDeleteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedDomains = append(m.deletedDomains, req)
+	return &rpcclient.DomainDeleteResult{Deleted: true}, nil
+}
+
+func (m *mockRPCClient) DomainList(ctx context.Context, worker string) (*rpcclient.DomainListResult, error) {
+	return &rpcclient.DomainListResult{}, nil
+}
+
+func (m *mockRPCClient) RoutePatternUpsert(ctx context.Context, req rpcclient.RoutePatternUpsertParams) (*rpcclient.RoutePatternUpsertResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upsertedRoutes = append(m.upsertedRoutes, req)
+	return &rpcclient.RoutePatternUpsertResult{Upserted: true, ID: req.ID, Pattern: req.Pattern}, nil
+}
+
+func (m *mockRPCClient) RoutePatternDelete(ctx context.Context, req rpcclient.RoutePatternDeleteParams) (*rpcclient.RoutePatternDeleteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedRoutes = append(m.deletedRoutes, req)
+	return &rpcclient.RoutePatternDeleteResult{Deleted: true}, nil
+}
+
+func (m *mockRPCClient) RoutePatternList(ctx context.Context, worker string) (*rpcclient.RoutePatternListResult, error) {
+	return &rpcclient.RoutePatternListResult{}, nil
+}
+
+func (m *mockRPCClient) ScalingSetPolicy(ctx context.Context, req rpcclient.ScalingPolicyParams) (*rpcclient.ScalingPolicyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scalingPolicies = append(m.scalingPolicies, req)
+	return &rpcclient.ScalingPolicyResult{Updated: true, Worker: req.Worker}, nil
+}
+
+func (m *mockRPCClient) ScalingGetStatus(ctx context.Context, worker string) (*rpcclient.ScalingStatusResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.scalingStatuses != nil {
+		if st, ok := m.scalingStatuses[worker]; ok {
+			cp := *st
+			return &cp, nil
+		}
+	}
+	return &rpcclient.ScalingStatusResult{Worker: worker, ActiveIsolates: 1, DesiredIsolates: 1}, nil
+}
+
+func (m *mockRPCClient) BindingCatalog(ctx context.Context) (*rpcclient.BindingCatalogResult, error) {
+	return &rpcclient.BindingCatalogResult{TotalCount: 26, EnabledCount: 26}, nil
 }
 
 func (m *mockRPCClient) Close() error { return nil }
@@ -768,5 +837,331 @@ func TestWorkerCronAndAssetsReconcile(t *testing.T) {
 	}
 	if len(dep.Spec.Template.Spec.Volumes[0].Projected.Sources) != 2 {
 		t.Fatalf("expected 2 projected sources (config Secret + site-assets ConfigMap), got %d", len(dep.Spec.Template.Spec.Volumes[0].Projected.Sources))
+	}
+}
+
+type testPluginRenderer struct{}
+
+func (testPluginRenderer) Key() string             { return "ai_test_ctrl" }
+func (testPluginRenderer) WranglerTypes() []string { return []string{"ai_test_ctrl"} }
+func (testPluginRenderer) Render(ctx *capnpgen.RenderContext, idx int, b v1alpha1.BindingSpec) (string, error) {
+	return ctx.RenderJSONBinding(b.Name, map[string]any{"enabled": true})
+}
+
+func TestWorkerDisabledBindingCondition(t *testing.T) {
+	capnpgen.RegisterNativeBinding(testPluginRenderer{})
+	t.Cleanup(func() { capnpgen.UnregisterNativeBinding("ai_test_ctrl") })
+
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	cluster := &v1alpha1.WorkerdCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "workerd-system"},
+		Spec: v1alpha1.WorkerdClusterSpec{
+			Bindings: map[string]v1alpha1.BindingToggleSpec{
+				"ai_test_ctrl": {Enabled: false},
+			},
+		},
+	}
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "ai-disabled", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			MainModule: "index.js",
+			InlineModules: []v1alpha1.InlineModule{
+				{Name: "index.js", Type: "esm", Content: `export default { fetch() { return new Response("ok"); } }`},
+			},
+			Bindings: []v1alpha1.BindingSpec{
+				{Name: "AI", Type: "ai_test_ctrl"},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}, &v1alpha1.WorkerdCluster{}).
+		WithObjects(cluster, w).
+		Build()
+
+	reconciler := &WorkerReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: &mockRPCClient{},
+	}
+
+	key := types.NamespacedName{Name: "ai-disabled", Namespace: "default"}
+	_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("expected disabled binding to record Condition without requeue error, got: %v", err)
+	}
+
+	var updated v1alpha1.Worker
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if updated.Status.Phase != v1alpha1.WorkerPhaseFailed {
+		t.Fatalf("expected Failed phase, got %q", updated.Status.Phase)
+	}
+	cond := apimeta.FindStatusCondition(updated.Status.Conditions, "BindingDisabled")
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != "BindingDisabled" {
+		t.Fatalf("expected BindingDisabled=True condition, got %+v", updated.Status.Conditions)
+	}
+}
+
+func TestWorkerCustomDomainsAndRoutesIngressReconcile(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			ScriptName: "gateway",
+			MainModule: "index.js",
+			InlineModules: []v1alpha1.InlineModule{
+				{Name: "index.js", Type: "esm", Content: `export default { fetch() { return new Response("gw"); } }`},
+			},
+			CustomDomains: []v1alpha1.CustomDomainSpec{
+				{Hostname: "api.acme.example.com", ZoneName: "acme.example.com", TLSSecretRef: "acme-api-tls"},
+				{Hostname: "edge.acme.example.com", ZoneName: "acme.example.com"},
+			},
+			Routes: []v1alpha1.CustomRouteSpec{
+				{ID: "r-api", Pattern: "acme.example.com/v1/*", ZoneName: "acme.example.com", Priority: 10},
+				{ID: "r-wild", Pattern: "*.acme.example.com/app/*", ZoneName: "acme.example.com", Priority: 20},
+				{ID: "r-health", Pattern: "*/health", Priority: 30},
+			},
+		},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}).
+		WithObjects(w).
+		Build()
+
+	mockRPC := &mockRPCClient{}
+	reconciler := &WorkerReconciler{
+		Client:    k8sClient,
+		Scheme:    scheme,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: mockRPC,
+	}
+
+	key := types.NamespacedName{Name: "gateway", Namespace: "default"}
+	_, _ = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile gateway failed: %v", err)
+	}
+
+	// Verify Ingress created with rules and TLS block.
+	var ing networkingv1.Ingress
+	ingKey := types.NamespacedName{Name: IngressName("gateway"), Namespace: "default"}
+	if err := k8sClient.Get(ctx, ingKey, &ing); err != nil {
+		t.Fatalf("expected Ingress %s to be created: %v", ingKey, err)
+	}
+	if len(ing.Spec.TLS) != 1 || ing.Spec.TLS[0].SecretName != "acme-api-tls" || len(ing.Spec.TLS[0].Hosts) != 1 || ing.Spec.TLS[0].Hosts[0] != "api.acme.example.com" {
+		t.Fatalf("unexpected Ingress TLS config: %+v", ing.Spec.TLS)
+	}
+	if len(ing.Spec.Rules) != 5 {
+		t.Fatalf("expected 5 Ingress rules (2 custom domains + 3 distinct route hosts), got %d: %+v", len(ing.Spec.Rules), ing.Spec.Rules)
+	}
+	ruleByHost := map[string]string{}
+	for _, rule := range ing.Spec.Rules {
+		if rule.HTTP != nil && len(rule.HTTP.Paths) > 0 {
+			ruleByHost[rule.Host] = rule.HTTP.Paths[0].Path
+			if rule.HTTP.Paths[0].Backend.Service.Name != "worker-gateway" || rule.HTTP.Paths[0].Backend.Service.Port.Number != 8080 {
+				t.Fatalf("unexpected backend on rule %q: %+v", rule.Host, rule.HTTP.Paths[0].Backend)
+			}
+		}
+	}
+	if ruleByHost["api.acme.example.com"] != "/" ||
+		ruleByHost["acme.example.com"] != "/v1" ||
+		ruleByHost["*.acme.example.com"] != "/app" ||
+		ruleByHost[""] != "/health" {
+		t.Fatalf("unexpected parsed Ingress rules: %+v", ruleByHost)
+	}
+
+	// Verify Erlang RPC received domain.upsert & route.pattern_upsert.
+	if len(mockRPC.upsertedDomains) != 2 || mockRPC.upsertedDomains[0].Hostname != "api.acme.example.com" {
+		t.Fatalf("expected 2 domain.upsert calls, got %+v", mockRPC.upsertedDomains)
+	}
+	if len(mockRPC.upsertedRoutes) != 3 || mockRPC.upsertedRoutes[0].Pattern != "acme.example.com/v1/*" {
+		t.Fatalf("expected 3 route.pattern_upsert calls, got %+v", mockRPC.upsertedRoutes)
+	}
+
+	// Verify Worker.Status.CustomDomains populated.
+	var updated v1alpha1.Worker
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("get updated worker: %v", err)
+	}
+	if len(updated.Status.CustomDomains) != 2 || updated.Status.CustomDomains[0].IngressName != IngressName("gateway") {
+		t.Fatalf("unexpected Worker.Status.CustomDomains: %+v", updated.Status.CustomDomains)
+	}
+
+	// Remove custom domains & routes -> Ingress must be deleted cleanly!
+	updated.Spec.CustomDomains = nil
+	updated.Spec.Routes = nil
+	if err := k8sClient.Update(ctx, &updated); err != nil {
+		t.Fatalf("clear domains/routes: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile after clearing domains/routes failed: %v", err)
+	}
+	if err := k8sClient.Get(ctx, ingKey, &ing); err == nil {
+		t.Fatal("expected Ingress to be deleted when customDomains and routes are empty")
+	}
+
+	// Re-add one domain + route and delete Worker -> finalizer must call DomainDelete + RoutePatternDelete.
+	if err := k8sClient.Get(ctx, key, &updated); err != nil {
+		t.Fatalf("re-fetch worker: %v", err)
+	}
+	updated.Spec.CustomDomains = []v1alpha1.CustomDomainSpec{{Hostname: "api.acme.example.com"}}
+	updated.Spec.Routes = []v1alpha1.CustomRouteSpec{{ID: "r-api", Pattern: "acme.example.com/v1/*"}}
+	if err := k8sClient.Update(ctx, &updated); err != nil {
+		t.Fatalf("re-add domain/route: %v", err)
+	}
+	if err := k8sClient.Delete(ctx, &updated); err != nil {
+		t.Fatalf("delete worker: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile delete failed: %v", err)
+	}
+	if len(mockRPC.deletedDomains) != 1 || mockRPC.deletedDomains[0].Hostname != "api.acme.example.com" {
+		t.Fatalf("expected domain.delete on worker deletion, got %+v", mockRPC.deletedDomains)
+	}
+	if len(mockRPC.deletedRoutes) != 1 || mockRPC.deletedRoutes[0].ID != "r-api" {
+		t.Fatalf("expected route.pattern_delete on worker deletion, got %+v", mockRPC.deletedRoutes)
+	}
+}
+
+func TestIsolateAutoscalerScaleUpClampAndScaleDown(t *testing.T) {
+	scheme := newTestScheme(t)
+	ctx := context.Background()
+
+	initReplicas := int32(1)
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Name: "burst-api", Namespace: "default"},
+		Spec: v1alpha1.WorkerSpec{
+			ScriptName: "burst-api",
+			Scaling: &v1alpha1.IsolateScalingSpec{
+				MinIsolates:              1,
+				MaxIsolates:              5,
+				MaxRequestsPerIsolate:    100,
+				ScaleUpThresholdPct:      75,
+				ScaleDownCooldownSeconds: 60,
+				TargetConcurrency:        50,
+			},
+		},
+	}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: WorkloadName("burst-api"), Namespace: "default"},
+		Spec:       appsv1.DeploymentSpec{Replicas: &initReplicas},
+		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Worker{}, &appsv1.Deployment{}).
+		WithObjects(w, dep).
+		Build()
+
+	mockRPC := &mockRPCClient{
+		scalingStatuses: map[string]*rpcclient.ScalingStatusResult{
+			"burst-api": {
+				Worker:          "burst-api",
+				ActiveIsolates:  1,
+				DesiredIsolates: 4,
+				InFlight:        190,
+				TotalRequests:   500,
+				UtilizationPct:  190.0,
+			},
+		},
+	}
+
+	now := time.Date(2026, 12, 9, 22, 0, 0, 0, time.UTC)
+	autoscaler := &IsolateAutoscaler{
+		Client:    k8sClient,
+		Config:    OperatorConfig{}.WithDefaults(),
+		RPCClient: mockRPC,
+		Now:       func() time.Time { return now },
+	}
+	if !autoscaler.NeedLeaderElection() {
+		t.Fatal("IsolateAutoscaler must require Kubernetes Lease leader election")
+	}
+
+	// Pass 1: scale up 1 -> 4.
+	if err := autoscaler.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (scale-up) failed: %v", err)
+	}
+	if len(mockRPC.scalingPolicies) != 1 || mockRPC.scalingPolicies[0].MaxIsolates != 5 {
+		t.Fatalf("expected scaling.set_policy sync, got %+v", mockRPC.scalingPolicies)
+	}
+	var gotDep appsv1.Deployment
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: WorkloadName("burst-api"), Namespace: "default"}, &gotDep); err != nil {
+		t.Fatalf("get dep: %v", err)
+	}
+	if *gotDep.Spec.Replicas != 4 {
+		t.Fatalf("expected replicas scaled up to 4, got %d", *gotDep.Spec.Replicas)
+	}
+	var gotW v1alpha1.Worker
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "burst-api", Namespace: "default"}, &gotW); err != nil {
+		t.Fatalf("get worker: %v", err)
+	}
+	if gotW.Status.DesiredIsolates != 4 || gotW.Status.InFlightRequests != 190 || len(gotW.Status.ScaleEvents) != 1 {
+		t.Fatalf("unexpected Worker scaling status after scale-up: %+v", gotW.Status)
+	}
+
+	// Pass 2: desiredIsolates=99 must clamp to maxIsolates=5!
+	now = now.Add(10 * time.Second)
+	mockRPC.scalingStatuses["burst-api"].DesiredIsolates = 99
+	mockRPC.scalingStatuses["burst-api"].InFlight = 800
+	if err := autoscaler.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (clamp max) failed: %v", err)
+	}
+	_ = k8sClient.Get(ctx, types.NamespacedName{Name: WorkloadName("burst-api"), Namespace: "default"}, &gotDep)
+	if *gotDep.Spec.Replicas != 5 {
+		t.Fatalf("expected replicas clamped to maxIsolates=5, got %d", *gotDep.Spec.Replicas)
+	}
+
+	// Pass 3: scale down 5 -> 1 when traffic subsides.
+	now = now.Add(90 * time.Second)
+	mockRPC.scalingStatuses["burst-api"].DesiredIsolates = 1
+	mockRPC.scalingStatuses["burst-api"].InFlight = 10
+	mockRPC.scalingStatuses["burst-api"].UtilizationPct = 2.0
+	if err := autoscaler.ReconcileOnce(ctx); err != nil {
+		t.Fatalf("ReconcileOnce (scale-down) failed: %v", err)
+	}
+	_ = k8sClient.Get(ctx, types.NamespacedName{Name: WorkloadName("burst-api"), Namespace: "default"}, &gotDep)
+	if *gotDep.Spec.Replicas != 1 {
+		t.Fatalf("expected replicas scaled down to 1, got %d", *gotDep.Spec.Replicas)
+	}
+	_ = k8sClient.Get(ctx, types.NamespacedName{Name: "burst-api", Namespace: "default"}, &gotW)
+	if len(gotW.Status.ScaleEvents) != 3 || gotW.Status.ScaleEvents[2].FromIsolates != 5 || gotW.Status.ScaleEvents[2].ToIsolates != 1 {
+		t.Fatalf("expected 3 recorded scale events ending with 5->1, got %+v", gotW.Status.ScaleEvents)
+	}
+
+	// Verify ComputeDesiredIsolates threshold & cooldown logic directly.
+	pol := v1alpha1.IsolateScalingSpec{
+		MinIsolates:              0,
+		MaxIsolates:              6,
+		MaxRequestsPerIsolate:    100,
+		ScaleUpThresholdPct:      75,
+		ScaleDownCooldownSeconds: 60,
+	}
+	baseTime := time.Date(2026, 12, 9, 22, 0, 0, 0, time.UTC)
+	// Wake from zero: 0 active + 1 in-flight -> 1 isolate.
+	if d, _, _ := ComputeDesiredIsolates(0, 1, pol, time.Time{}, baseTime); d != 1 {
+		t.Fatalf("expected wake-from-zero desired=1, got %d", d)
+	}
+	// Scale up at 80% utilization (>= 75%): 1 active + 80 in-flight -> 2 isolates.
+	if d, _, _ := ComputeDesiredIsolates(1, 80, pol, baseTime, baseTime.Add(5*time.Second)); d != 2 {
+		t.Fatalf("expected threshold breach scale-up desired=2, got %d", d)
+	}
+	// Cooldown blocks scale-down within 60s of lastScaleTime.
+	if d, _, _ := ComputeDesiredIsolates(3, 0, pol, baseTime, baseTime.Add(30*time.Second)); d != 3 {
+		t.Fatalf("expected cooldown to hold replicas at 3, got %d", d)
+	}
+	// After cooldown expires (65s), scales down to minIsolates=0.
+	if d, _, _ := ComputeDesiredIsolates(3, 0, pol, baseTime, baseTime.Add(65*time.Second)); d != 0 {
+		t.Fatalf("expected scale-to-zero after cooldown, got %d", d)
 	}
 }
