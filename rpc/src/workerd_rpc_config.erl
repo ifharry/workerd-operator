@@ -11,11 +11,17 @@
     peers/0,
     headless_service/0,
     node_prefix/0,
-    %% Phase 4 POP & Federation config
+    %% Phase 4/5 POP, Anycast & Federation config
     pop_id/0,
+    pop_name/0,
     pop_region/0,
+    pop_coast/0,
+    pop_role/0,
     pop_priority/0,
     pop_public_url/0,
+    anycast_ips/0,
+    anycast_domain/0,
+    simulated_wan_rtt_ms/0,
     federation_enabled/0,
     federation_token/0,
     check_federation_auth/1,
@@ -105,13 +111,26 @@ node_prefix() ->
     end.
 
 %%%===================================================================
-%%% Phase 4 POP & Federation Configuration
+%%% Phase 4/5 POP, Anycast & Federation Configuration
 %%%===================================================================
 
 pop_id() ->
     case first_non_empty_env(["POP_ID"]) of
         undefined ->
             to_binary(application:get_env(workerd_rpc, pop_id, <<"pop-local">>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+pop_name() ->
+    case first_non_empty_env(["POP_NAME"]) of
+        undefined ->
+            case application:get_env(workerd_rpc, pop_name, undefined) of
+                undefined -> pop_id();
+                <<>> -> pop_id();
+                "" -> pop_id();
+                Val -> to_binary(Val)
+            end;
         Val ->
             list_to_binary(Val)
     end.
@@ -124,6 +143,28 @@ pop_region() ->
             list_to_binary(Val)
     end.
 
+pop_coast() ->
+    case first_non_empty_env(["POP_COAST"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, pop_coast, <<>>));
+        Val ->
+            string:lowercase(list_to_binary(Val))
+    end.
+
+pop_role() ->
+    Raw = case first_non_empty_env(["POP_ROLE"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, pop_role, <<"edge">>));
+        Val ->
+            list_to_binary(Val)
+    end,
+    case string:lowercase(string:trim(Raw)) of
+        <<"primary_ingress">> -> <<"primary_ingress">>;
+        <<"edge">> -> <<"edge">>;
+        <<>> -> <<"edge">>;
+        Other -> Other
+    end.
+
 pop_priority() ->
     get_int_env("POP_PRIORITY", pop_priority, 100).
 
@@ -134,6 +175,32 @@ pop_public_url() ->
         Val ->
             list_to_binary(Val)
     end.
+
+anycast_ips() ->
+    case first_non_empty_env(["ANYCAST_IPS", "ANYCAST_VIPS"]) of
+        undefined ->
+            case application:get_env(workerd_rpc, anycast_ips, []) of
+                List when is_list(List) ->
+                    parse_csv_binaries(List);
+                Bin when is_binary(Bin) ->
+                    parse_csv_binaries(Bin);
+                _ ->
+                    []
+            end;
+        Raw ->
+            parse_csv_binaries(list_to_binary(Raw))
+    end.
+
+anycast_domain() ->
+    case first_non_empty_env(["ANYCAST_DOMAIN"]) of
+        undefined ->
+            to_binary(application:get_env(workerd_rpc, anycast_domain, <<>>));
+        Val ->
+            list_to_binary(Val)
+    end.
+
+simulated_wan_rtt_ms() ->
+    max(0, get_int_env("SIMULATED_WAN_RTT_MS", simulated_wan_rtt_ms, 0)).
 
 federation_enabled() ->
     case first_non_empty_env(["FEDERATION_ENABLED"]) of
@@ -379,6 +446,19 @@ get_int_env(OsKey, AppKey, Default) ->
         Val ->
             to_integer(Val, Default)
     end.
+
+parse_csv_binaries(Bin) when is_binary(Bin) ->
+    Parts = [string:trim(P) || P <- binary:split(Bin, <<",">>, [global])],
+    [P || P <- Parts, P =/= <<>>];
+parse_csv_binaries(List) when is_list(List) ->
+    case io_lib:printable_unicode_list(List) of
+        true ->
+            parse_csv_binaries(unicode:characters_to_binary(List));
+        false ->
+            [B || Item <- List, B <- [string:trim(to_binary(Item))], B =/= <<>>]
+    end;
+parse_csv_binaries(_) ->
+    [].
 
 parse_federation_peers(RawBin) ->
     Trimmed = string:trim(RawBin),

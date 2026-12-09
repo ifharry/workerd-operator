@@ -245,10 +245,13 @@ dispatch(<<"kv.list">>, Params) ->
     end,
     {ok, Result};
 
-%% --- Phase 4: Multi-POP, Leader Election & Worker Versions ---
+%% --- Phase 4/5: Multi-POP, Lag Matrix, Leader Election & Worker Versions ---
 
 dispatch(<<"pop.status">>, _Params) ->
     {ok, workerd_rpc_federation:status()};
+
+dispatch(<<"pop.lag_matrix">>, _Params) ->
+    {ok, workerd_rpc_federation:lag_matrix()};
 
 dispatch(<<"pop.configure">>, Params) ->
     {ok, workerd_rpc_federation:configure(Params)};
@@ -346,7 +349,9 @@ dispatch(<<"do.storage_transaction">>, Params) ->
 dispatch(<<"do.alarm_set">>, Params) ->
     Ns = maps:get(<<"namespace">>, Params, <<"default">>),
     ObjId = maps:get(<<"object_id">>, Params, <<>>),
-    Sched = maps:get(<<"scheduled_ms">>, Params, erlang:system_time(millisecond)),
+    Sched = maps:get(<<"scheduled_ms">>, Params,
+                maps:get(<<"scheduled_time_ms">>, Params,
+                    maps:get(<<"scheduledTime">>, Params, erlang:system_time(millisecond)))),
     Target = maps:get(<<"target_url">>, Params, <<>>),
     ok = workerd_rpc_do:alarm_set(Ns, ObjId, Sched, Target),
     {ok, #{<<"ok">> => true}};

@@ -100,12 +100,16 @@ handle_call({enqueue_pending, Queue, Messages}, _From, State) ->
     lists:foreach(
         fun(Msg) ->
             Seq = erlang:unique_integer([monotonic, positive]),
+            DelaySecs = case Msg of
+                M when is_map(M) -> max(0, workerd_rpc_config:to_integer(maps:get(<<"delay_secs">>, M, 0), 0));
+                _ -> 0
+            end,
             Entry = #{
                 <<"id">> => integer_to_binary(Seq),
                 <<"timestamp_ms">> => Now,
                 <<"body">> => Msg,
                 <<"attempts">> => 0,
-                <<"next_attempt_ms">> => Now
+                <<"next_attempt_ms">> => Now + (DelaySecs * 1000)
             },
             ets:insert(?PENDING_TAB, {{Queue, Seq}, Entry}),
             maybe_mirror_queue_redis(Queue, Entry)

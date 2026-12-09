@@ -47,7 +47,8 @@ native_bindings_test_() ->
              {"Queue consumer delivery, retries & DLQ", fun() -> queue_consumer_test(Ctx) end},
              {"Analytics Engine write & query", fun() -> analytics_test(Ctx) end},
              {"Rate Limiting sliding window", fun() -> ratelimit_test(Ctx) end},
-             {"Hyperdrive, Assets & Cron trigger dispatch", fun() -> hyperdrive_assets_cron_test(Ctx) end}
+             {"Hyperdrive, Assets & Cron trigger dispatch", fun() -> hyperdrive_assets_cron_test(Ctx) end},
+             {"Capnpgen workerd native binding HTTP parity (all 12 binding surfaces)", fun() -> capnpgen_http_bindings_parity_test(Ctx) end}
          ]
      end}.
 
@@ -308,6 +309,167 @@ hyperdrive_assets_cron_test(#{http_port := Port}) ->
     after
         CronMockPid ! stop
     end.
+
+%%%===================================================================
+%%% 8. Capnpgen Native Binding HTTP Parity (All 12 workerd Shim Surfaces)
+%%%===================================================================
+
+capnpgen_http_bindings_parity_test(#{http_port := Port}) ->
+    %% 1. Native workerd KV ExternalServer root paths + expiration_ttl + list + delete
+    KvHdrs = [{"x-kv-namespace", "capnp-kv"}, {"x-workerd-binding-namespace", "capnp-kv"}],
+    {200, _, _} = http_req(put, Port, "/greeting?expiration_ttl=60", KvHdrs, <<"hello-capnp">>),
+    {200, _, <<"hello-capnp">>} = http_req(get, Port, "/greeting", KvHdrs, <<>>),
+    {200, _, KvListBin} = http_req(get, Port, "/?prefix=greet", KvHdrs, <<>>),
+    {ok, KvListJson} = workerd_rpc_config:json_decode(KvListBin),
+    ?assertEqual([#{<<"name">> => <<"greeting">>}], maps:get(<<"keys">>, KvListJson)),
+    {200, _, _} = http_req(delete, Port, "/greeting", KvHdrs, <<>>),
+    {404, _, _} = http_req(get, Port, "/greeting", KvHdrs, <<>>),
+
+    %% 2. DOBindingShimJS exact payloads: single/multi put/get/delete, scheduled_time_ms alarm, GET /fetch
+    DoBase = "/rpc/v1/do/CounterNS/name%3Aglobal",
+    {200, _, _} = http_json(post, Port, DoBase ++ "/storage/put", #{<<"key">> => <<"k1">>, <<"value">> => 10}),
+    {200, _, _} = http_json(post, Port, DoBase ++ "/storage/put", #{<<"key">> => #{<<"k2">> => 20, <<"k3">> => 30}}),
+    {200, _, DoMultiGet} = http_json(post, Port, DoBase ++ "/storage/get", #{<<"key">> => [<<"k1">>, <<"k2">>]}),
+    ?assertEqual(#{<<"k1">> => 10, <<"k2">> => 20}, maps:get(<<"values">>, DoMultiGet)),
+    {200, _, DoDel} = http_json(post, Port, DoBase ++ "/storage/delete", #{<<"key">> => [<<"k2">>, <<"k3">>]}),
+    ?assertEqual(2, maps:get(<<"deleted">>, DoDel)),
+    %% Alarm set using DOBindingShimJS field name scheduled_time_ms
+    AlarmTs = erlang:system_time(millisecond) + 60000,
+    {200, _, AlarmSetRes} = http_json(post, Port, DoBase ++ "/storage/alarm", #{
+        <<"action">> => <<"set">>,
+        <<"scheduled_time_ms">> => AlarmTs
+    }),
+    ?assertEqual(AlarmTs, maps:get(<<"scheduled_ms">>, AlarmSetRes)),
+    {200, _, AlarmGetRes} = http_json(post, Port, DoBase ++ "/storage/alarm", #{<<"action">> => <<"get">>}),
+    ?assertEqual(AlarmTs, maps:get(<<"scheduled_ms">>, AlarmGetRes)),
+    {200, _, _} = http_json(post, Port, DoBase ++ "/storage/alarm", #{<<"action">> => <<"delete">>}),
+    %% DO stub.fetch forwards GET requests (not just POST)
+    {200, _, DoGetFetchBin} = http_req(get, Port, DoBase ++ "/fetch", [{"x-do-namespace", "CounterNS"}, {"x-do-id", "name:global"}], <<>>),
+    {ok, DoGetFetch} = workerd_rpc_config:json_decode(DoGetFetchBin),
+    ?assertEqual(true, maps:get(<<"ok">>, DoGetFetch)),
+    ?assertEqual(<<"GET">>, maps:get(<<"method">>, maps:get(<<"result">>, DoGetFetch))),
+
+    %% 3. R2BindingShimJS exact headers (x-r2-custom-metadata JSON + cache-control on GET & HEAD + encoded slash key)
+    R2Custom = workerd_rpc_config:json_encode(#{<<"owner">> => <<"edge">>, <<"tier">> => <<"gold">>}),
+    R2PutHdrs = [
+        {"content-type", "text/plain; charset=utf-8"},
+        {"cache-control", "public, max-age=300"},
+        {"x-r2-custom-metadata", binary_to_list(R2Custom)}
+    ],
+    {200, _, _} = http_req(put, Port, "/rpc/v1/r2/capnp-bkt/objects/dir%2Fdoc.txt", R2PutHdrs, <<"r2-shim-ok">>),
+    {200, R2GetHdrs, <<"r2-shim-ok">>} = http_req(get, Port, "/rpc/v1/r2/capnp-bkt/objects/dir%2Fdoc.txt", [], <<>>),
+    ?assertEqual("public, max-age=300", proplists:get_value("cache-control", R2GetHdrs)),
+    {ok, DecMeta} = workerd_rpc_config:json_decode(list_to_binary(proplists:get_value("x-r2-custom-metadata", R2GetHdrs))),
+    ?assertEqual(<<"edge">>, maps:get(<<"owner">>, DecMeta)),
+    ?assertEqual(<<"gold">>, maps:get(<<"tier">>, DecMeta)),
+    ?assertNotEqual(undefined, proplists:get_value("x-r2-etag", R2GetHdrs)),
+    {200, R2HeadHdrs, <<>>} = http_req(head, Port, "/rpc/v1/r2/capnp-bkt/objects/dir%2Fdoc.txt", [], <<>>),
+    ?assertNotEqual(undefined, proplists:get_value("x-r2-custom-metadata", R2HeadHdrs)),
+    ?assertEqual("10", proplists:get_value("content-length", R2HeadHdrs)),
+    {200, _, R2List} = http_json(get, Port, "/rpc/v1/r2/capnp-bkt/objects?prefix=dir/&delimiter=/", undefined),
+    ?assertEqual(1, length(maps:get(<<"objects">>, R2List))),
+
+    %% 4. D1BindingShimJS (/query, /batch, /exec)
+    {200, _, _} = http_json(post, Port, "/rpc/v1/d1/capnp-db/exec", #{
+        <<"sql">> => <<"CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT)">>
+    }),
+    {200, _, D1Batch} = http_json(post, Port, "/rpc/v1/d1/capnp-db/batch", #{
+        <<"statements">> => [
+            #{<<"sql">> => <<"INSERT INTO items (label) VALUES (?)">>, <<"params">> => [<<"alpha">>]},
+            #{<<"sql">> => <<"SELECT label FROM items WHERE label = ?">>, <<"params">> => [<<"alpha">>]}
+        ]
+    }),
+    ?assertEqual(true, maps:get(<<"success">>, D1Batch)),
+    [_, SelRes] = maps:get(<<"results">>, D1Batch),
+    ?assertEqual([#{<<"label">> => <<"alpha">>}], maps:get(<<"results">>, SelRes)),
+
+    %% 5. Native workerd Queue ExternalServer (/message & /batch with SendMetadata)
+    QHdrs = [{"x-queue-name", "capnp-jobs"}, {"x-msg-fmt", "json"}, {"x-msg-delay-secs", "0"}],
+    {200, _, QSingleBin} = http_req(post, Port, "/message", QHdrs, <<"{\"job\":\"thumb\"}">>),
+    {ok, QSingle} = workerd_rpc_config:json_decode(QSingleBin),
+    Metrics1 = maps:get(<<"metrics">>, maps:get(<<"metadata">>, QSingle)),
+    ?assert(maps:get(<<"backlogCount">>, Metrics1) >= 1),
+    ?assert(maps:get(<<"backlogBytes">>, Metrics1) > 0),
+    ?assertEqual(0, maps:get(<<"oldestMessageTimestamp">>, Metrics1)),
+    {200, _, QBatchBin} = http_req(post, Port, "/batch", QHdrs, <<"{\"messages\":[{\"body\":{\"n\":1}},{\"body\":{\"n\":2}}]}">>),
+    {ok, QBatch} = workerd_rpc_config:json_decode(QBatchBin),
+    ?assertEqual(2, maps:get(<<"accepted">>, QBatch)),
+
+    %% 6. AnalyticsBindingShimJS
+    {200, _, AeRes} = http_json(post, Port, "/rpc/v1/analytics/capnp-ae/write", #{
+        <<"worker">> => <<"showcase">>,
+        <<"namespace">> => <<"default">>,
+        <<"dataset">> => <<"capnp-ae">>,
+        <<"blobs">> => [<<"ok">>],
+        <<"doubles">> => [1.0],
+        <<"indexes">> => [<<"us-east-1">>],
+        <<"timestamp_ms">> => erlang:system_time(millisecond)
+    }),
+    ?assertEqual(true, maps:get(<<"written">>, AeRes)),
+
+    %% 7. RateLimitBindingShimJS
+    {200, _, RlRes} = http_json(post, Port, "/rpc/v1/ratelimit/capnp-rl/check", #{
+        <<"key">> => <<"ip-1">>,
+        <<"limit">> => 2,
+        <<"period">> => 60,
+        <<"worker">> => <<"showcase">>,
+        <<"namespace">> => <<"default">>
+    }),
+    ?assertEqual(true, maps:get(<<"success">>, maps:get(<<"result">>, RlRes))),
+    ?assert(maps:get(<<"reset_at_ms">>, maps:get(<<"result">>, RlRes)) > 0),
+
+    %% 8. Hyperdrive CRUD + list
+    {200, _, _} = http_json(put, Port, "/rpc/v1/hyperdrive/capnp-hd", #{
+        <<"connectionString">> => <<"postgres://u:p@db.local:5432/app">>
+    }),
+    {200, _, HdList} = http_json(get, Port, "/rpc/v1/hyperdrive", undefined),
+    ?assert(length(maps:get(<<"hyperdrives">>, HdList)) >= 1),
+    {200, _, _} = http_json(delete, Port, "/rpc/v1/hyperdrive/capnp-hd", undefined),
+
+    %% 9. AssetsBindingShimJS (PUT, GET, HEAD, and root "/" -> index.html fallback)
+    {200, _, _} = http_req(put, Port, "/rpc/v1/assets/capnp-site/index.html", [{"content-type", "text/html"}], <<"<h1>ok</h1>">>),
+    {200, AssetHeadHdrs, <<>>} = http_req(head, Port, "/rpc/v1/assets/capnp-site/index.html", [], <<>>),
+    ?assertEqual("text/html", proplists:get_value("content-type", AssetHeadHdrs)),
+    ?assertEqual("11", proplists:get_value("content-length", AssetHeadHdrs)),
+    {200, _, <<"<h1>ok</h1>">>} = http_req(get, Port, "/rpc/v1/assets/capnp-site/", [], <<>>),
+
+    %% 10. Cron upsert, list, delete
+    {200, _, _} = http_json(post, Port, "/rpc/v1/cron/capnp-cron-w", #{<<"crons">> => [<<"0 * * * *">>]}),
+    {200, _, CronDel} = http_json(delete, Port, "/rpc/v1/cron/capnp-cron-w", undefined),
+    ?assertEqual(true, maps:get(<<"deleted">>, CronDel)),
+
+    %% 11. RPCBindingShimJS (POST /rpc/v1/binding/invoke with x-worker-name, x-binding-type, x-binding-name)
+    BindBody = workerd_rpc_config:json_encode(#{
+        <<"worker">> => <<"showcase">>,
+        <<"namespace">> => <<"default">>,
+        <<"binding_type">> => <<"custom_echo">>,
+        <<"binding_name">> => <<"ECHO">>,
+        <<"config">> => #{<<"prefix">> => <<"capnp:">>},
+        <<"method">> => <<"ping">>,
+        <<"args">> => [<<"world">>]
+    }),
+    BindHdrs = [
+        {"content-type", "application/json"},
+        {"x-worker-name", "showcase"},
+        {"x-binding-type", "custom_echo"},
+        {"x-binding-name", "ECHO"}
+    ],
+    {200, _, BindBin} = http_req(post, Port, "/rpc/v1/binding/invoke", BindHdrs, BindBody),
+    {ok, BindJson} = workerd_rpc_config:json_decode(BindBin),
+    ?assertEqual(true, maps:get(<<"ok">>, BindJson)),
+    ?assertEqual(true, maps:get(<<"pong">>, maps:get(<<"result">>, BindJson))),
+
+    %% 12. TailWorkerJS (POST /rpc/v1/tail with x-worker-name header)
+    TailBody = workerd_rpc_config:json_encode(#{
+        <<"worker">> => <<"capnp-tail-w">>,
+        <<"namespace">> => <<"default">>,
+        <<"events">> => [#{<<"outcome">> => <<"ok">>, <<"logs">> => [<<"hello">>]}]
+    }),
+    {200, _, TailBin} = http_req(post, Port, "/rpc/v1/tail", [{"content-type", "application/json"}, {"x-worker-name", "capnp-tail-w"}], TailBody),
+    {ok, TailJson} = workerd_rpc_config:json_decode(TailBin),
+    ?assertEqual(1, maps:get(<<"accepted">>, TailJson)),
+    {200, _, TailHist} = http_json(get, Port, "/rpc/v1/tail/history/capnp-tail-w?limit=5", undefined),
+    ?assertEqual(1, length(maps:get(<<"events">>, TailHist))).
 
 %%%===================================================================
 %%% Helpers

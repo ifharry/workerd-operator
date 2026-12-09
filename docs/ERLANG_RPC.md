@@ -1,6 +1,6 @@
 # Erlang/OTP RPC Layer (`workerd_rpc`)
 
-`workerd_rpc` (`rpc/`) is a pure Erlang/OTP 27–29 application (26 modules, zero Hex / `rebar3` dependencies, compiles with `erlc -Wall -Werror`) that serves as the fault-tolerant control-plane and data-plane RPC hub for `workerd-operator`.
+`workerd_rpc` (`rpc/`) is a pure Erlang/OTP 27–29 application (27 modules, zero Hex / `rebar3` dependencies, compiles with `erlc -Wall -Werror`) that serves as the fault-tolerant control-plane and data-plane RPC hub for `workerd-operator`.
 
 ---
 
@@ -36,15 +36,15 @@ flowchart TD
 | Binding | Erlang Module | Capabilities | HTTP (`:8081`) / TCP (`:9090`) |
 | --- | --- | --- | --- |
 | **KV Namespace** | `workerd_rpc_registry` + `workerd_rpc_hlc` | HLC + LWW CRDT, 24h delete tombstones, TTL expiry, prefix/limit/cursor pagination | `GET/PUT/DELETE /rpc/v1/kv/:ns/values/:key`, `/keys`, direct `X-KV-Namespace` root paths, `kv.*` |
-| **Durable Objects** | `workerd_rpc_do` | Storage (`get`/`put`/`delete`/`list`), atomic `transaction`, leader-only periodic `alarm` dispatch, single-owner distributed lock (`409` on conflict), `fetch` proxy | `/rpc/v1/do/:ns/:id/storage/{get,put,delete,list,transaction,alarm}`, `/lock`, `/fetch`, `do.*` |
-| **R2 Object Storage** | `workerd_rpc_r2` + `workerd_rpc_s3` | Pluggable `s3` (pure-Erlang AWS SigV4 for S3/MinIO/GCS/R2), `filesystem` (PVC), or `memory` (dev); per-bucket backing mapping (`r2.configure_bucket` / `POST /rpc/v1/r2/:bucket/backing`) & `R2_REQUIRE_BACKING_BUCKET=true` enforcement; buckets CRUD, `GET`/`HEAD`/`PUT`/`DELETE`, MD5 ETag, `X-R2-Meta-*`, `delimiter` listing, multipart uploads | `/rpc/v1/r2/buckets`, `/rpc/v1/r2/:bucket/{backing,objects/*,multipart/*}`, `r2.*` |
+| **Durable Objects** | `workerd_rpc_do` | Storage (`get`/`put`/`delete`/`list` single & batch), atomic `transaction`, leader-only periodic `alarm` dispatch (`scheduled_ms`/`scheduled_time_ms`/`scheduledTime`), single-owner distributed lock (`409` on conflict), any-method HTTP `fetch` proxy | `/rpc/v1/do/:ns/:id/storage/{get,put,delete,list,transaction,alarm}`, `/lock`, `/fetch`, `do.*` |
+| **R2 Object Storage** | `workerd_rpc_r2` + `workerd_rpc_s3` | Pluggable `s3` (pure-Erlang AWS SigV4 for S3/MinIO/GCS/R2), `filesystem` (PVC), or `memory` (dev); per-bucket backing mapping (`r2.configure_bucket` / `POST /rpc/v1/r2/:bucket/backing`) & `R2_REQUIRE_BACKING_BUCKET=true` enforcement; buckets CRUD, `GET`/`HEAD`/`PUT`/`DELETE`, MD5 ETag (`ETag` + `X-R2-ETag`), `X-R2-Custom-Metadata` JSON + `X-R2-Meta-*`, `Cache-Control`, `delimiter` listing, multipart uploads | `/rpc/v1/r2/buckets`, `/rpc/v1/r2/:bucket/{backing,objects/*,multipart/*}`, `r2.*` |
 | **D1 SQL Database** | `workerd_rpc_d1` | Pluggable `sqlite` (`.sqlite` files under `D1_DATA_DIR` when `sqlite3` is installed) with zero-dep pure-Erlang ETS SQL engine (`CREATE/DROP TABLE`, `INSERT [OR REPLACE]`, `SELECT` `WHERE`/`AND`/`OR`/`LIKE`/`ORDER BY`/`LIMIT`/`OFFSET`/`COUNT(*)`, `UPDATE`, `DELETE`, `?`/`?N` params, `batch`, `exec`) | `/rpc/v1/d1/databases`, `/rpc/v1/d1/:db/{query,batch,exec}`, `d1.*` |
-| **Queues (Producer + Consumer)** | `workerd_rpc_queue` | Pluggable `ets`/`redis` backend; returns native `cloudflare/workerd` `SendMetadata` (`metadata.metrics.backlogCount`/`backlogBytes`/`oldestMessageTimestamp`) + leader-only consumer batch dispatcher (`POST /__workerd_queue`) with retries & DLQ | `/rpc/v1/queue/{message,batch}`, `/rpc/v1/queue/:q/{messages,stats,consumers}`, `queue.*` |
+| **Queues (Producer + Consumer)** | `workerd_rpc_queue` | Pluggable `ets`/`redis` backend; honors `X-Msg-Delay-Secs`, returns native `cloudflare/workerd` `SendMetadata` (`metadata.metrics.backlogCount`/`backlogBytes`/`oldestMessageTimestamp`) + leader-only consumer batch dispatcher (`POST /__workerd_queue`) with retries & DLQ | `/message`, `/batch`, `/rpc/v1/queue/{message,batch}`, `/rpc/v1/queue/:q/{messages,stats,consumers}`, `queue.*` |
 | **Analytics Engine** | `workerd_rpc_analytics` | Time-series `writeDataPoint({ blobs, doubles, indexes })` + indexed query | `/rpc/v1/analytics/:dataset/{write,query}`, `analytics.*` |
 | **Rate Limiting** | `workerd_rpc_ratelimit` | Exact sliding-window `check(ns, key, limit, period)` returning `{ success, remaining, reset_at_ms }` | `POST /rpc/v1/ratelimit/:ns/check`, `ratelimit.check` |
-| **Hyperdrive** | `workerd_rpc_hyperdrive` | Connection config store with URI parsing (`scheme`, `user`, `password`, `host`, `port`, `database`) | `GET/PUT/DELETE /rpc/v1/hyperdrive/:id`, `hyperdrive.*` |
-| **Static Assets** | `workerd_rpc_registry` | Per-worker static asset storage with `Content-Type` preservation | `PUT/GET /rpc/v1/assets/:worker/*` |
-| **Cron Triggers** | `workerd_rpc_cron` | Standard 5-field cron matcher (`*`, `*/N`, `A-B`, lists), leader-only minute scheduler + manual trigger dispatching `POST /__workerd_cron` | `GET /rpc/v1/cron`, `POST /rpc/v1/cron/:worker`, `/trigger`, `cron.*` |
+| **Hyperdrive** | `workerd_rpc_hyperdrive` | Connection config store with URI parsing (`scheme`, `user`, `password`, `host`, `port`, `database`) | `GET /rpc/v1/hyperdrive`, `GET/PUT/DELETE /rpc/v1/hyperdrive/:id`, `hyperdrive.*` |
+| **Static Assets** | `workerd_rpc_registry` | Per-worker static asset storage with `Content-Type` preservation, `HEAD` support, and `/` → `index.html` fallback | `PUT/GET/HEAD /rpc/v1/assets/:worker/*` |
+| **Cron Triggers** | `workerd_rpc_cron` | Standard 5-field cron matcher (`*`, `*/N`, `A-B`, lists), leader-only minute scheduler + manual trigger dispatching `POST /__workerd_cron` | `GET /rpc/v1/cron`, `POST/DELETE /rpc/v1/cron/:worker`, `/trigger`, `cron.*` |
 | **Custom Bindings** | `workerd_rpc_bindings` + `workerd_rpc_provider_*` | Fault-isolated `spawn_monitor` + `timeout_ms` behaviour (`echo`, `kv`, `pubsub`, `redis` RESP2 TCP + `memory://`, `http_service`, or any custom Erlang module) | `POST /rpc/v1/binding/invoke`, `binding.*` |
 
 ---
@@ -70,6 +70,16 @@ flowchart TD
   - `version.publish` stores immutable `WorkerVersion` envelopes stamped with HLC, pushes immediately to all peer POPs (`/rpc/v1/federation/versions/replicate`), and reconciles missed versions via digest anti-entropy (`/rpc/v1/federation/versions/sync`).
   - Peer POPs' Go Operators poll `version.list_replicated` to reconcile local `Worker` CRDs and `workerd` pods.
 
+### 3.4 Real Inter-Region Latency & Replication Lag Tracking (Phase 5)
+- **Live HTTP RTT & HLC Clock Drift**: Every outbound federation probe (`heartbeat`, `election`, `kv/replicate`, `kv/sync`, `versions/replicate`, `versions/sync`) measures live RTT with `erlang:monotonic_time(millisecond)` (plus optional `SIMULATED_WAN_RTT_MS` for local East↔West testing) and computes `hlc_drift_ms` from each peer's reported `server_time_ms` against the local midpoint wall clock.
+- **Per-Peer KV CRDT & Worker Version Lag**: Tracks each peer's last-acknowledged KV digest and Worker version digests (serialized via `workerd_rpc_federation`) to compute live:
+  - `kv_pending_keys`, `kv_lag_ms`, `last_kv_sync_ms`
+  - `missing_versions`, `version_lag_ms`, `version_parity`, `last_version_sync_ms`, `last_sync_ms`
+- **API Endpoints**:
+  - HTTP `GET /rpc/v1/pop/lag` (and federation-authenticated `GET /rpc/v1/federation/lag`)
+  - TCP JSON-RPC `pop.lag_matrix` returning `{ pop_id, pop_name, region, coast, role, anycast_ips, single_domain, is_global_leader, global_leader_pop, global_term, measured_at_ms, kv_keys, replicated_versions, active_workers, storage_backends, peers: [{ pop_id, region, url, status, rtt_ms, kv_lag_ms, kv_pending_keys, hlc_drift_ms, version_lag_ms, version_parity, missing_versions, last_sync_ms }] }`
+  - HTTP `GET /rpc/v1/pop/status` & TCP `pop.status` also embed `role`, `pop_name`, `coast`, `anycast_ips`, `single_domain`, and per-peer lag fields (`rtt_ms`, `kv_lag_ms`, `version_lag_ms`, `hlc_drift_ms`, `version_parity`, `missing_versions`, `kv_pending_keys`, `last_sync_ms`).
+
 ---
 
 ## 4. Configuration Reference
@@ -83,9 +93,15 @@ flowchart TD
 | `RPC_COOKIE` / `ERLANG_COOKIE` | — | `workerd_rpc_cluster_cookie` | Distributed Erlang cluster cookie |
 | `RPC_HEADLESS_SERVICE` / `ERLANG_PEER_DNS` | `headless_service` | `undefined` | K8s headless service DNS name for async A+PTR peer discovery |
 | `POP_ID` | `pop_id` | `"pop-local"` | Unique POP identifier |
-| `POP_REGION` | `pop_region` | `"local"` | POP region label |
+| `POP_NAME` | `pop_name` | `POP_ID` | Human-friendly POP name (e.g. `"US East (Virginia)"`, `"US West (Oregon)"`) |
+| `POP_REGION` | `pop_region` | `"local"` | POP region label (e.g. `"us-east-1"`, `"us-west-2"`) |
+| `POP_COAST` | `pop_coast` | `""` | Coast/geo grouping (`"east"` \| `"west"` \| `""`) |
+| `POP_ROLE` | `pop_role` | `"edge"` | Anycast ingress role (`"primary_ingress"` \| `"edge"`) |
 | `POP_PRIORITY` | `pop_priority` | `100` | Global Leader election priority (higher preferred) |
 | `POP_PUBLIC_URL` | `pop_public_url` | `""` | POP public ingress base URL |
+| `ANYCAST_IPS` / `ANYCAST_VIPS` | `anycast_ips` | `[]` | Comma-separated Anycast VIPs (e.g. `"198.51.100.10,203.0.113.10"`) |
+| `ANYCAST_DOMAIN` | `anycast_domain` | `""` | Single global Anycast domain (e.g. `"edge.workerd.local"`) |
+| `SIMULATED_WAN_RTT_MS` | `simulated_wan_rtt_ms` | `0` | Optional simulated WAN RTT (ms) for local multi-POP East↔West testing |
 | `FEDERATION_ENABLED` | `federation_enabled` | auto | Enable Multi-POP federation (`true` automatically if peers configured) |
 | `FEDERATION_TOKEN` / `FEDERATION_SECRET` | `federation_token` | `<<>>` | Shared secret checked via `X-Workerd-Federation-Token` |
 | `FEDERATION_PEERS` | `federation_peers` | `[]` | JSON array or comma-separated `id@region=http://host:8081` peer list |
@@ -103,11 +119,11 @@ flowchart TD
 ## 5. Building, Running, and Testing
 
 ```bash
-# Build all 26 OTP modules (-Wall -Werror)
+# Build all 27 OTP modules (-Wall -Werror)
 make -C rpc build
 
-# Run full test suite (31 EUnit tests across 5 suites: unit, integration,
-# native bindings, 2-node cluster replication, intra-POP failover & 2-POP WAN federation)
+# Run full test suite (EUnit suites: unit, integration, native bindings + capnpgen parity,
+# storage backends, 2-node cluster replication, intra-POP failover, 2/3-POP federation & East/West lag matrix)
 make -C rpc test
 
 # Run locally

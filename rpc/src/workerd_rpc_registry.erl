@@ -885,7 +885,8 @@ find_binding_any_ns(Type) ->
     end.
 
 compute_expiry(Opts, Now) ->
-    case maps:get(<<"ttl">>, Opts, maps:get(ttl, Opts, maps:get(<<"expiration_ttl">>, Opts, undefined))) of
+    case maps:get(<<"ttl">>, Opts, maps:get(ttl, Opts,
+         maps:get(<<"expiration_ttl">>, Opts, maps:get(<<"expirationTtl">>, Opts, undefined)))) of
         undefined ->
             case maps:get(<<"expiration">>, Opts, maps:get(expiration, Opts, undefined)) of
                 undefined ->

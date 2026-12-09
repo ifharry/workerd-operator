@@ -35,6 +35,43 @@ config_json_and_auth_test() ->
     ?assertEqual(ok, workerd_rpc_config:check_auth(<<"tok-123">>)),
     application:set_env(workerd_rpc, auth_token, <<>>).
 
+pop_anycast_config_test() ->
+    %% Defaults when unset
+    _ = os:unsetenv("POP_ROLE"),
+    _ = os:unsetenv("POP_NAME"),
+    _ = os:unsetenv("POP_COAST"),
+    _ = os:unsetenv("ANYCAST_IPS"),
+    _ = os:unsetenv("ANYCAST_DOMAIN"),
+    _ = os:unsetenv("SIMULATED_WAN_RTT_MS"),
+    ?assertEqual(<<"edge">>, workerd_rpc_config:pop_role()),
+    ?assertEqual(<<>>, workerd_rpc_config:pop_coast()),
+    ?assertEqual([], workerd_rpc_config:anycast_ips()),
+    ?assertEqual(<<>>, workerd_rpc_config:anycast_domain()),
+    ?assertEqual(0, workerd_rpc_config:simulated_wan_rtt_ms()),
+
+    %% Explicit env var overrides
+    true = os:putenv("POP_ROLE", "primary_ingress"),
+    true = os:putenv("POP_NAME", "US East (Virginia)"),
+    true = os:putenv("POP_COAST", "east"),
+    true = os:putenv("ANYCAST_IPS", "198.51.100.10, 203.0.113.10"),
+    true = os:putenv("ANYCAST_DOMAIN", "edge.workerd.local"),
+    true = os:putenv("SIMULATED_WAN_RTT_MS", "38"),
+    try
+        ?assertEqual(<<"primary_ingress">>, workerd_rpc_config:pop_role()),
+        ?assertEqual(<<"US East (Virginia)">>, workerd_rpc_config:pop_name()),
+        ?assertEqual(<<"east">>, workerd_rpc_config:pop_coast()),
+        ?assertEqual([<<"198.51.100.10">>, <<"203.0.113.10">>], workerd_rpc_config:anycast_ips()),
+        ?assertEqual(<<"edge.workerd.local">>, workerd_rpc_config:anycast_domain()),
+        ?assertEqual(38, workerd_rpc_config:simulated_wan_rtt_ms())
+    after
+        _ = os:unsetenv("POP_ROLE"),
+        _ = os:unsetenv("POP_NAME"),
+        _ = os:unsetenv("POP_COAST"),
+        _ = os:unsetenv("ANYCAST_IPS"),
+        _ = os:unsetenv("ANYCAST_DOMAIN"),
+        _ = os:unsetenv("SIMULATED_WAN_RTT_MS")
+    end.
+
 redis_resp_codec_and_uri_test() ->
     ?assertEqual(
         <<"*3\r\n$3\r\nSET\r\n$3\r\nfoo\r\n$3\r\nbar\r\n">>,

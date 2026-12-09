@@ -6,6 +6,7 @@
     pop_info/0,
     peers/0,
     status/0,
+    lag_matrix/0,
     configure/1,
     add_peer/1,
     remove_peer/1,
@@ -56,12 +57,11 @@ pop_info() ->
     persistent_term:get(?POP_INFO_KEY, default_pop_info()).
 
 peers() ->
-    case ets:whereis(?PEERS_TAB) of
-        undefined -> [];
-        _ ->
-            List = [P || {_Id, P} <- ets:tab2list(?PEERS_TAB)],
-            lists:sort(fun(A, B) -> maps:get(<<"id">>, A, <<>>) =< maps:get(<<"id">>, B, <<>>) end, List)
-    end.
+    RawPeers = raw_peers(),
+    LocalKvDigest = workerd_rpc_registry:kv_digest(),
+    LocalVerDigests = build_version_digests(),
+    Now = erlang:system_time(millisecond),
+    [format_public_peer(P, LocalKvDigest, LocalVerDigests, Now) || P <- RawPeers].
 
 status() ->
     Info = pop_info(),
@@ -73,11 +73,18 @@ status() ->
     ],
     KvStats0 = workerd_rpc_registry:kv_stats(),
     SyncCount = gen_server:call(?MODULE, get_sync_count),
+    Now = erlang:system_time(millisecond),
     #{
         <<"pop_id">> => maps:get(<<"pop_id">>, Info),
+        <<"pop_name">> => maps:get(<<"pop_name">>, Info, maps:get(<<"pop_id">>, Info)),
         <<"region">> => maps:get(<<"region">>, Info),
+        <<"coast">> => maps:get(<<"coast">>, Info, <<>>),
+        <<"role">> => maps:get(<<"role">>, Info, <<"edge">>),
         <<"priority">> => maps:get(<<"priority">>, Info),
         <<"public_url">> => maps:get(<<"public_url">>, Info),
+        <<"anycast_ips">> => maps:get(<<"anycast_ips">>, Info, []),
+        <<"single_domain">> => maps:get(<<"single_domain">>, Info, <<>>),
+        <<"simulated_wan_rtt_ms">> => maps:get(<<"simulated_wan_rtt_ms">>, Info, 0),
         <<"federation_enabled">> => maps:get(<<"federation_enabled">>, Info, false),
         <<"local_leader">> => maps:get(<<"local_leader">>, LeaderStatus),
         <<"is_local_leader">> => maps:get(<<"is_local_leader">>, LeaderStatus),
@@ -89,7 +96,47 @@ status() ->
         <<"peers">> => PeersList,
         <<"kv_stats">> => KvStats0#{<<"sync_count">> => SyncCount},
         <<"version_count">> => version_count(),
-        <<"storage_backends">> => workerd_rpc_config:storage_backends()
+        <<"active_workers">> => workerd_rpc_registry:route_count(),
+        <<"storage_backends">> => workerd_rpc_config:storage_backends(),
+        <<"server_time_ms">> => Now
+    }.
+
+lag_matrix() ->
+    Info = pop_info(),
+    LeaderStatus = workerd_rpc_leader:status(),
+    GlobalLeaderPop = maps:get(<<"global_leader_pop">>, LeaderStatus, <<>>),
+    Now = erlang:system_time(millisecond),
+    LocalKvDigest = workerd_rpc_registry:kv_digest(),
+    LocalVerDigests = build_version_digests(),
+    KvStats = workerd_rpc_registry:kv_stats(),
+    LagPeers = [
+        begin
+            Pub = format_public_peer(P, LocalKvDigest, LocalVerDigests, Now),
+            PeerId = maps:get(<<"pop_id">>, Pub),
+            Pub#{<<"is_global_leader">> => (PeerId =:= GlobalLeaderPop)}
+        end
+        || P <- raw_peers()
+    ],
+    #{
+        <<"pop_id">> => maps:get(<<"pop_id">>, Info),
+        <<"pop_name">> => maps:get(<<"pop_name">>, Info, maps:get(<<"pop_id">>, Info)),
+        <<"region">> => maps:get(<<"region">>, Info),
+        <<"coast">> => maps:get(<<"coast">>, Info, <<>>),
+        <<"role">> => maps:get(<<"role">>, Info, <<"edge">>),
+        <<"anycast_ips">> => maps:get(<<"anycast_ips">>, Info, []),
+        <<"single_domain">> => maps:get(<<"single_domain">>, Info, <<>>),
+        <<"is_global_leader">> => maps:get(<<"is_global_leader">>, LeaderStatus),
+        <<"global_leader_pop">> => GlobalLeaderPop,
+        <<"global_term">> => maps:get(<<"global_term">>, LeaderStatus),
+        <<"local_leader">> => maps:get(<<"local_leader">>, LeaderStatus),
+        <<"is_local_leader">> => maps:get(<<"is_local_leader">>, LeaderStatus),
+        <<"local_term">> => maps:get(<<"local_term">>, LeaderStatus),
+        <<"measured_at_ms">> => Now,
+        <<"kv_keys">> => maps:get(<<"entries">>, KvStats, 0),
+        <<"replicated_versions">> => version_count(),
+        <<"active_workers">> => workerd_rpc_registry:route_count(),
+        <<"storage_backends">> => workerd_rpc_config:storage_backends(),
+        <<"peers">> => LagPeers
     }.
 
 configure(Params) when is_map(Params) ->
@@ -140,7 +187,8 @@ handle_kv_replicate(Payload) when is_map(Payload) ->
         L when is_list(L) -> L;
         _ -> []
     end,
-    workerd_rpc_registry:kv_merge_crdt(Entries).
+    Res = workerd_rpc_registry:kv_merge_crdt(Entries),
+    Res#{<<"server_time_ms">> => erlang:system_time(millisecond)}.
 
 handle_kv_sync(Payload) when is_map(Payload) ->
     Incoming = case maps:get(<<"entries">>, Payload, []) of
@@ -159,7 +207,8 @@ handle_kv_sync(Payload) when is_map(Payload) ->
     #{
         <<"applied">> => Applied,
         <<"entries">> => OutEntries,
-        <<"digest">> => workerd_rpc_registry:kv_digest()
+        <<"digest">> => workerd_rpc_registry:kv_digest(),
+        <<"server_time_ms">> => erlang:system_time(millisecond)
     }.
 
 handle_versions_replicate(Payload) when is_map(Payload) ->
@@ -171,7 +220,8 @@ handle_versions_replicate(Payload) when is_map(Payload) ->
                 _ -> []
             end
     end,
-    gen_server:call(?MODULE, {merge_versions, Versions}).
+    Res = gen_server:call(?MODULE, {merge_versions, Versions}),
+    Res#{<<"server_time_ms">> => erlang:system_time(millisecond)}.
 
 handle_versions_sync(Payload) when is_map(Payload) ->
     IncomingVersions = case maps:get(<<"versions">>, Payload, []) of
@@ -201,36 +251,53 @@ handle_versions_sync(Payload) when is_map(Payload) ->
     ),
     #{
         <<"missing_versions">> => Missing,
-        <<"digests">> => build_version_digests()
+        <<"digests">> => build_version_digests(),
+        <<"server_time_ms">> => erlang:system_time(millisecond)
     }.
 
 post_peer(Peer, Path, BodyMap) ->
     Endpoint = string:trim(workerd_rpc_config:to_binary(maps:get(<<"endpoint">>, Peer, <<>>)), trailing, "/"),
     PeerId = workerd_rpc_config:to_binary(maps:get(<<"id">>, Peer, Endpoint)),
     Url = binary_to_list(<<Endpoint/binary, Path/binary>>),
-    Token = maps:get(<<"federation_token">>, pop_info(), workerd_rpc_config:federation_token()),
+    Info = pop_info(),
+    Token = maps:get(<<"federation_token">>, Info, workerd_rpc_config:federation_token()),
+    SimWanRtt = max(0, workerd_rpc_config:to_integer(
+        maps:get(<<"simulated_wan_rtt_ms">>, Info, workerd_rpc_config:simulated_wan_rtt_ms()),
+        0
+    )),
     BaseHeaders = [{"content-type", "application/json"}],
     Headers = case Token of
         <<>> -> BaseHeaders;
         T -> [{"x-workerd-federation-token", binary_to_list(T)} | BaseHeaders]
     end,
     Payload = workerd_rpc_config:json_encode(BodyMap),
-    T0 = erlang:monotonic_time(millisecond),
+    WallBefore = erlang:system_time(millisecond),
+    MonoBefore = erlang:monotonic_time(millisecond),
     HttpOpts = [{timeout, 2500}, {connect_timeout, 1500}],
     Res = httpc:request(post, {Url, Headers, "application/json", Payload}, HttpOpts, [{body_format, binary}]),
-    Rtt = max(0, erlang:monotonic_time(millisecond) - T0),
+    MonoAfter = erlang:monotonic_time(millisecond),
+    WallAfter = erlang:system_time(millisecond),
+    RawRtt = max(0, MonoAfter - MonoBefore),
+    case SimWanRtt > 0 of
+        true -> timer:sleep(min(SimWanRtt, 200));
+        false -> ok
+    end,
+    EffectiveRtt = RawRtt + SimWanRtt,
+    LocalMidWall = (WallBefore + WallAfter) div 2,
     case Res of
         {ok, {{_Vsn, Status, _Reason}, _RespHdrs, RespBody}} when Status >= 200, Status < 300 ->
-            record_peer_health(PeerId, <<"healthy">>, Rtt),
-            case workerd_rpc_config:json_decode(RespBody) of
-                {ok, Decoded} -> {ok, Decoded};
-                _ -> {ok, #{}}
-            end;
+            Decoded = case workerd_rpc_config:json_decode(RespBody) of
+                {ok, Map} when is_map(Map) -> Map;
+                _ -> #{}
+            end,
+            DriftOpt = compute_hlc_drift(Decoded, LocalMidWall),
+            record_peer_health(PeerId, <<"healthy">>, EffectiveRtt, DriftOpt),
+            {ok, Decoded};
         {ok, {{_Vsn, Status, _Reason}, _RespHdrs, RespBody}} ->
-            record_peer_health(PeerId, <<"degraded">>, Rtt),
+            record_peer_health(PeerId, <<"degraded">>, EffectiveRtt, undefined),
             {error, {http_status, Status, RespBody}};
         {error, Reason} ->
-            record_peer_health(PeerId, <<"unreachable">>, Rtt),
+            record_peer_health(PeerId, <<"unreachable">>, EffectiveRtt, undefined),
             {error, Reason}
     end.
 
@@ -248,7 +315,12 @@ init([]) ->
 
     ok = pg:join(?PG_SCOPE, ?VERSIONS_GROUP, self()),
 
-    SyncRef = schedule_sync(maps:get(<<"sync_interval_ms">>, Info, 5000)),
+    SyncInterval = maps:get(<<"sync_interval_ms">>, Info, 5000),
+    InitialDelay = case raw_peers() of
+        [] -> SyncInterval;
+        _ -> min(1000, SyncInterval)
+    end,
+    SyncRef = schedule_sync(InitialDelay),
     {ok, #state{
         sync_ref = SyncRef,
         sync_in_flight = false,
@@ -259,12 +331,46 @@ init([]) ->
 handle_call(get_sync_count, _From, #state{sync_count = C} = State) ->
     {reply, C, State};
 
+handle_call({update_peer_metrics, PeerId, UpdateFun}, _From, State) ->
+    apply_peer_update(PeerId, UpdateFun),
+    {reply, ok, State};
+
 handle_call({configure, Params}, _From, State) ->
     OldInfo = pop_info(),
-    NewPopId = workerd_rpc_config:to_binary(maps:get(<<"pop_id">>, Params, maps:get(<<"pop_id">>, OldInfo))),
+    OldPopId = maps:get(<<"pop_id">>, OldInfo),
+    OldPopName = maps:get(<<"pop_name">>, OldInfo, OldPopId),
+    NewPopId = workerd_rpc_config:to_binary(maps:get(<<"pop_id">>, Params, OldPopId)),
+    NewPopName = case maps:get(<<"pop_name">>, Params, maps:get(<<"name">>, Params, undefined)) of
+        undefined ->
+            case OldPopName =:= OldPopId of
+                true -> NewPopId;
+                false -> OldPopName
+            end;
+        <<>> ->
+            NewPopId;
+        PN ->
+            workerd_rpc_config:to_binary(PN)
+    end,
     NewRegion = workerd_rpc_config:to_binary(maps:get(<<"region">>, Params, maps:get(<<"region">>, OldInfo))),
+    NewCoast = string:lowercase(workerd_rpc_config:to_binary(
+        maps:get(<<"coast">>, Params, maps:get(<<"pop_coast">>, Params, maps:get(<<"coast">>, OldInfo, <<>>)))
+    )),
+    NewRole = normalize_role(
+        maps:get(<<"role">>, Params, maps:get(<<"pop_role">>, Params, maps:get(<<"role">>, OldInfo, <<"edge">>)))
+    ),
     NewPrio = workerd_rpc_config:to_integer(maps:get(<<"priority">>, Params, maps:get(<<"priority">>, OldInfo)), 100),
     NewPubUrl = workerd_rpc_config:to_binary(maps:get(<<"public_url">>, Params, maps:get(<<"public_url">>, OldInfo))),
+    NewAnycastIps = case maps:get(<<"anycast_ips">>, Params, undefined) of
+        undefined -> maps:get(<<"anycast_ips">>, OldInfo, []);
+        RawIps -> parse_anycast_ips(RawIps)
+    end,
+    NewSingleDomain = workerd_rpc_config:to_binary(
+        maps:get(<<"single_domain">>, Params, maps:get(<<"anycast_domain">>, Params, maps:get(<<"single_domain">>, OldInfo, <<>>)))
+    ),
+    NewSimRtt = max(0, workerd_rpc_config:to_integer(
+        maps:get(<<"simulated_wan_rtt_ms">>, Params, maps:get(<<"simulated_wan_rtt_ms">>, OldInfo, 0)),
+        0
+    )),
     NewToken = case maps:is_key(<<"federation_token">>, Params) of
         true -> workerd_rpc_config:to_binary(maps:get(<<"federation_token">>, Params));
         false -> maps:get(<<"federation_token">>, OldInfo, <<>>)
@@ -286,13 +392,19 @@ handle_call({configure, Params}, _From, State) ->
     end,
     FedEnabled = case maps:get(<<"federation_enabled">>, Params, undefined) of
         B when is_boolean(B) -> B;
-        _ -> peers() =/= []
+        _ -> raw_peers() =/= []
     end,
     NewInfo = #{
         <<"pop_id">> => NewPopId,
+        <<"pop_name">> => NewPopName,
         <<"region">> => NewRegion,
+        <<"coast">> => NewCoast,
+        <<"role">> => NewRole,
         <<"priority">> => NewPrio,
         <<"public_url">> => NewPubUrl,
+        <<"anycast_ips">> => NewAnycastIps,
+        <<"single_domain">> => NewSingleDomain,
+        <<"simulated_wan_rtt_ms">> => NewSimRtt,
         <<"federation_enabled">> => FedEnabled,
         <<"federation_token">> => NewToken,
         <<"sync_interval_ms">> => NewSyncMs,
@@ -300,7 +412,7 @@ handle_call({configure, Params}, _From, State) ->
     },
     persistent_term:put(?POP_INFO_KEY, NewInfo),
     workerd_rpc_leader:peers_updated(),
-    {reply, #{<<"configured">> => true, <<"pop_id">> => NewPopId, <<"peers">> => length(peers())}, State};
+    {reply, #{<<"configured">> => true, <<"pop_id">> => NewPopId, <<"peers">> => length(raw_peers())}, State};
 
 handle_call({add_peer, PeerMap}, _From, State) ->
     Peer = normalize_peer(PeerMap),
@@ -371,7 +483,7 @@ handle_call(_Req, _From, State) ->
     {reply, {error, unknown_request}, State}.
 
 handle_cast({replicate_kv, WireEntries}, State) ->
-    case peers() of
+    case raw_peers() of
         [] ->
             ok;
         Peers ->
@@ -379,7 +491,13 @@ handle_cast({replicate_kv, WireEntries}, State) ->
             spawn(fun() ->
                 lists:foreach(
                     fun(Peer) ->
-                        _ = post_peer(Peer, <<"/rpc/v1/federation/kv/replicate">>, Body)
+                        PeerId = maps:get(<<"id">>, Peer),
+                        case post_peer(Peer, <<"/rpc/v1/federation/kv/replicate">>, Body) of
+                            {ok, _Resp} ->
+                                record_peer_kv_pushed(PeerId, WireEntries);
+                            _ ->
+                                ok
+                        end
                     end,
                     Peers
                 )
@@ -400,7 +518,7 @@ handle_cast(_Msg, State) ->
 handle_info(periodic_sync, #state{sync_in_flight = InFlight} = State) ->
     Interval = maps:get(<<"sync_interval_ms">>, pop_info(), 5000),
     Ref = schedule_sync(Interval),
-    ShouldSync = (not InFlight) andalso workerd_rpc_leader:is_local_leader() andalso peers() =/= [],
+    ShouldSync = (not InFlight) andalso workerd_rpc_leader:is_local_leader() andalso raw_peers() =/= [],
     case ShouldSync of
         true ->
             Self = self(),
@@ -427,14 +545,28 @@ terminate(_Reason, _State) ->
 default_pop_info() ->
     #{
         <<"pop_id">> => workerd_rpc_config:pop_id(),
+        <<"pop_name">> => workerd_rpc_config:pop_name(),
         <<"region">> => workerd_rpc_config:pop_region(),
+        <<"coast">> => workerd_rpc_config:pop_coast(),
+        <<"role">> => workerd_rpc_config:pop_role(),
         <<"priority">> => workerd_rpc_config:pop_priority(),
         <<"public_url">> => workerd_rpc_config:pop_public_url(),
+        <<"anycast_ips">> => workerd_rpc_config:anycast_ips(),
+        <<"single_domain">> => workerd_rpc_config:anycast_domain(),
+        <<"simulated_wan_rtt_ms">> => workerd_rpc_config:simulated_wan_rtt_ms(),
         <<"federation_enabled">> => workerd_rpc_config:federation_enabled(),
         <<"federation_token">> => workerd_rpc_config:federation_token(),
         <<"sync_interval_ms">> => workerd_rpc_config:federation_sync_interval_ms(),
         <<"lease_ttl_ms">> => workerd_rpc_config:federation_lease_ttl_ms()
     }.
+
+raw_peers() ->
+    case ets:whereis(?PEERS_TAB) of
+        undefined -> [];
+        _ ->
+            List = [P || {_Id, P} <- ets:tab2list(?PEERS_TAB)],
+            lists:sort(fun(A, B) -> maps:get(<<"id">>, A, <<>>) =< maps:get(<<"id">>, B, <<>>) end, List)
+    end.
 
 seed_peers(PeersList) ->
     lists:foreach(
@@ -446,42 +578,322 @@ seed_peers(PeersList) ->
     ).
 
 normalize_peer(P) when is_map(P) ->
-    Endpoint = string:trim(workerd_rpc_config:to_binary(maps:get(<<"endpoint">>, P, maps:get(endpoint, P, <<>>))), trailing, "/"),
-    Id = workerd_rpc_config:to_binary(maps:get(<<"id">>, P, maps:get(id, P, Endpoint))),
+    Endpoint = string:trim(workerd_rpc_config:to_binary(
+        maps:get(<<"endpoint">>, P, maps:get(endpoint, P, maps:get(<<"url">>, P, <<>>)))
+    ), trailing, "/"),
+    Id = workerd_rpc_config:to_binary(
+        maps:get(<<"id">>, P, maps:get(id, P, maps:get(<<"pop_id">>, P, Endpoint)))
+    ),
     Region = workerd_rpc_config:to_binary(maps:get(<<"region">>, P, maps:get(region, P, <<"unknown">>))),
     Priority = workerd_rpc_config:to_integer(maps:get(<<"priority">>, P, maps:get(priority, P, 100)), 100),
+    Rtt = workerd_rpc_config:to_integer(maps:get(<<"rtt_ms">>, P, maps:get(<<"latency_ms">>, P, 0)), 0),
     #{
         <<"id">> => Id,
         <<"region">> => Region,
         <<"endpoint">> => Endpoint,
         <<"priority">> => Priority,
         <<"status">> => maps:get(<<"status">>, P, <<"unknown">>),
-        <<"latency_ms">> => maps:get(<<"latency_ms">>, P, 0),
-        <<"last_seen_ms">> => maps:get(<<"last_seen_ms">>, P, 0)
+        <<"rtt_ms">> => Rtt,
+        <<"latency_ms">> => Rtt,
+        <<"hlc_drift_ms">> => workerd_rpc_config:to_integer(maps:get(<<"hlc_drift_ms">>, P, 0), 0),
+        <<"last_seen_ms">> => workerd_rpc_config:to_integer(maps:get(<<"last_seen_ms">>, P, 0), 0),
+        <<"last_kv_sync_ms">> => workerd_rpc_config:to_integer(maps:get(<<"last_kv_sync_ms">>, P, 0), 0),
+        <<"last_version_sync_ms">> => workerd_rpc_config:to_integer(maps:get(<<"last_version_sync_ms">>, P, 0), 0),
+        <<"last_kv_digest">> => workerd_rpc_config:ensure_map(maps:get(<<"last_kv_digest">>, P, #{})),
+        <<"last_version_digests">> => workerd_rpc_config:ensure_map(maps:get(<<"last_version_digests">>, P, #{}))
     }.
 
-record_peer_health(PeerId, Status, Rtt) ->
+format_public_peer(P, LocalKvDigest, LocalVerDigests, Now) ->
+    Id = maps:get(<<"id">>, P, <<>>),
+    Region = maps:get(<<"region">>, P, <<"unknown">>),
+    Endpoint = maps:get(<<"endpoint">>, P, <<>>),
+    Status = maps:get(<<"status">>, P, <<"unknown">>),
+    RttMs = maps:get(<<"rtt_ms">>, P, maps:get(<<"latency_ms">>, P, 0)),
+    HlcDriftMs = maps:get(<<"hlc_drift_ms">>, P, 0),
+    LastSeenMs = maps:get(<<"last_seen_ms">>, P, 0),
+    LastKvSyncMs = maps:get(<<"last_kv_sync_ms">>, P, 0),
+    LastVerSyncMs = maps:get(<<"last_version_sync_ms">>, P, 0),
+    LastSyncMs = max(LastKvSyncMs, LastVerSyncMs),
+    PeerKvDigest = workerd_rpc_config:ensure_map(maps:get(<<"last_kv_digest">>, P, #{})),
+    PeerVerDigests = workerd_rpc_config:ensure_map(maps:get(<<"last_version_digests">>, P, #{})),
+    {KvPendingKeys, KvLagMs} = compute_kv_lag(LocalKvDigest, PeerKvDigest, Now),
+    {MissingVersions, VersionLagMs} = compute_version_lag(LocalVerDigests, PeerVerDigests, Now),
+    VersionParity = (MissingVersions =:= 0) andalso (Status =/= <<"unreachable">>),
+    #{
+        <<"id">> => Id,
+        <<"pop_id">> => Id,
+        <<"region">> => Region,
+        <<"endpoint">> => Endpoint,
+        <<"url">> => Endpoint,
+        <<"priority">> => maps:get(<<"priority">>, P, 100),
+        <<"status">> => Status,
+        <<"rtt_ms">> => RttMs,
+        <<"latency_ms">> => RttMs,
+        <<"hlc_drift_ms">> => HlcDriftMs,
+        <<"kv_lag_ms">> => KvLagMs,
+        <<"kv_pending_keys">> => KvPendingKeys,
+        <<"last_kv_sync_ms">> => LastKvSyncMs,
+        <<"version_lag_ms">> => VersionLagMs,
+        <<"version_parity">> => VersionParity,
+        <<"missing_versions">> => MissingVersions,
+        <<"last_version_sync_ms">> => LastVerSyncMs,
+        <<"last_sync_ms">> => LastSyncMs,
+        <<"last_seen_ms">> => LastSeenMs
+    }.
+
+compute_kv_lag(LocalDigest, PeerDigest, Now) ->
+    {LocalPending, MinLocalWall} = maps:fold(
+        fun(Key, LocalHlc, {Cnt, MinW}) ->
+            case maps:get(Key, PeerDigest, undefined) of
+                undefined ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(LocalHlc, Now))};
+                PeerHlc ->
+                    case workerd_rpc_hlc:compare(LocalHlc, PeerHlc) of
+                        gt -> {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(LocalHlc, Now))};
+                        _ -> {Cnt, MinW}
+                    end
+            end
+        end,
+        {0, undefined},
+        LocalDigest
+    ),
+    {TotalPending, MinWall} = maps:fold(
+        fun(Key, PeerHlc, {Cnt, MinW}) ->
+            case maps:get(Key, LocalDigest, undefined) of
+                undefined ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(PeerHlc, Now))};
+                LocalHlc ->
+                    case workerd_rpc_hlc:compare(PeerHlc, LocalHlc) of
+                        gt -> {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(PeerHlc, Now))};
+                        _ -> {Cnt, MinW}
+                    end
+            end
+        end,
+        {LocalPending, MinLocalWall},
+        PeerDigest
+    ),
+    case TotalPending of
+        0 -> {0, 0};
+        _ -> {TotalPending, max(1, Now - min_wall_default(MinWall, Now))}
+    end.
+
+compute_version_lag(LocalDigests, PeerDigests, Now) ->
+    {LocalMissing, MinLocalWall} = maps:fold(
+        fun(Key, LocalInfo, {Cnt, MinW}) ->
+            LocalHlc = maps:get(<<"hlc">>, LocalInfo, #{}),
+            case maps:get(Key, PeerDigests, undefined) of
+                undefined ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(LocalHlc, Now))};
+                PeerInfo when is_map(PeerInfo) ->
+                    PeerHlc = maps:get(<<"hlc">>, PeerInfo, #{}),
+                    case workerd_rpc_hlc:compare(LocalHlc, PeerHlc) of
+                        gt -> {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(LocalHlc, Now))};
+                        _ -> {Cnt, MinW}
+                    end;
+                _ ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(LocalHlc, Now))}
+            end
+        end,
+        {0, undefined},
+        LocalDigests
+    ),
+    {TotalMissing, MinWall} = maps:fold(
+        fun(Key, PeerInfo, {Cnt, MinW}) when is_map(PeerInfo) ->
+            PeerHlc = maps:get(<<"hlc">>, PeerInfo, #{}),
+            case maps:get(Key, LocalDigests, undefined) of
+                undefined ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(PeerHlc, Now))};
+                LocalInfo when is_map(LocalInfo) ->
+                    LocalHlc = maps:get(<<"hlc">>, LocalInfo, #{}),
+                    case workerd_rpc_hlc:compare(PeerHlc, LocalHlc) of
+                        gt -> {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(PeerHlc, Now))};
+                        _ -> {Cnt, MinW}
+                    end;
+                _ ->
+                    {Cnt + 1, min_wall_ms(MinW, hlc_wall_ms(PeerHlc, Now))}
+            end;
+           (_, _, Acc) ->
+            Acc
+        end,
+        {LocalMissing, MinLocalWall},
+        PeerDigests
+    ),
+    case TotalMissing of
+        0 -> {0, 0};
+        _ -> {TotalMissing, max(1, Now - min_wall_default(MinWall, Now))}
+    end.
+
+hlc_wall_ms(Hlc, Default) when is_map(Hlc) ->
+    case workerd_rpc_config:to_integer(maps:get(<<"wall_ms">>, Hlc, 0), 0) of
+        W when W > 0 -> W;
+        _ -> Default
+    end;
+hlc_wall_ms(_, Default) ->
+    Default.
+
+min_wall_ms(undefined, W) -> W;
+min_wall_ms(A, B) -> min(A, B).
+
+min_wall_default(undefined, Default) -> Default;
+min_wall_default(W, _Default) -> W.
+
+compute_hlc_drift(#{<<"server_time_ms">> := ServerTime}, LocalMidWall) when is_integer(ServerTime), ServerTime > 0 ->
+    ServerTime - LocalMidWall;
+compute_hlc_drift(_, _LocalMidWall) ->
+    undefined.
+
+update_peer_metrics(PeerId, UpdateFun) ->
+    case whereis(?MODULE) of
+        undefined ->
+            ok;
+        Self when Self =:= self() ->
+            apply_peer_update(PeerId, UpdateFun);
+        _Pid ->
+            try gen_server:call(?MODULE, {update_peer_metrics, PeerId, UpdateFun}, 5000)
+            catch _:_ -> ok
+            end
+    end.
+
+apply_peer_update(PeerId, UpdateFun) ->
     case ets:whereis(?PEERS_TAB) of
         undefined ->
             ok;
         _ ->
             case ets:lookup(?PEERS_TAB, PeerId) of
                 [{_, Existing}] ->
-                    Now = erlang:system_time(millisecond),
-                    LastSeen = case Status of
-                        <<"healthy">> -> Now;
-                        _ -> maps:get(<<"last_seen_ms">>, Existing, 0)
-                    end,
-                    Updated = Existing#{
-                        <<"status">> => Status,
-                        <<"latency_ms">> => Rtt,
-                        <<"last_seen_ms">> => LastSeen
-                    },
-                    ets:insert(?PEERS_TAB, {PeerId, Updated});
+                    ets:insert(?PEERS_TAB, {PeerId, UpdateFun(Existing)});
                 [] ->
                     ok
             end
     end.
+
+record_peer_health(PeerId, Status, Rtt, DriftOpt) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        LastSeen = case Status of
+            <<"healthy">> -> Now;
+            _ -> maps:get(<<"last_seen_ms">>, Existing, 0)
+        end,
+        Drift = case DriftOpt of
+            undefined -> maps:get(<<"hlc_drift_ms">>, Existing, 0);
+            D -> D
+        end,
+        Existing#{
+            <<"status">> => Status,
+            <<"rtt_ms">> => Rtt,
+            <<"latency_ms">> => Rtt,
+            <<"hlc_drift_ms">> => Drift,
+            <<"last_seen_ms">> => LastSeen
+        }
+    end).
+
+record_peer_kv_pushed(PeerId, WireEntries) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        PrevDigest = workerd_rpc_config:ensure_map(maps:get(<<"last_kv_digest">>, Existing, #{})),
+        NewDigest = lists:foldl(
+            fun(Entry, Acc) when is_map(Entry) ->
+                Ns = norm_ns(maps:get(<<"namespace">>, Entry, <<"default">>)),
+                Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Entry, <<>>)),
+                Hlc = maps:get(<<"hlc">>, Entry, #{}),
+                case Key of
+                    <<>> -> Acc;
+                    _ ->
+                        DKey = <<Ns/binary, "\0", Key/binary>>,
+                        case maps:get(DKey, Acc, undefined) of
+                            undefined -> Acc#{DKey => Hlc};
+                            OldHlc ->
+                                case workerd_rpc_hlc:compare(Hlc, OldHlc) of
+                                    gt -> Acc#{DKey => Hlc};
+                                    _ -> Acc
+                                end
+                        end
+                end;
+               (_, Acc) -> Acc
+            end,
+            PrevDigest,
+            WireEntries
+        ),
+        Existing#{
+            <<"last_kv_digest">> => NewDigest,
+            <<"last_kv_sync_ms">> => Now
+        }
+    end).
+
+record_peer_kv_synced(PeerId, RemoteDigest) when is_map(RemoteDigest) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        Existing#{
+            <<"last_kv_digest">> => RemoteDigest,
+            <<"last_kv_sync_ms">> => Now
+        }
+    end);
+record_peer_kv_synced(PeerId, _) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        Existing#{<<"last_kv_sync_ms">> => Now}
+    end).
+
+record_peer_versions_pushed(PeerId, Versions) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        PrevDigests = workerd_rpc_config:ensure_map(maps:get(<<"last_version_digests">>, Existing, #{})),
+        NewDigests = lists:foldl(
+            fun(Ver, Acc) when is_map(Ver) ->
+                Key = version_digest_key(Ver),
+                Hlc = maps:get(<<"hlc">>, Ver, #{}),
+                Entry = #{<<"version_id">> => maps:get(<<"version_id">>, Ver, <<>>), <<"hlc">> => Hlc},
+                case maps:get(Key, Acc, undefined) of
+                    undefined -> Acc#{Key => Entry};
+                    OldInfo when is_map(OldInfo) ->
+                        case workerd_rpc_hlc:compare(Hlc, maps:get(<<"hlc">>, OldInfo, #{})) of
+                            gt -> Acc#{Key => Entry};
+                            _ -> Acc
+                        end;
+                    _ -> Acc#{Key => Entry}
+                end;
+               (_, Acc) -> Acc
+            end,
+            PrevDigests,
+            Versions
+        ),
+        Existing#{
+            <<"last_version_digests">> => NewDigests,
+            <<"last_version_sync_ms">> => Now
+        }
+    end).
+
+record_peer_versions_synced(PeerId, RemoteDigests) when is_map(RemoteDigests) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        Existing#{
+            <<"last_version_digests">> => RemoteDigests,
+            <<"last_version_sync_ms">> => Now
+        }
+    end);
+record_peer_versions_synced(PeerId, _) ->
+    Now = erlang:system_time(millisecond),
+    update_peer_metrics(PeerId, fun(Existing) ->
+        Existing#{<<"last_version_sync_ms">> => Now}
+    end).
+
+normalize_role(Raw) ->
+    case string:lowercase(string:trim(workerd_rpc_config:to_binary(Raw))) of
+        <<"primary_ingress">> -> <<"primary_ingress">>;
+        <<"edge">> -> <<"edge">>;
+        <<>> -> <<"edge">>;
+        Other -> Other
+    end.
+
+parse_anycast_ips(Bin) when is_binary(Bin) ->
+    [P || P <- [string:trim(X) || X <- binary:split(Bin, <<",">>, [global])], P =/= <<>>];
+parse_anycast_ips(List) when is_list(List) ->
+    case io_lib:printable_unicode_list(List) of
+        true -> parse_anycast_ips(unicode:characters_to_binary(List));
+        false -> [B || Item <- List, B <- [string:trim(workerd_rpc_config:to_binary(Item))], B =/= <<>>]
+    end;
+parse_anycast_ips(_) ->
+    [].
 
 normalize_version(V, DefaultOrigin, Hlc) ->
     ScriptName = workerd_rpc_config:to_binary(
@@ -527,7 +939,7 @@ broadcast_version_intra_pop(Ver) ->
     ).
 
 push_versions_to_peers_async(Versions) ->
-    case peers() of
+    case raw_peers() of
         [] ->
             ok;
         Peers ->
@@ -535,7 +947,13 @@ push_versions_to_peers_async(Versions) ->
             spawn(fun() ->
                 lists:foreach(
                     fun(Peer) ->
-                        _ = post_peer(Peer, <<"/rpc/v1/federation/versions/replicate">>, Body)
+                        PeerId = maps:get(<<"id">>, Peer),
+                        case post_peer(Peer, <<"/rpc/v1/federation/versions/replicate">>, Body) of
+                            {ok, _Resp} ->
+                                record_peer_versions_pushed(PeerId, Versions);
+                            _ ->
+                                ok
+                        end
                     end,
                     Peers
                 )
@@ -543,7 +961,7 @@ push_versions_to_peers_async(Versions) ->
     end.
 
 run_full_sync() ->
-    Peers = peers(),
+    Peers = raw_peers(),
     LocalKvDigest = workerd_rpc_registry:kv_digest(),
     LocalKvEntries = workerd_rpc_registry:kv_export_entries(),
     LocalVerDigests = build_version_digests(),
@@ -558,6 +976,7 @@ run_full_sync() ->
                 {ok, Resp} ->
                     RemoteEntries = maps:get(<<"entries">>, Resp, []),
                     Merged = workerd_rpc_registry:kv_merge_crdt(RemoteEntries),
+                    record_peer_kv_synced(PeerId, maps:get(<<"digest">>, Resp, undefined)),
                     #{<<"ok">> => true, <<"applied">> => maps:get(<<"applied">>, Merged, 0)};
                 {error, Reason} ->
                     #{<<"ok">> => false, <<"error">> => workerd_rpc_config:to_binary(Reason)}
@@ -568,10 +987,10 @@ run_full_sync() ->
             }) of
                 {ok, VResp} ->
                     Missing = maps:get(<<"missing_versions">>, VResp, []),
-                    case Missing of
-                        [] -> #{<<"ok">> => true, <<"applied">> => 0};
+                    VMerged = case Missing of
+                        [] -> 0;
                         _ ->
-                            VMerged = lists:foldl(
+                            lists:foldl(
                                 fun(MV, Acc) ->
                                     Hlc = workerd_rpc_hlc:normalize(maps:get(<<"hlc">>, MV, #{}), <<"remote">>),
                                     Norm = normalize_version(MV, maps:get(<<"origin_pop">>, MV, <<"remote">>), Hlc),
@@ -582,9 +1001,10 @@ run_full_sync() ->
                                 end,
                                 0,
                                 Missing
-                            ),
-                            #{<<"ok">> => true, <<"applied">> => VMerged}
-                    end;
+                            )
+                    end,
+                    record_peer_versions_synced(PeerId, maps:get(<<"digests">>, VResp, undefined)),
+                    #{<<"ok">> => true, <<"applied">> => VMerged};
                 {error, VReason} ->
                     #{<<"ok">> => false, <<"error">> => workerd_rpc_config:to_binary(VReason)}
             end,
