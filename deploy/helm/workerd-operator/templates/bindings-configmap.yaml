@@ -1,0 +1,40 @@
+{{- $bindings := .Values.bindings | default dict -}}
+{{- $allKeys := list "ai" "ai_search" "analytics_engine" "analytics_sql" "assets" "browser_run" "d1" "dispatcher" "durable_objects" "hyperdrive" "images" "kv" "media" "mtls" "queues" "r2" "rate_limiting" "secrets" "secrets_store" "services" "stream" "vars" "vectorize" "version_metadata" "worker_loader" "workflows" -}}
+{{- $resolved := dict -}}
+{{- range $k := $allKeys -}}
+  {{- $cfg := index $bindings $k | default dict -}}
+  {{- $enabled := true -}}
+  {{- if hasKey $cfg "enabled" -}}
+    {{- $enabled = index $cfg "enabled" -}}
+  {{- end -}}
+  {{- $_ := set $resolved $k (merge (dict "enabled" $enabled) $cfg) -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "workerd-operator.bindingsConfigMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bindings-config
+data:
+  BINDINGS_CONFIG_JSON: {{ $resolved | toJson | quote }}
+  {{- range $k := $allKeys }}
+  {{- $entry := index $resolved $k }}
+  BINDING_{{ upper $k }}_ENABLED: {{ index $entry "enabled" | toString | quote }}
+  {{- end }}
+  {{- with (index $resolved "ai").upstreamURL }}
+  AI_UPSTREAM_URL: {{ . | quote }}
+  {{- end }}
+  {{- with (index $resolved "browser_run").cdpURL }}
+  BROWSER_CDP_URL: {{ . | quote }}
+  {{- end }}
+  {{- with (index $resolved "worker_loader").workerdBinary }}
+  WORKER_LOADER_WORKERD_BIN: {{ . | quote }}
+  {{- end }}
+  {{- with (index $resolved "worker_loader").maxCachedIsolates }}
+  WORKER_LOADER_MAX_CACHED_ISOLATES: {{ . | toString | quote }}
+  {{- end }}
+  {{- with (index $resolved "media").ffmpegBinary }}
+  MEDIA_FFMPEG_BIN: {{ . | quote }}
+  {{- end }}

@@ -5,11 +5,21 @@ WORKDIR /src/rpc
 COPY rpc/ ./
 RUN rm -rf ebin && mkdir -p ebin && \
     erlc -Wall -Werror +debug_info -o ebin src/workerd_rpc_binding.erl && \
+    if [ -f src/workerd_native_binding.erl ]; then \
+      erlc -Wall -Werror +debug_info -pa ebin -o ebin src/workerd_native_binding.erl; \
+    fi && \
     for f in src/*.erl; do \
       [ "$f" = "src/workerd_rpc_binding.erl" ] && continue; \
+      [ "$f" = "src/workerd_native_binding.erl" ] && continue; \
       erlc -Wall -Werror +debug_info -pa ebin -o ebin "$f"; \
     done && \
-    mods=$(for f in src/*.erl; do basename "$f" .erl; done | sort | paste -sd, -) && \
+    if [ -d src/bindings ]; then \
+      for f in src/bindings/*.erl; do \
+        [ -f "$f" ] || continue; \
+        erlc -Wall -Werror +debug_info -pa ebin -o ebin "$f"; \
+      done; \
+    fi && \
+    mods=$(for f in src/*.erl src/bindings/*.erl; do [ -f "$f" ] && basename "$f" .erl; done | sort | paste -sd, -) && \
     sed "s/%%MODULES%%/${mods}/g" src/workerd_rpc.app.src > ebin/workerd_rpc.app
 
 FROM erlang:28-slim

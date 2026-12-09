@@ -75,6 +75,34 @@ spec:
                 defaultResources:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                bindings:
+                  type: object
+                  description: Per-binding enable/disable toggles and backend configuration for all 26 official Cloudflare Workers bindings.
+                  additionalProperties:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      enabled:
+                        type: boolean
+                        default: true
+                      upstreamURL:
+                        type: string
+                      cdpURL:
+                        type: string
+                      workerdBinary:
+                        type: string
+                      ffmpegBinary:
+                        type: string
+                      maxCachedIsolates:
+                        type: integer
+                        format: int32
+                      secretRef:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                          key:
+                            type: string
                 storage:
                   type: object
                   description: Pluggable storage backend configuration for KV, R2, D1, Durable Objects, and Queues.

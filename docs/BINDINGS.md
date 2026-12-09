@@ -285,3 +285,31 @@ export default {
 ```
 
 No `wrangler` patches or `workerd` recompilation required — `workerd` injects a capability-isolated internal `wrapped` Proxy binding (`workerd-operator:rpc-binding`) that forwards method invocations securely through Erlang RPC!
+
+---
+
+## 10. All 26 Official Cloudflare Bindings & Helm Feature Toggles (Phase 6)
+
+`workerd-operator` supports **all 26 official Cloudflare Workers bindings** (verified against `developers.cloudflare.com/workers/runtime-apis/bindings/index.md` — see the complete API & implementation inventory in [BINDINGS_MATRIX.md](./BINDINGS_MATRIX.md)):
+
+- **Core & Security:** `vars` (`[vars]`), `secrets`, `secrets_store` (`[[secrets_store_secrets]]`), `mtls` (`[[mtls_certificates]]`)
+- **Storage & Data:** `kv` (`[[kv_namespaces]]`), `r2` (`[[r2_buckets]]`), `d1` (`[[d1_databases]]`), `vectorize` (`[[vectorize]]`)
+- **Compute, State & Routing:** `durable_objects`, `services`, `assets`, `dispatcher` (`[[dispatch_namespaces]]`), `worker_loader` (`[[worker_loaders]]`), `workflows` (`[[workflows]]`)
+- **Messaging & Networking:** `queues`, `hyperdrive`, `rate_limiting`
+- **Observability:** `analytics_engine`, `analytics_sql` (`[analytics]`), `version_metadata` (`[version_metadata]`)
+- **AI & Browser:** `ai` (`[ai]`), `ai_search` (`[[ai_search]]`), `browser_run` (`[browser]`)
+- **Media:** `images` (`[images]`), `media` (`[media]`), `stream` (`[stream]`)
+
+### Enabling / Disabling Bindings via Helm
+
+Every binding can be toggled independently per POP/cluster in `deploy/helm/workerd-operator/values.yaml` (rendered into a ConfigMap mounted into `workerd-rpc`, `workerd-operator`, and `workerd-api` as `BINDINGS_CONFIG_JSON` and `BINDING_<KEY_UPPER>_ENABLED`):
+
+```bash
+helm upgrade --install workerd-operator deploy/helm/workerd-operator \
+  --namespace workerd-system --create-namespace \
+  --set bindings.browser_run.enabled=false \
+  --set bindings.stream.enabled=false \
+  --set bindings.ai.upstreamURL="http://ollama.ai.svc.cluster.local:11434"
+```
+
+When a binding is disabled (`bindings.<key>.enabled=false`), `workerd-operator` rejects Workers attempting to bind it with a `BindingDisabled` status condition, `workerd-rpc` returns HTTP `403` (`binding_disabled`), and the Web UI's Binding Catalog clearly displays its disabled Helm flag.

@@ -103,7 +103,100 @@ spec:
                 replicatedVersion:
                   type: string
                   description: Canonical replicated Worker version ID synchronized from federation.
+                customDomains:
+                  type: array
+                  description: Custom hostnames bound to this Worker with optional Kubernetes TLS termination.
+                  items:
+                    type: object
+                    required:
+                      - hostname
+                    properties:
+                      hostname:
+                        type: string
+                        minLength: 1
+                      zoneName:
+                        type: string
+                      tlsSecretRef:
+                        type: string
+                      overrideExistingDNS:
+                        type: boolean
+                        default: false
                 routes:
+                  type: array
+                  description: Custom wildcard URL route patterns mapped to this Worker (e.g. api.example.com/v1/*).
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      id:
+                        type: string
+                      pattern:
+                        type: string
+                      zoneName:
+                        type: string
+                      priority:
+                        type: integer
+                        format: int32
+                        default: 100
+                      customDomain:
+                        type: boolean
+                        default: false
+                scaling:
+                  type: object
+                  description: Concurrency-driven isolate autoscaling configuration.
+                  properties:
+                    minIsolates:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      default: 1
+                    maxIsolates:
+                      type: integer
+                      format: int32
+                      minimum: 1
+                      default: 10
+                    maxRequestsPerIsolate:
+                      type: integer
+                      format: int32
+                      minimum: 1
+                      default: 100
+                    scaleUpThresholdPct:
+                      type: integer
+                      format: int32
+                      minimum: 10
+                      maximum: 100
+                      default: 75
+                    scaleDownCooldownSeconds:
+                      type: integer
+                      format: int32
+                      minimum: 5
+                      default: 60
+                    targetConcurrency:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      default: 0
+                placement:
+                  type: object
+                  description: Worker placement mode (off or smart).
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - "off"
+                        - smart
+                      default: "off"
+                usageModel:
+                  type: string
+                  enum:
+                    - standard
+                    - bundled
+                    - unbound
+                  default: standard
+                logpush:
+                  type: boolean
+                  default: false
+                tailConsumers:
                   type: array
                   items:
                     type: string
@@ -195,6 +288,7 @@ spec:
                   type: array
                   items:
                     type: object
+                    x-kubernetes-preserve-unknown-fields: true
                     required:
                       - name
                       - type
@@ -214,6 +308,22 @@ spec:
                       part:
                         type: string
                       namespaceId:
+                        type: string
+                      namespace:
+                        type: string
+                      instanceName:
+                        type: string
+                      indexName:
+                        type: string
+                      certificateId:
+                        type: string
+                      storeId:
+                        type: string
+                      secretName:
+                        type: string
+                      workflowName:
+                        type: string
+                      assetConfigMap:
                         type: string
                       bucketName:
                         type: string
@@ -284,6 +394,46 @@ spec:
                 desiredReplicas:
                   type: integer
                   format: int32
+                activeIsolates:
+                  type: integer
+                  format: int32
+                desiredIsolates:
+                  type: integer
+                  format: int32
+                inFlightRequests:
+                  type: integer
+                  format: int64
+                totalRequests:
+                  type: integer
+                  format: int64
+                customDomains:
+                  type: array
+                  items:
+                    type: string
+                scaleEvents:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    properties:
+                      timestamp:
+                        type: string
+                      fromIsolates:
+                        type: integer
+                        format: int32
+                      toIsolates:
+                        type: integer
+                        format: int32
+                      reason:
+                        type: string
+                      inFlightRequests:
+                        type: integer
+                        format: int64
+                      utilizationPct:
+                        type: number
+                scaling:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 observedGeneration:
                   type: integer
                   format: int64

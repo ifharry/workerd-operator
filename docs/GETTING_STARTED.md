@@ -130,8 +130,75 @@ npx wrangler delete --force
 
 ---
 
+## Phase 6 Features: Custom Domains, Isolate Scaling, 26 Bindings & gRPC-Web API
+
+### Toggle Any of the 26 Official Cloudflare Bindings in Helm
+
+```bash
+helm upgrade --install workerd-operator deploy/helm/workerd-operator \
+  --namespace workerd-system --create-namespace \
+  --set bindings.vectorize.enabled=true \
+  --set bindings.workflows.enabled=true \
+  --set bindings.browser_run.enabled=false
+```
+
+### Custom Domains, Custom Routes & Isolate Concurrency Scaling
+
+Declare custom hostnames, wildcard routes, and concurrency-driven isolate scaling directly on a `Worker` CR (or via the Web UI / gRPC-Web API):
+
+```yaml
+apiVersion: workerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: api-gateway
+spec:
+  scriptName: api-gateway
+  customDomains:
+    - hostname: api.acme.example.com
+      zoneName: acme.example.com
+      tlsSecretRef: acme-api-tls
+  routes:
+    - pattern: "*.acme.example.com/v1/*"
+      zoneName: acme.example.com
+      priority: 10
+  scaling:
+    minIsolates: 1
+    maxIsolates: 10
+    maxRequestsPerIsolate: 50
+    scaleUpThresholdPct: 75
+    scaleDownCooldownSeconds: 60
+```
+
+### Calling the Zero-Envoy gRPC-Web Management API
+
+All management operations are exposed directly at `/grpc/workerd.v1.<Service>/<Method>` (supporting `application/grpc-web+proto`, `application/grpc-web+json`, and Connect-Web `application/json`):
+
+```bash
+# Inspect all 26 official bindings and their live Helm enabled/disabled flags
+curl -sS -X POST http://localhost:8787/grpc/workerd.v1.BindingService/ListBindingCatalog \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev-token" \
+  -d '{}' | jq '.bindings[] | {key, enabled, helmFlag}'
+
+# Configure Isolate Concurrency Scaling for a Worker
+curl -sS -X POST http://localhost:8787/grpc/workerd.v1.WorkerService/UpdateWorkerScaling \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev-token" \
+  -d '{"name":"showcase","scaling":{"minIsolates":1,"maxIsolates":8,"maxRequestsPerIsolate":25,"scaleUpThresholdPct":75,"scaleDownCooldownSeconds":30}}'
+
+# Attach a Custom Domain
+curl -sS -X POST http://localhost:8787/grpc/workerd.v1.TriggerService/AddCustomDomain \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer dev-token" \
+  -d '{"workerName":"showcase","hostname":"app.example.com","zoneName":"example.com"}'
+```
+
+---
+
 ## Next Steps
 
+- [Complete 26-Binding Matrix](./BINDINGS_MATRIX.md)
+- [gRPC-Web Management API Spec](./GRPC_WEB.md) & [management.proto](../proto/workerd/v1/management.proto)
 - [Anycast & East/West Global Routing Guide](./ANYCAST.md)
 - [White-Label Company Branding Guide](./BRANDING.md)
 - [Bindings Guide (All Native Cloudflare + Custom Bindings)](./BINDINGS.md)

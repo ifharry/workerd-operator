@@ -33,3 +33,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "workerd-operator.apiServiceName" -}}
 {{- printf "%s-api" (include "workerd-operator.fullname" .) -}}
 {{- end -}}
+
+{{- define "workerd-operator.bindingsConfigMapName" -}}
+{{- printf "%s-bindings" (include "workerd-operator.fullname" .) -}}
+{{- end -}}

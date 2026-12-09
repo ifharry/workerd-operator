@@ -67,6 +67,9 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "workerd-operator.bindingsConfigMapName" . }}
           env:
             - name: API_PORT
               value: {{ .Values.api.port | quote }}
@@ -205,6 +208,10 @@ spec:
                 secretKeyRef:
                   name: {{ include "workerd-operator.fullname" . }}-auth
                   key: rpc-auth-token
+          volumeMounts:
+            - name: bindings-config
+              mountPath: /etc/workerd-operator/bindings
+              readOnly: true
           readinessProbe:
             httpGet:
               path: /api/v1/health
@@ -219,3 +226,10 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
+      volumes:
+        - name: bindings-config
+          configMap:
+            name: {{ include "workerd-operator.bindingsConfigMapName" . }}
+            items:
+              - key: BINDINGS_CONFIG_JSON
+                path: bindings.json

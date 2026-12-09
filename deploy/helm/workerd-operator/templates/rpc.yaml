@@ -129,6 +129,9 @@ spec:
               containerPort: {{ .Values.rpc.httpPort }}
             - name: epmd
               containerPort: 4369
+          envFrom:
+            - configMapRef:
+                name: {{ include "workerd-operator.bindingsConfigMapName" . }}
           env:
             - name: RPC_TCP_PORT
               value: {{ .Values.rpc.tcpPort | quote }}
@@ -240,11 +243,14 @@ spec:
               value: {{ .Values.storage.durableObjects.dataDir | quote }}
             - name: QUEUE_BACKEND
               value: {{ .Values.storage.queues.backend | quote }}
-          {{- if .Values.storage.persistence.enabled }}
           volumeMounts:
+            - name: bindings-config
+              mountPath: /etc/workerd-operator/bindings
+              readOnly: true
+            {{- if .Values.storage.persistence.enabled }}
             - name: rpc-data
               mountPath: /data
-          {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -259,6 +265,13 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.rpc.resources | nindent 12 }}
+      volumes:
+        - name: bindings-config
+          configMap:
+            name: {{ include "workerd-operator.bindingsConfigMapName" . }}
+            items:
+              - key: BINDINGS_CONFIG_JSON
+                path: bindings.json
   {{- if .Values.storage.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:

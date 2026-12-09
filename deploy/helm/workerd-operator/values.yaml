@@ -196,3 +196,79 @@ api:
 
 defaultResources:
   enabled: true
+
+# Feature toggles for all 26 official Cloudflare Workers bindings (docs/BINDINGS_MATRIX.md).
+# Set any binding's `enabled` to `false` to disable it across workerd-rpc, workerd-operator, and workerd-api.
+bindings:
+  # Core Configuration & Security
+  vars:
+    enabled: true
+  secrets:
+    enabled: true
+  secrets_store:
+    enabled: true
+    masterKeySecretRef: ""
+  mtls:
+    enabled: true
+
+  # Storage & Data
+  kv:
+    enabled: true
+  r2:
+    enabled: true
+  d1:
+    enabled: true
+  vectorize:
+    enabled: true
+
+  # Compute, State & Routing
+  durable_objects:
+    enabled: true
+  services:
+    enabled: true
+  assets:
+    enabled: true
+  dispatcher:
+    enabled: true
+  worker_loader:
+    enabled: true
+    workerdBinary: ""
+    maxCachedIsolates: 64
+  workflows:
+    enabled: true
+
+  # Messaging & Networking
+  queues:
+    enabled: true
+  hyperdrive:
+    enabled: true
+  rate_limiting:
+    enabled: true
+
+  # Observability
+  analytics_engine:
+    enabled: true
+  analytics_sql:
+    enabled: true
+  version_metadata:
+    enabled: true
+
+  # AI & Browser
+  ai:
+    enabled: true
+    upstreamURL: ""
+    apiKeySecretRef: ""
+  ai_search:
+    enabled: true
+  browser_run:
+    enabled: true
+    cdpURL: ""
+
+  # Media
+  images:
+    enabled: true
+  media:
+    enabled: true
+    ffmpegBinary: ""
+  stream:
+    enabled: true
