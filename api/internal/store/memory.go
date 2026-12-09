@@ -211,16 +211,18 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 
 	if existing == nil {
 		existing = &model.Worker{
-			Name:        req.Name,
-			Namespace:   s.cfg.WorkersNamespace,
-			AccountID:   nonEmpty(req.AccountID, s.cfg.AccountID),
-			Tag:         strings.ReplaceAll(NewUUID(), "-", ""),
-			Phase:       "Ready",
-			Replicas:    replicas,
+			Name:          req.Name,
+			Namespace:     s.cfg.WorkersNamespace,
+			AccountID:     nonEmpty(req.AccountID, s.cfg.AccountID),
+			Tag:           strings.ReplaceAll(NewUUID(), "-", ""),
+			Phase:         "Ready",
+			Replicas:      replicas,
 			ReadyReplicas: replicas,
-			ServiceName: "worker-" + req.Name,
-			PublicURL:   s.cfg.WorkerPublicURL(req.Name),
-			Subdomain:   model.SubdomainSettings{Enabled: true, PreviewsEnabled: true},
+			ServiceName:   "worker-" + req.Name,
+			PublicURL:     s.cfg.WorkerPublicURL(req.Name),
+			Placement:     "off",
+			Scaling:       model.DefaultIsolateScalingConfig(),
+			Subdomain:     model.SubdomainSettings{Enabled: true, PreviewsEnabled: true},
 			Settings: model.ScriptSettings{
 				TailConsumers: []map[string]any{},
 				Tags:          []string{},
@@ -272,8 +274,19 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 	existing.MainModule = req.MainModule
 	existing.CompatibilityDate = compatDate
 	existing.CompatibilityFlags = nonNilStrings(req.CompatibilityFlags)
+	if req.Placement != "" {
+		existing.Placement = req.Placement
+	}
+	if existing.Placement == "" {
+		existing.Placement = "off"
+	}
 	existing.UsageModel = usageModel
 	existing.Limits = req.Limits
+	if req.Scaling != nil {
+		existing.Scaling = req.Scaling.Normalized(true)
+	} else if existing.Scaling.MaxIsolates == 0 {
+		existing.Scaling = model.DefaultIsolateScalingConfig()
+	}
 	existing.Replicas = replicas
 	existing.ReadyReplicas = replicas
 	if req.Image != "" {
@@ -285,6 +298,57 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 	existing.Modules = cloneModules(req.Modules)
 	existing.Bindings = mergedBindings
 	existing.Annotations = annotations
+	if len(req.CustomDomains) > 0 {
+		for _, dom := range req.CustomDomains {
+			if norm, err := NormalizeHostname(dom.Hostname); err == nil {
+				dom.Hostname = norm
+				dom.WorkerName = req.Name
+				if dom.ID == "" {
+					dom.ID = "dom-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+				}
+				if dom.ZoneName == "" {
+					dom.ZoneName = inferZoneFromHostOrPattern(norm)
+				}
+				if dom.Status == "" {
+					dom.Status = "active"
+				}
+				if dom.CreatedAt.IsZero() {
+					dom.CreatedAt = now
+				}
+				upsertDomainSlice(&existing.CustomDomains, dom)
+			}
+		}
+	}
+	if len(req.Routes) > 0 {
+		for _, rt := range req.Routes {
+			if norm, err := NormalizeRoutePattern(rt.Pattern); err == nil {
+				rt.Pattern = norm
+				rt.WorkerName = req.Name
+				if rt.ID == "" {
+					rt.ID = "rt-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+				}
+				if rt.ZoneName == "" {
+					rt.ZoneName = inferZoneFromHostOrPattern(norm)
+				}
+				if rt.Priority == 0 {
+					rt.Priority = 100
+				}
+				if rt.CreatedAt.IsZero() {
+					rt.CreatedAt = now
+				}
+				upsertRouteSlice(&existing.Routes, rt)
+			}
+		}
+	}
+	if len(req.Crons) > 0 {
+		scheds := make([]model.Schedule, 0, len(req.Crons))
+		for _, c := range req.Crons {
+			if strings.TrimSpace(c) != "" {
+				scheds = append(scheds, model.Schedule{Cron: strings.TrimSpace(c), CreatedOn: now})
+			}
+		}
+		existing.Schedules = scheds
+	}
 	if req.Migrations != nil {
 		existing.Migrations = req.Migrations
 	}
@@ -315,6 +379,7 @@ func (s *MemoryStore) PutWorkerScript(ctx context.Context, req UploadRequest) (*
 
 	s.resources.TrackBindings(wCopy.Name, wCopy.Bindings)
 	s.syncRouteToRPC(ctx, wCopy)
+	s.syncTriggersAndScalingToRPC(ctx, wCopy)
 	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, wCopy, false)
 	return wCopy, &ver, &dep, nil
 }
@@ -515,6 +580,357 @@ func (s *MemoryStore) UpdateScriptSettings(_ context.Context, name string, setti
 	w.UpdatedAt = time.Now().UTC()
 	cp := w.Settings
 	return &cp, nil
+}
+
+func (s *MemoryStore) UpdateWorkerSettings(_ context.Context, name string, patch model.WorkerSettingsPatch) (*model.Worker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.workers[name]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	applyWorkerSettingsPatch(w, patch)
+	return cloneWorker(w, s.secrets[name]), nil
+}
+
+func (s *MemoryStore) UpdateWorkerScaling(ctx context.Context, name string, scaling model.IsolateScalingConfig, hasExplicitMin bool) (*model.IsolateScalingConfig, error) {
+	s.mu.Lock()
+	w, ok := s.workers[name]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	norm := scaling.Normalized(hasExplicitMin)
+	w.Scaling = norm
+	if norm.MinIsolates > 0 && w.Replicas < norm.MinIsolates {
+		w.Replicas = norm.MinIsolates
+		w.ReadyReplicas = norm.MinIsolates
+	}
+	if norm.MaxIsolates > 0 && w.Replicas > norm.MaxIsolates {
+		w.Replicas = norm.MaxIsolates
+		w.ReadyReplicas = norm.MaxIsolates
+	}
+	w.UpdatedAt = time.Now().UTC()
+	s.mu.Unlock()
+
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.ScalingSetPolicy(ctx, name, norm)
+	}
+	cp := norm
+	return &cp, nil
+}
+
+func (s *MemoryStore) UpdateWorkerBindings(ctx context.Context, name string, bindings []model.Binding) ([]model.Binding, error) {
+	s.mu.Lock()
+	w, ok := s.workers[name]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	merged, updatedSecrets := MergeBindings(w.Bindings, s.secrets[name], bindings, nil)
+	w.Bindings = merged
+	s.secrets[name] = updatedSecrets
+	w.UpdatedAt = time.Now().UTC()
+	wCopy := cloneWorker(w, updatedSecrets)
+	s.mu.Unlock()
+
+	s.resources.TrackBindings(wCopy.Name, wCopy.Bindings)
+	PublishWorkerVersionToRPC(ctx, s.rpc, s.cfg.POPID, wCopy, false)
+	out := make([]model.Binding, len(merged))
+	copy(out, merged)
+	return out, nil
+}
+
+func (s *MemoryStore) RollbackDeployment(ctx context.Context, name, versionID, message, authorEmail string) (*model.Worker, *model.WorkerDeployment, error) {
+	s.mu.RLock()
+	w, ok := s.workers[name]
+	if !ok {
+		s.mu.RUnlock()
+		return nil, nil, ErrNotFound
+	}
+	found := false
+	for _, v := range w.Versions {
+		if v.ID == versionID {
+			found = true
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if !found {
+		return nil, nil, ErrNotFound
+	}
+	ann := map[string]string{"workers/triggered_by": "rollback"}
+	if strings.TrimSpace(message) != "" {
+		ann["workers/message"] = strings.TrimSpace(message)
+	}
+	dep, err := s.CreateDeployment(ctx, name, "percentage", []model.DeploymentVersion{{VersionID: versionID, Percentage: 100}}, ann, authorEmail)
+	if err != nil {
+		return nil, nil, err
+	}
+	wk, err := s.GetWorker(ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return wk, dep, nil
+}
+
+func (s *MemoryStore) ListCustomDomains(_ context.Context, workerName string) ([]model.CustomDomain, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.CustomDomain, 0)
+	if workerName != "" {
+		w, ok := s.workers[workerName]
+		if !ok {
+			return nil, ErrNotFound
+		}
+		out = append(out, w.CustomDomains...)
+	} else {
+		for _, w := range s.workers {
+			out = append(out, w.CustomDomains...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
+	return out, nil
+}
+
+func (s *MemoryStore) AddCustomDomain(ctx context.Context, dom model.CustomDomain) (*model.CustomDomain, error) {
+	host, err := NormalizeHostname(dom.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	w, ok := s.workers[dom.WorkerName]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	// Check duplicate ownership across all workers.
+	for otherName, other := range s.workers {
+		if otherName == dom.WorkerName {
+			continue
+		}
+		for idx, existing := range other.CustomDomains {
+			if existing.Hostname == host {
+				if !dom.OverrideExistingDNS {
+					s.mu.Unlock()
+					return nil, ErrAlreadyExists
+				}
+				other.CustomDomains = append(other.CustomDomains[:idx], other.CustomDomains[idx+1:]...)
+				break
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	dom.Hostname = host
+	if dom.ID == "" {
+		dom.ID = "dom-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+	}
+	if dom.ZoneName == "" {
+		dom.ZoneName = inferZoneFromHostOrPattern(host)
+	}
+	if dom.Status == "" {
+		dom.Status = "active"
+	}
+	dom.CreatedAt = now
+	upsertDomainSlice(&w.CustomDomains, dom)
+	w.UpdatedAt = now
+	ns := w.Namespace
+	s.mu.Unlock()
+
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.DomainUpsert(ctx, dom, ns)
+	}
+	cp := dom
+	return &cp, nil
+}
+
+func (s *MemoryStore) DeleteCustomDomain(ctx context.Context, workerName, hostnameOrID string) error {
+	target := strings.ToLower(strings.TrimSpace(hostnameOrID))
+	s.mu.Lock()
+	var deletedHost, deletedWorker string
+	deleteFrom := func(w *model.Worker) bool {
+		for i, d := range w.CustomDomains {
+			if strings.EqualFold(d.Hostname, target) || strings.EqualFold(d.ID, target) {
+				deletedHost = d.Hostname
+				deletedWorker = w.Name
+				w.CustomDomains = append(w.CustomDomains[:i], w.CustomDomains[i+1:]...)
+				w.UpdatedAt = time.Now().UTC()
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	if workerName != "" {
+		w, ok := s.workers[workerName]
+		if !ok {
+			s.mu.Unlock()
+			return ErrNotFound
+		}
+		found = deleteFrom(w)
+	} else {
+		for _, w := range s.workers {
+			if deleteFrom(w) {
+				found = true
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !found {
+		return ErrNotFound
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.DomainDelete(ctx, deletedWorker, deletedHost)
+	}
+	return nil
+}
+
+func (s *MemoryStore) ListCustomRoutes(_ context.Context, workerName string) ([]model.CustomRoute, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.CustomRoute, 0)
+	if workerName != "" {
+		w, ok := s.workers[workerName]
+		if !ok {
+			return nil, ErrNotFound
+		}
+		out = append(out, w.Routes...)
+	} else {
+		for _, w := range s.workers {
+			out = append(out, w.Routes...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].Pattern < out[j].Pattern
+	})
+	return out, nil
+}
+
+func (s *MemoryStore) AddCustomRoute(ctx context.Context, rt model.CustomRoute) (*model.CustomRoute, error) {
+	pat, err := NormalizeRoutePattern(rt.Pattern)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	w, ok := s.workers[rt.WorkerName]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	rt.Pattern = pat
+	if rt.ID == "" {
+		rt.ID = "rt-" + strings.ReplaceAll(NewUUID(), "-", "")[:12]
+	}
+	if rt.ZoneName == "" {
+		rt.ZoneName = inferZoneFromHostOrPattern(pat)
+	}
+	if rt.Priority == 0 {
+		rt.Priority = 100
+	}
+	rt.CreatedAt = now
+	upsertRouteSlice(&w.Routes, rt)
+	w.UpdatedAt = now
+	ns := w.Namespace
+	s.mu.Unlock()
+
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.RoutePatternUpsert(ctx, rt, ns)
+	}
+	cp := rt
+	return &cp, nil
+}
+
+func (s *MemoryStore) DeleteCustomRoute(ctx context.Context, workerName, idOrPattern string) error {
+	target := strings.TrimSpace(idOrPattern)
+	s.mu.Lock()
+	var deletedID, deletedPattern, deletedWorker string
+	deleteFrom := func(w *model.Worker) bool {
+		for i, rt := range w.Routes {
+			if rt.ID == target || strings.EqualFold(rt.Pattern, target) {
+				deletedID = rt.ID
+				deletedPattern = rt.Pattern
+				deletedWorker = w.Name
+				w.Routes = append(w.Routes[:i], w.Routes[i+1:]...)
+				w.UpdatedAt = time.Now().UTC()
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	if workerName != "" {
+		w, ok := s.workers[workerName]
+		if !ok {
+			s.mu.Unlock()
+			return ErrNotFound
+		}
+		found = deleteFrom(w)
+	} else {
+		for _, w := range s.workers {
+			if deleteFrom(w) {
+				found = true
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !found {
+		return ErrNotFound
+	}
+	if s.rpc != nil && s.rpc.Configured() {
+		_ = s.rpc.RoutePatternDelete(ctx, deletedWorker, deletedID, deletedPattern)
+	}
+	return nil
+}
+
+func (s *MemoryStore) syncTriggersAndScalingToRPC(ctx context.Context, w *model.Worker) {
+	if s.rpc == nil || !s.rpc.Configured() || w == nil {
+		return
+	}
+	if w.Scaling.MaxIsolates > 0 {
+		_ = s.rpc.ScalingSetPolicy(ctx, w.Name, w.Scaling)
+	}
+	for _, dom := range w.CustomDomains {
+		_ = s.rpc.DomainUpsert(ctx, dom, w.Namespace)
+	}
+	for _, rt := range w.Routes {
+		_ = s.rpc.RoutePatternUpsert(ctx, rt, w.Namespace)
+	}
+	if len(w.Schedules) > 0 {
+		crons := make([]string, 0, len(w.Schedules))
+		for _, sc := range w.Schedules {
+			if sc.Cron != "" {
+				crons = append(crons, sc.Cron)
+			}
+		}
+		_ = s.rpc.CronUpsert(ctx, w.Name, w.Namespace, crons)
+	}
+}
+
+func upsertDomainSlice(list *[]model.CustomDomain, dom model.CustomDomain) {
+	for i := range *list {
+		if (*list)[i].Hostname == dom.Hostname {
+			(*list)[i] = dom
+			return
+		}
+	}
+	*list = append(*list, dom)
+}
+
+func upsertRouteSlice(list *[]model.CustomRoute, rt model.CustomRoute) {
+	for i := range *list {
+		if (*list)[i].ID == rt.ID || (*list)[i].Pattern == rt.Pattern {
+			(*list)[i] = rt
+			return
+		}
+	}
+	*list = append(*list, rt)
 }
 
 func (s *MemoryStore) UpdateWorkerSubdomain(_ context.Context, name string, sub model.SubdomainSettings) (*model.SubdomainSettings, error) {
@@ -815,6 +1231,12 @@ func cloneWorker(w *model.Worker, secrets map[string]string) *model.Worker {
 	copy(cp.Versions, w.Versions)
 	cp.Deployments = make([]model.WorkerDeployment, len(w.Deployments))
 	copy(cp.Deployments, w.Deployments)
+	cp.Schedules = make([]model.Schedule, len(w.Schedules))
+	copy(cp.Schedules, w.Schedules)
+	cp.CustomDomains = make([]model.CustomDomain, len(w.CustomDomains))
+	copy(cp.CustomDomains, w.CustomDomains)
+	cp.Routes = make([]model.CustomRoute, len(w.Routes))
+	copy(cp.Routes, w.Routes)
 	cp.SecretNames = make([]string, 0, len(secrets))
 	for k := range secrets {
 		cp.SecretNames = append(cp.SecretNames, k)

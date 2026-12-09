@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ifharry/workerd-operator/api/internal/config"
+	"github.com/ifharry/workerd-operator/api/internal/model"
 	"github.com/ifharry/workerd-operator/api/internal/rpcclient"
 	"github.com/ifharry/workerd-operator/api/internal/store"
 )
@@ -24,21 +26,24 @@ var (
 	ErrUpstreamUnavailable = errors.New("worker upstream unavailable")
 )
 
-// Gateway routes end-user HTTP traffic via /w/:worker/* and <worker>.<PUBLIC_DOMAIN>
-// to each Worker's workerd pod Service endpoint using httputil.ReverseProxy.
+// Gateway routes end-user HTTP traffic via Custom Domains, Custom Routes,
+// <worker>.<PUBLIC_DOMAIN>, and /w/:worker/* to each Worker's workerd pod Service endpoint
+// using httputil.ReverseProxy while enforcing per-worker isolate concurrency caps & metrics.
 type Gateway struct {
 	cfg       config.Config
 	store     store.Store
 	rpc       *rpcclient.Client
+	limiter   *IsolateLimiter
 	transport http.RoundTripper
 }
 
 // New creates a new Edge HTTP Gateway.
 func New(cfg config.Config, st store.Store, rpc *rpcclient.Client) *Gateway {
 	return &Gateway{
-		cfg:   cfg,
-		store: st,
-		rpc:   rpc,
+		cfg:     cfg,
+		store:   st,
+		rpc:     rpc,
+		limiter: NewIsolateLimiter(rpc),
 		transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -49,6 +54,11 @@ func New(cfg config.Config, st store.Store, rpc *rpcclient.Client) *Gateway {
 			ResponseHeaderTimeout: 30 * time.Second,
 		},
 	}
+}
+
+// Concurrency returns the gateway's live per-worker isolate concurrency & metrics limiter.
+func (g *Gateway) Concurrency() *IsolateLimiter {
+	return g.limiter
 }
 
 // MatchHost checks if the HTTP request Host matches <worker>.<PUBLIC_DOMAIN>.
@@ -92,7 +102,7 @@ func (g *Gateway) ServePathRoute(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, http.StatusNotFound, "missing worker name")
 		return
 	}
-	g.proxyToWorker(w, r, workerName, forwardPath)
+	g.proxyToWorker(w, r, workerName, forwardPath, "path:/w/"+workerName)
 }
 
 // ServeHostRoute handles Host-based <worker>.<PUBLIC_DOMAIN> requests.
@@ -101,7 +111,16 @@ func (g *Gateway) ServeHostRoute(w http.ResponseWriter, r *http.Request, workerN
 	if forwardPath == "" {
 		forwardPath = "/"
 	}
-	g.proxyToWorker(w, r, workerName, forwardPath)
+	g.proxyToWorker(w, r, workerName, forwardPath, "subdomain:"+workerName)
+}
+
+// ServeMatchedRoute handles a request matched by Custom Domain, Custom Route, or Subdomain.
+func (g *Gateway) ServeMatchedRoute(w http.ResponseWriter, r *http.Request, match RouteMatchResult) {
+	forwardPath := match.ForwardPath
+	if forwardPath == "" {
+		forwardPath = "/"
+	}
+	g.proxyToWorker(w, r, match.WorkerName, forwardPath, match.MatchHeader)
 }
 
 // ResolveUpstream resolves the upstream HTTP base URL for a worker using
@@ -133,7 +152,7 @@ func (g *Gateway) ResolveUpstream(ctx context.Context, workerName string) (strin
 	return "", ErrUpstreamUnavailable
 }
 
-func (g *Gateway) proxyToWorker(w http.ResponseWriter, r *http.Request, workerName, forwardPath string) {
+func (g *Gateway) proxyToWorker(w http.ResponseWriter, r *http.Request, workerName, forwardPath, routeMatch string) {
 	upstreamRaw, err := g.ResolveUpstream(r.Context(), workerName)
 	if err != nil {
 		switch {
@@ -153,10 +172,46 @@ func (g *Gateway) proxyToWorker(w http.ResponseWriter, r *http.Request, workerNa
 		return
 	}
 
+	// Look up per-worker isolate scaling policy & acquire least-loaded isolate slot.
+	policy := model.DefaultIsolateScalingConfig()
+	if g.store != nil {
+		if wk, err := g.store.GetWorker(r.Context(), workerName); err == nil && wk != nil {
+			if wk.Scaling.MaxIsolates > 0 || wk.Scaling.MaxRequestsPerIsolate > 0 {
+				policy = wk.Scaling
+			}
+		}
+	}
+
+	var lease *SlotLease
+	if g.limiter != nil {
+		var acqErr error
+		lease, acqErr = g.limiter.Acquire(r.Context(), workerName, policy)
+		if acqErr != nil {
+			w.Header().Set("Retry-After", "1")
+			writeGatewayError(w, http.StatusTooManyRequests, "worker isolate concurrency limit reached: "+acqErr.Error())
+			return
+		}
+	}
+
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	if lease != nil {
+		defer func() {
+			lease.Release(rec.status)
+		}()
+	}
+
 	origHost := r.Host
 	origProto := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		origProto = "https"
+	}
+
+	if routeMatch != "" {
+		rec.Header().Set("X-Workerd-Route-Match", routeMatch)
+	}
+	if lease != nil {
+		rec.Header().Set("X-Workerd-Isolate-Slot", strconv.Itoa(lease.SlotIndex))
+		rec.Header().Set("X-Workerd-Active-Isolates", strconv.Itoa(lease.ActiveIsolates))
 	}
 
 	proxy := &httputil.ReverseProxy{
@@ -174,13 +229,35 @@ func (g *Gateway) proxyToWorker(w http.ResponseWriter, r *http.Request, workerNa
 			}
 			outReq.Header.Set("X-Forwarded-Proto", origProto)
 			outReq.Header.Set("X-Workerd-Worker", workerName)
+			if routeMatch != "" {
+				outReq.Header.Set("X-Workerd-Route-Match", routeMatch)
+			}
+			if lease != nil {
+				outReq.Header.Set("X-Workerd-Isolate-Slot", strconv.Itoa(lease.SlotIndex))
+			}
 		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
 			writeGatewayError(rw, http.StatusBadGateway, "upstream workerd error: "+proxyErr.Error())
 		},
 	}
 
-	proxy.ServeHTTP(w, r)
+	proxy.ServeHTTP(rec, r)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 func joinURLPath(base, sub string) string {

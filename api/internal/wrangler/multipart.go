@@ -187,6 +187,10 @@ var knownMetadataKeys = map[string]bool{
 	"migrations":          true,
 	"assets":              true,
 	"keep_assets":         true,
+	"routes":              true,
+	"custom_domains":      true,
+	"custom_domain":       true,
+	"scaling":             true,
 }
 
 func parseMetadataJSON(raw []byte, req *store.UploadRequest) error {
@@ -223,6 +227,96 @@ func parseMetadataJSON(raw []byte, req *store.UploadRequest) error {
 	}
 	if v, ok := top["limits"]; ok {
 		_ = json.Unmarshal(v, &req.Limits)
+	}
+	if v, ok := top["placement"]; ok {
+		var plStr string
+		if err := json.Unmarshal(v, &plStr); err == nil && plStr != "" {
+			req.Placement = plStr
+		} else {
+			var plObj struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.Unmarshal(v, &plObj); err == nil && plObj.Mode != "" {
+				req.Placement = plObj.Mode
+			}
+		}
+	}
+	if v, ok := top["scaling"]; ok {
+		var sc model.IsolateScalingConfig
+		if err := json.Unmarshal(v, &sc); err == nil {
+			req.Scaling = &sc
+		}
+	}
+	if v, ok := top["routes"]; ok {
+		var rawRoutes []json.RawMessage
+		if err := json.Unmarshal(v, &rawRoutes); err == nil {
+			for _, rr := range rawRoutes {
+				var patStr string
+				if err := json.Unmarshal(rr, &patStr); err == nil && strings.TrimSpace(patStr) != "" {
+					req.Routes = append(req.Routes, model.CustomRoute{
+						WorkerName: req.Name,
+						Pattern:    strings.TrimSpace(patStr),
+					})
+					continue
+				}
+				var obj struct {
+					Pattern             string `json:"pattern"`
+					ZoneName            string `json:"zone_name"`
+					Priority            int    `json:"priority"`
+					CustomDomain        bool   `json:"custom_domain"`
+					TLSSecretRef        string `json:"tls_secret_ref"`
+					OverrideExistingDNS bool   `json:"override_existing_dns"`
+				}
+				if err := json.Unmarshal(rr, &obj); err == nil && strings.TrimSpace(obj.Pattern) != "" {
+					if obj.CustomDomain {
+						req.CustomDomains = append(req.CustomDomains, model.CustomDomain{
+							WorkerName:          req.Name,
+							Hostname:            strings.TrimSpace(obj.Pattern),
+							ZoneName:            obj.ZoneName,
+							TLSSecretRef:        obj.TLSSecretRef,
+							OverrideExistingDNS: obj.OverrideExistingDNS,
+						})
+					} else {
+						req.Routes = append(req.Routes, model.CustomRoute{
+							WorkerName:   req.Name,
+							Pattern:      strings.TrimSpace(obj.Pattern),
+							ZoneName:     obj.ZoneName,
+							Priority:     obj.Priority,
+							CustomDomain: false,
+						})
+					}
+				}
+			}
+		}
+	}
+	if v, ok := top["custom_domains"]; ok {
+		var rawDoms []json.RawMessage
+		if err := json.Unmarshal(v, &rawDoms); err == nil {
+			for _, rd := range rawDoms {
+				var host string
+				if err := json.Unmarshal(rd, &host); err == nil && strings.TrimSpace(host) != "" {
+					req.CustomDomains = append(req.CustomDomains, model.CustomDomain{
+						WorkerName: req.Name,
+						Hostname:   strings.TrimSpace(host),
+					})
+					continue
+				}
+				var dom model.CustomDomain
+				if err := json.Unmarshal(rd, &dom); err == nil && strings.TrimSpace(dom.Hostname) != "" {
+					dom.WorkerName = req.Name
+					req.CustomDomains = append(req.CustomDomains, dom)
+				}
+			}
+		}
+	}
+	if v, ok := top["custom_domain"]; ok {
+		var host string
+		if err := json.Unmarshal(v, &host); err == nil && strings.TrimSpace(host) != "" {
+			req.CustomDomains = append(req.CustomDomains, model.CustomDomain{
+				WorkerName: req.Name,
+				Hostname:   strings.TrimSpace(host),
+			})
+		}
 	}
 	if v, ok := top["logpush"]; ok {
 		var b bool

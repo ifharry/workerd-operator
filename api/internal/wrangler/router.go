@@ -124,6 +124,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 3. Zone-scoped routes: /zones/:zoneId/workers/routes...
+	if strings.HasPrefix(path, "/zones/") {
+		rest := strings.TrimPrefix(path, "/zones/")
+		parts := splitPath(rest)
+		if len(parts) < 2 {
+			writeError(w, http.StatusNotFound, ErrCodeUnauthorized, "unhandled zone route: "+path)
+			return
+		}
+		h.routeZones(w, r, parts[0], parts[1:])
+		return
+	}
+
 	writeError(w, http.StatusNotFound, ErrCodeUnauthorized, "unhandled wrangler route: "+r.Method+" "+path)
 }
 
@@ -187,10 +199,8 @@ func (h *Handler) routeAccount(w http.ResponseWriter, r *http.Request, accountID
 				return
 			}
 		case "domains":
-			if len(sub) == 3 && sub[2] == "records" && r.Method == http.MethodGet {
-				writeJSON(w, http.StatusOK, []any{}, nil)
-				return
-			}
+			h.routeWorkerDomains(w, r, sub[2:])
+			return
 		case "scripts":
 			if len(sub) == 2 && r.Method == http.MethodGet {
 				h.handleListScripts(w, r)

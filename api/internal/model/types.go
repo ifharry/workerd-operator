@@ -63,7 +63,13 @@ func IsStandardBindingType(t string) bool {
 		"durable_object_namespace", "queue", "analytics_engine",
 		"hyperdrive", "ratelimit", "version_metadata",
 		"wasm_module", "text_blob", "data_blob", "data",
-		"crypto_key", "assets", "inherit":
+		"crypto_key", "assets", "inherit",
+		// Phase 6: 14 additional official Cloudflare bindings
+		"ai", "ai_search", "ai_search_namespace",
+		"analytics_sql", "analytics", "browser",
+		"dispatch_namespace", "worker_loader",
+		"images", "media", "mtls_certificate",
+		"secrets_store_secret", "stream", "vectorize", "workflow":
 		return true
 	default:
 		return false
@@ -250,6 +256,114 @@ type Schedule struct {
 	CreatedOn time.Time `json:"created_on,omitempty"`
 }
 
+// CustomDomain represents a custom FQDN bound directly to a Worker (docs/PROTOCOL.md §11).
+type CustomDomain struct {
+	ID                  string    `json:"id"`
+	WorkerName          string    `json:"worker_name"`
+	Hostname            string    `json:"hostname"`
+	ZoneName            string    `json:"zone_name,omitempty"`
+	TLSSecretRef        string    `json:"tls_secret_ref,omitempty"`
+	OverrideExistingDNS bool      `json:"override_existing_dns,omitempty"`
+	Status              string    `json:"status"` // "active" | "pending" | "error"
+	CreatedAt           time.Time `json:"created_at"`
+}
+
+// CustomRoute represents a Cloudflare-style wildcard URL route bound to a Worker (docs/PROTOCOL.md §11).
+type CustomRoute struct {
+	ID           string    `json:"id"`
+	WorkerName   string    `json:"worker_name"`
+	Pattern      string    `json:"pattern"` // e.g. "api.example.com/v1/*" or "*.example.com/app/*"
+	ZoneName     string    `json:"zone_name,omitempty"`
+	Priority     int       `json:"priority"` // Lower wins; default 100
+	CustomDomain bool      `json:"custom_domain,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// IsolateScalingConfig controls per-worker isolate concurrency autoscaling (docs/PROTOCOL.md §12).
+type IsolateScalingConfig struct {
+	MinIsolates              int `json:"min_isolates"`
+	MaxIsolates              int `json:"max_isolates"`
+	MaxRequestsPerIsolate    int `json:"max_requests_per_isolate"`
+	ScaleUpThresholdPct      int `json:"scale_up_threshold_pct"`
+	ScaleDownCooldownSeconds int `json:"scale_down_cooldown_seconds"`
+	TargetConcurrency        int `json:"target_concurrency"`
+}
+
+// DefaultIsolateScalingConfig returns safe defaults for per-worker isolate autoscaling.
+func DefaultIsolateScalingConfig() IsolateScalingConfig {
+	return IsolateScalingConfig{
+		MinIsolates:              1,
+		MaxIsolates:              10,
+		MaxRequestsPerIsolate:    100,
+		ScaleUpThresholdPct:      75,
+		ScaleDownCooldownSeconds: 60,
+		TargetConcurrency:        0,
+	}
+}
+
+// Normalized fills zero/invalid fields with safe defaults while preserving explicit minIsolates=0 (scale-to-zero).
+func (c IsolateScalingConfig) Normalized(hasExplicitMin bool) IsolateScalingConfig {
+	out := c
+	if !hasExplicitMin && out.MinIsolates <= 0 && out.MaxIsolates == 0 {
+		out.MinIsolates = 1
+	}
+	if out.MinIsolates < 0 {
+		out.MinIsolates = 0
+	}
+	if out.MaxIsolates <= 0 {
+		out.MaxIsolates = 10
+	}
+	if out.MaxIsolates < out.MinIsolates {
+		out.MaxIsolates = out.MinIsolates
+	}
+	if out.MaxIsolates == 0 {
+		out.MaxIsolates = 1
+	}
+	if out.MaxRequestsPerIsolate <= 0 {
+		out.MaxRequestsPerIsolate = 100
+	}
+	if out.ScaleUpThresholdPct <= 0 {
+		out.ScaleUpThresholdPct = 75
+	}
+	if out.ScaleUpThresholdPct < 10 {
+		out.ScaleUpThresholdPct = 10
+	}
+	if out.ScaleUpThresholdPct > 100 {
+		out.ScaleUpThresholdPct = 100
+	}
+	if out.ScaleDownCooldownSeconds < 0 {
+		out.ScaleDownCooldownSeconds = 60
+	}
+	if out.TargetConcurrency < 0 {
+		out.TargetConcurrency = 0
+	}
+	return out
+}
+
+// ScaleEvent records a single isolate pool scaling transition.
+type ScaleEvent struct {
+	Timestamp        time.Time `json:"timestamp"`
+	FromIsolates     int       `json:"from_isolates"`
+	ToIsolates       int       `json:"to_isolates"`
+	Reason           string    `json:"reason"`
+	InFlightRequests int64     `json:"in_flight_requests"`
+	UtilizationPct   float64   `json:"utilization_pct"`
+}
+
+// WorkerSettingsPatch carries partial updates for WorkerService/UpdateWorkerSettings & REST settings.
+type WorkerSettingsPatch struct {
+	CompatibilityDate  *string  `json:"compatibility_date,omitempty"`
+	CompatibilityFlags []string `json:"compatibility_flags,omitempty"`
+	HasCompatFlags     bool     `json:"-"`
+	Placement          *string  `json:"placement,omitempty"`
+	UsageModel         *string  `json:"usage_model,omitempty"`
+	Logpush            *bool    `json:"logpush,omitempty"`
+	TailEnabled        *bool    `json:"tail_enabled,omitempty"`
+	TailConsumers      []string `json:"tail_consumers,omitempty"`
+	HasTailConsumers   bool     `json:"-"`
+	SubdomainEnabled   *bool    `json:"subdomain_enabled,omitempty"`
+}
+
 // Worker represents a complete Worker resource managed by workerd-api.
 type Worker struct {
 	Name               string             `json:"name"`
@@ -269,16 +383,20 @@ type Worker struct {
 	ServiceURL         string             `json:"service_url,omitempty"`
 	PublicURL          string             `json:"public_url,omitempty"`
 	ActiveVersionID    string             `json:"active_version_id"`
-	SourcePOP          string             `json:"source_pop,omitempty"`
-	UsageModel         string             `json:"usage_model"`
-	Limits             map[string]any     `json:"limits,omitempty"`
-	Subdomain          SubdomainSettings  `json:"subdomain"`
-	Settings           ScriptSettings     `json:"settings"`
-	TailEnabled        bool               `json:"tail_enabled"`
-	Modules            []Module           `json:"modules,omitempty"`
-	Bindings           []Binding          `json:"bindings"`
-	SecretNames        []string           `json:"secret_names"`
-	Annotations        map[string]string  `json:"annotations,omitempty"`
+	SourcePOP          string               `json:"source_pop,omitempty"`
+	Placement          string               `json:"placement,omitempty"` // "off" | "smart"
+	UsageModel         string               `json:"usage_model"`
+	Limits             map[string]any       `json:"limits,omitempty"`
+	Scaling            IsolateScalingConfig `json:"scaling"`
+	Subdomain          SubdomainSettings    `json:"subdomain"`
+	Settings           ScriptSettings       `json:"settings"`
+	TailEnabled        bool                 `json:"tail_enabled"`
+	Modules            []Module             `json:"modules,omitempty"`
+	Bindings           []Binding            `json:"bindings"`
+	SecretNames        []string             `json:"secret_names"`
+	CustomDomains      []CustomDomain       `json:"custom_domains,omitempty"`
+	Routes             []CustomRoute        `json:"routes,omitempty"`
+	Annotations        map[string]string    `json:"annotations,omitempty"`
 	UnsafeMetadata     map[string]any     `json:"unsafe_metadata,omitempty"`
 	Schedules          []Schedule         `json:"schedules,omitempty"`
 	Migrations         *Migration         `json:"migrations,omitempty"`
