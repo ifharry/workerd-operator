@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,26 +26,41 @@ func (h *Handler) handleStorageBackends(w http.ResponseWriter, r *http.Request) 
 		"queues":          map[string]any{"backend": "ets"},
 	}
 
+	mergeStorage := func(src map[string]any) bool {
+		if len(src) == 0 {
+			return false
+		}
+		if nested, ok := src["storage_backends"].(map[string]any); ok && len(nested) > 0 {
+			src = nested
+		} else if nested, ok := src["storage"].(map[string]any); ok && len(nested) > 0 {
+			src = nested
+		}
+		merged := false
+		for k, v := range src {
+			switch k {
+			case "kv", "r2", "d1", "durable_objects", "queues":
+				defaults[k] = v
+				merged = true
+			}
+		}
+		return merged
+	}
+
 	rpcConnected := false
 	if h.rpc != nil && h.rpc.Configured() {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if st, err := h.rpc.POPStatus(ctx); err == nil && st != nil {
+		if sb, err := h.rpc.StorageBackends(ctx); err == nil && len(sb) > 0 {
 			rpcConnected = true
-			if storage, ok := st["storage"].(map[string]any); ok {
-				for k, v := range storage {
-					defaults[k] = v
-				}
-			}
+			mergeStorage(sb)
+		} else if st, err := h.rpc.POPStatus(ctx); err == nil && st != nil {
+			rpcConnected = true
+			mergeStorage(st)
 		} else if raw, err := h.rpc.Call(ctx, "system.status", map[string]any{}); err == nil {
 			rpcConnected = true
 			var m map[string]any
 			if json.Unmarshal(raw, &m) == nil {
-				if storage, ok := m["storage"].(map[string]any); ok {
-					for k, v := range storage {
-						defaults[k] = v
-					}
-				}
+				mergeStorage(m)
 			}
 		}
 	}
@@ -87,14 +103,15 @@ func (h *Handler) routeResourceKV(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, map[string]any{"namespaces": reg.ListKVNamespaces()})
+			writeJSON(w, http.StatusOK, map[string]any{"namespaces": h.mergedKVNamespaces(r.Context())})
 			return
 		case http.MethodPost:
 			var body struct {
+				ID    string `json:"id"`
 				Title string `json:"title"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			ns := reg.CreateKVNamespace(body.Title)
+			ns := reg.CreateKVNamespaceWithID(body.ID, body.Title)
 			writeJSON(w, http.StatusCreated, map[string]any{"namespace": ns})
 			return
 		}
@@ -202,7 +219,7 @@ func (h *Handler) routeResourceR2(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, map[string]any{"buckets": reg.ListR2Buckets()})
+			writeJSON(w, http.StatusOK, map[string]any{"buckets": h.mergedR2Buckets(r.Context())})
 			return
 		case http.MethodPost:
 			var body struct {
@@ -242,9 +259,17 @@ func (h *Handler) routeResourceR2(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 2 && parts[1] == "backing" {
 		switch r.Method {
 		case http.MethodGet:
+			backing := reg.GetR2BucketBacking(bucket)
+			if (backing.Provider == "" || backing.Provider == "unconfigured") && h.rpc != nil && h.rpc.Configured() {
+				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				defer cancel()
+				if raw, err := h.rpc.R2GetBacking(ctx, bucket); err == nil && len(raw) > 0 {
+					backing = r2BackingFromMap(raw)
+				}
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"bucket":  bucket,
-				"backing": reg.GetR2BucketBacking(bucket),
+				"backing": backing,
 			})
 			return
 		case http.MethodPost, http.MethodPut:
@@ -386,7 +411,7 @@ func (h *Handler) routeResourceD1(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 0 {
 		switch r.Method {
 		case http.MethodGet:
-			writeJSON(w, http.StatusOK, map[string]any{"databases": reg.ListD1Databases()})
+			writeJSON(w, http.StatusOK, map[string]any{"databases": h.mergedD1Databases(r.Context())})
 			return
 		case http.MethodPost:
 			var body struct {
@@ -565,4 +590,178 @@ func (h *Handler) routeResourceAnalytics(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]any{"error": "analytics resource route not found"})
+}
+
+// --- Live Erlang RPC Resource Discovery Mergers ---
+
+func (h *Handler) mergedKVNamespaces(ctx context.Context) []model.KVNamespace {
+	reg := h.store.Resources()
+	byID := make(map[string]model.KVNamespace)
+	for _, ns := range reg.ListKVNamespaces() {
+		byID[ns.ID] = ns
+	}
+
+	// Merge any kv_namespace bindings declared on deployed workers.
+	if workers, err := h.store.ListWorkers(ctx); err == nil {
+		for _, wk := range workers {
+			for _, b := range wk.Bindings {
+				if b.Type == "kv_namespace" && b.NamespaceID != "" {
+					if _, ok := byID[b.NamespaceID]; !ok {
+						title := b.Name
+						if title == "" {
+							title = b.NamespaceID
+						}
+						byID[b.NamespaceID] = model.KVNamespace{
+							ID:        b.NamespaceID,
+							Title:     title,
+							CreatedAt: wk.UpdatedAt,
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Discover live KV namespaces stored in Erlang RPC via its CRDT digest.
+	if h.rpc != nil && h.rpc.Configured() {
+		rpcCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if liveNS, err := h.rpc.KVDiscoverNamespaces(rpcCtx); err == nil {
+			now := time.Now().UTC()
+			for _, id := range liveNS {
+				if id == "" {
+					continue
+				}
+				if _, ok := byID[id]; !ok {
+					byID[id] = model.KVNamespace{
+						ID:        id,
+						Title:     id,
+						CreatedAt: now,
+					}
+				}
+			}
+		}
+	}
+
+	out := make([]model.KVNamespace, 0, len(byID))
+	for _, ns := range byID {
+		out = append(out, ns)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
+	return out
+}
+
+func (h *Handler) mergedR2Buckets(ctx context.Context) []model.R2Bucket {
+	reg := h.store.Resources()
+	byName := make(map[string]model.R2Bucket)
+	for _, b := range reg.ListR2Buckets() {
+		byName[b.Name] = b
+	}
+
+	if h.rpc != nil && h.rpc.Configured() {
+		rpcCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if live, err := h.rpc.R2ListBuckets(rpcCtx); err == nil {
+			for _, item := range live {
+				name := getString(item, "name")
+				if name == "" {
+					continue
+				}
+				var backing *model.R2BackingConfig
+				if bm, ok := item["backing"].(map[string]any); ok && len(bm) > 0 {
+					parsed := r2BackingFromMap(bm)
+					backing = &parsed
+				}
+				if existing, ok := byName[name]; ok {
+					if existing.Backing == nil && backing != nil {
+						existing.Backing = backing
+						byName[name] = existing
+					}
+					continue
+				}
+				createdAt := time.Now().UTC()
+				if ms, ok := getInt64(item, "created_at_ms"); ok && ms > 0 {
+					createdAt = time.UnixMilli(ms).UTC()
+				} else if ts := getString(item, "creation_date"); ts != "" {
+					if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
+						createdAt = parsed
+					}
+				}
+				byName[name] = model.R2Bucket{
+					Name:         name,
+					CreationDate: createdAt,
+					Location:     getString(item, "location"),
+					Backing:      backing,
+				}
+			}
+		}
+	}
+
+	out := make([]model.R2Bucket, 0, len(byName))
+	for _, b := range byName {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (h *Handler) mergedD1Databases(ctx context.Context) []model.D1Database {
+	reg := h.store.Resources()
+	byUUID := make(map[string]model.D1Database)
+	for _, db := range reg.ListD1Databases() {
+		byUUID[db.UUID] = db
+	}
+
+	if h.rpc != nil && h.rpc.Configured() {
+		rpcCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if live, err := h.rpc.D1ListDatabases(rpcCtx); err == nil {
+			for _, item := range live {
+				uuid := firstNonEmpty(getString(item, "uuid"), getString(item, "name"))
+				if uuid == "" {
+					continue
+				}
+				if _, ok := byUUID[uuid]; ok {
+					continue
+				}
+				createdAt := time.Now().UTC()
+				if ms, ok := getInt64(item, "created_at_ms"); ok && ms > 0 {
+					createdAt = time.UnixMilli(ms).UTC()
+				}
+				ver := getString(item, "version")
+				if ver == "" {
+					ver = "production"
+				}
+				byUUID[uuid] = model.D1Database{
+					UUID:      uuid,
+					Name:      firstNonEmpty(getString(item, "name"), uuid),
+					Version:   ver,
+					CreatedAt: createdAt,
+				}
+			}
+		}
+	}
+
+	out := make([]model.D1Database, 0, len(byUUID))
+	for _, db := range byUUID {
+		out = append(out, db)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func r2BackingFromMap(m map[string]any) model.R2BackingConfig {
+	cfg := model.R2BackingConfig{
+		Provider:      getString(m, "provider"),
+		Endpoint:      getString(m, "endpoint"),
+		Region:        getString(m, "region"),
+		BackingBucket: getString(m, "backing_bucket"),
+		Prefix:        getString(m, "prefix"),
+		Path:          getString(m, "path"),
+		AccessKeyID:   getString(m, "access_key_id"),
+	}
+	if v, ok := m["has_credentials"].(bool); ok {
+		cfg.HasCredentials = v
+	}
+	return cfg.Sanitized()
 }

@@ -569,3 +569,171 @@ func TestMultiRegionClustersLagAggregationAndInvokeForwarding(t *testing.T) {
 		t.Fatalf("expected 404 for unknown cluster, got %d", resp.StatusCode)
 	}
 }
+
+func TestLiveRPCStorageBackendsResourceDiscoveryAndForwardedWranglerURL(t *testing.T) {
+	// Mock Erlang RPC HTTP server exposing storage_backends, r2/buckets, r2/:bucket/backing,
+	// d1/databases, and federation/kv/digest exactly like workerd_rpc_http.erl.
+	rpcHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rpc/v1/storage/backends":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"storage_backends": map[string]any{
+					"kv":              map[string]any{"backend": "redis", "redis_configured": true},
+					"r2":              map[string]any{"backend": "filesystem", "require_backing_bucket": false},
+					"d1":              map[string]any{"backend": "sqlite", "sqlite3_available": true},
+					"durable_objects": map[string]any{"backend": "ets"},
+					"queues":          map[string]any{"backend": "redis"},
+				},
+			})
+		case "/rpc/v1/r2/buckets":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"buckets": []map[string]any{
+					{
+						"name":          "assets-bucket",
+						"created_at_ms": 1733779200000,
+						"backing": map[string]any{
+							"provider": "filesystem",
+							"path":     "/data/r2/assets-bucket",
+							"summary":  "fs:///data/r2/assets-bucket",
+						},
+					},
+				},
+			})
+		case "/rpc/v1/r2/assets-bucket/backing":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"backing": map[string]any{
+					"bucket":   "assets-bucket",
+					"provider": "filesystem",
+					"path":     "/data/r2/assets-bucket",
+				},
+			})
+		case "/rpc/v1/d1/databases":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"databases": []map[string]any{
+					{
+						"uuid":          "edge-showcase-db",
+						"name":          "edge-showcase-db",
+						"version":       "production",
+						"created_at_ms": 1733779200000,
+					},
+				},
+			})
+		case "/rpc/v1/federation/kv/digest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"digest": map[string]any{
+					"edge-showcase-kv\x00hello": "1733779200000:0:pop-us-east",
+					"edge-showcase-kv\x00world": "1733779200001:0:pop-us-west",
+				},
+			})
+		case "/rpc/v1/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "1",
+				"ok": false,
+				"error": map[string]any{
+					"code":    "not_found",
+					"message": "not implemented in mock",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer rpcHTTP.Close()
+
+	cfg := config.Config{
+		Port:          8787,
+		AccountID:     "default",
+		PublicBaseURL: "http://localhost:8787",
+		BackendMode:   "memory",
+		POPID:         "pop-us-east",
+		POPRegion:     "us-east-1",
+		RPCHTTPURL:    rpcHTTP.URL,
+	}
+	rpc := rpcclient.New("", rpcHTTP.URL, "")
+	defer rpc.Close()
+	ts := httptest.NewServer(server.New(cfg, store.NewMemoryStore(cfg, rpc), rpc))
+	defer ts.Close()
+
+	// 1. GET /api/v1/storage/backends reflects live Erlang storage_backends (redis/filesystem/sqlite)
+	resp, err := http.Get(ts.URL + "/api/v1/storage/backends")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET /api/v1/storage/backends: %v", err)
+	}
+	var sb map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&sb)
+	resp.Body.Close()
+	backends := sb["backends"].(map[string]any)
+	if backends["kv"].(map[string]any)["backend"] != "redis" ||
+		backends["r2"].(map[string]any)["backend"] != "filesystem" ||
+		backends["d1"].(map[string]any)["backend"] != "sqlite" ||
+		backends["queues"].(map[string]any)["backend"] != "redis" {
+		t.Fatalf("expected live storage backends from RPC, got %+v", sb)
+	}
+
+	// 2. Native Resources Explorer discovers live KV namespaces, R2 buckets + backing, and D1 databases
+	resp, _ = http.Get(ts.URL + "/api/v1/resources/kv")
+	var kvList map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&kvList)
+	resp.Body.Close()
+	if nss := kvList["namespaces"].([]any); len(nss) != 1 || nss[0].(map[string]any)["id"] != "edge-showcase-kv" {
+		t.Fatalf("expected discovered KV namespace edge-showcase-kv, got %+v", kvList)
+	}
+
+	resp, _ = http.Get(ts.URL + "/api/v1/resources/r2")
+	var r2List map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&r2List)
+	resp.Body.Close()
+	if buckets := r2List["buckets"].([]any); len(buckets) != 1 ||
+		buckets[0].(map[string]any)["name"] != "assets-bucket" ||
+		buckets[0].(map[string]any)["backing"].(map[string]any)["provider"] != "filesystem" {
+		t.Fatalf("expected discovered R2 bucket assets-bucket with filesystem backing, got %+v", r2List)
+	}
+
+	resp, _ = http.Get(ts.URL + "/api/v1/resources/r2/assets-bucket/backing")
+	var r2Back map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&r2Back)
+	resp.Body.Close()
+	if r2Back["backing"].(map[string]any)["path"] != "/data/r2/assets-bucket" {
+		t.Fatalf("expected live R2 backing from RPC, got %+v", r2Back)
+	}
+
+	resp, _ = http.Get(ts.URL + "/api/v1/resources/d1")
+	var d1List map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&d1List)
+	resp.Body.Close()
+	if dbs := d1List["databases"].([]any); len(dbs) != 1 || dbs[0].(map[string]any)["name"] != "edge-showcase-db" {
+		t.Fatalf("expected discovered D1 database edge-showcase-db, got %+v", d1List)
+	}
+
+	// 3. GET /api/v1/health & /api/v1/auth/providers prefer X-Forwarded-Host / PUBLIC_BASE_URL over internal Host (api-east:8787)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/health", nil)
+	req.Host = "api-east:8787"
+	req.Header.Set("X-Forwarded-Host", "localhost:8787")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET /api/v1/health: %v", err)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&health)
+	resp.Body.Close()
+	if got := health["wrangler"].(map[string]any)["api_base_url"]; got != "http://localhost:8787/client/v4" {
+		t.Fatalf("expected api_base_url=http://localhost:8787/client/v4, got %v", got)
+	}
+
+	// Without X-Forwarded-Host, still prefers PUBLIC_BASE_URL instead of Docker-internal Host!
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/health", nil)
+	req2.Host = "api-east:8787"
+	resp2, _ := http.DefaultClient.Do(req2)
+	var health2 map[string]any
+	_ = json.NewDecoder(resp2.Body).Decode(&health2)
+	resp2.Body.Close()
+	if got := health2["wrangler"].(map[string]any)["api_base_url"]; got != "http://localhost:8787/client/v4" {
+		t.Fatalf("expected PUBLIC_BASE_URL fallback http://localhost:8787/client/v4, got %v", got)
+	}
+}
