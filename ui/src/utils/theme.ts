@@ -1,8 +1,8 @@
-import type { BrandingConfig } from '../api/types';
+import type { BrandingConfig } from '@/api/types';
 
 export type ColorMode = 'light' | 'dark';
 
-const MODE_STORAGE_KEY = 'kumo_color_mode';
+const MODE_STORAGE_KEY = 'workerd_theme';
 
 export function getInitialColorMode(): ColorMode {
   if (typeof window !== 'undefined') {
@@ -10,7 +10,8 @@ export function getInitialColorMode(): ColorMode {
     if (q === 'dark' || q === 'light') return q;
   }
   if (typeof document !== 'undefined') {
-    const attr = document.documentElement.getAttribute('data-mode');
+    if (document.documentElement.classList.contains('dark')) return 'dark';
+    const attr = document.documentElement.getAttribute('data-theme');
     if (attr === 'dark' || attr === 'light') return attr;
   }
   try {
@@ -24,8 +25,12 @@ export function getInitialColorMode(): ColorMode {
 
 export function applyColorMode(mode: ColorMode): void {
   if (typeof document !== 'undefined') {
-    document.documentElement.setAttribute('data-mode', mode);
-    document.documentElement.setAttribute('data-theme', 'kumo');
+    if (mode === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    document.documentElement.setAttribute('data-theme', mode);
   }
   try {
     localStorage.setItem(MODE_STORAGE_KEY, mode);
@@ -37,7 +42,7 @@ export function applyColorMode(mode: ColorMode): void {
 export function applyBrandingToDocument(branding: BrandingConfig): void {
   if (typeof document === 'undefined') return;
   const company = branding.company_name?.trim() || 'workerd-operator';
-  const tagline = branding.tagline?.trim() || 'Edge Workers Control Plane';
+  const tagline = branding.tagline?.trim() || 'Workers & Pages';
   document.title = `${company} — ${tagline}`;
 
   if (branding.accent_color && /^#[0-9a-fA-F]{3,8}$/.test(branding.accent_color.trim())) {

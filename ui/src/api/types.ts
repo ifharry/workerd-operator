@@ -1,3 +1,7 @@
+/* ============================================================================
+ * Phase 6 Types — Aligned with proto/workerd/v1/management.proto + REST fallback
+ * ============================================================================ */
+
 export interface RpcHealthInfo {
   connected: boolean;
   node?: string;
@@ -59,12 +63,100 @@ export interface RpcStatusResponse {
   routes: RpcRoute[];
 }
 
-export interface CryptoKeyConfig {
-  format?: string;
-  keyData?: string;
-  algorithm?: Record<string, unknown> | string;
-  extractable?: boolean;
-  usages?: string[];
+export interface WorkerSettings {
+  compatibility_date: string;
+  compatibility_flags: string[];
+  placement: 'off' | 'smart' | string;
+  usage_model: 'standard' | 'unbound' | 'bundled' | string;
+  logpush: boolean;
+  tail_enabled: boolean;
+  tail_consumers: string[];
+  subdomain_enabled: boolean;
+}
+
+export interface WorkerScalingConfig {
+  min_isolates: number;
+  max_isolates: number;
+  max_requests_per_isolate: number;
+  scale_up_threshold_pct: number;
+  scale_down_cooldown_seconds: number;
+  target_concurrency: number;
+}
+
+export interface ScaleEvent {
+  timestamp: string;
+  from_isolates: number;
+  to_isolates: number;
+  reason: string;
+  in_flight_requests: number;
+  utilization_pct: number;
+}
+
+export interface WorkerScalingStatus {
+  active_isolates: number;
+  desired_isolates: number;
+  in_flight_requests: number;
+  total_requests: number;
+  utilization_pct: number;
+  last_scale_time?: string;
+  scale_events: ScaleEvent[];
+}
+
+export interface MetricPoint {
+  timestamp: string;
+  requests: number;
+  errors: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  active_isolates: number;
+  in_flight_requests: number;
+}
+
+export interface WorkerMetrics {
+  worker_name: string;
+  requests: number;
+  errors: number;
+  error_rate_pct: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  active_isolates: number;
+  desired_isolates: number;
+  in_flight_requests: number;
+  max_requests_per_isolate: number;
+  utilization_pct: number;
+  scale_events: ScaleEvent[];
+  series: MetricPoint[];
+}
+
+export interface CustomDomain {
+  id: string;
+  worker_name: string;
+  hostname: string;
+  zone_name: string;
+  tls_secret_ref: string;
+  override_existing_dns: boolean;
+  status: 'active' | 'pending' | 'error' | string;
+  created_at: string;
+}
+
+export interface CustomRoute {
+  id: string;
+  worker_name: string;
+  pattern: string;
+  zone_name: string;
+  priority: number;
+  custom_domain: boolean;
+  created_at: string;
+}
+
+export interface CronTrigger {
+  worker_name: string;
+  cron: string;
+  next_run_at?: string;
+  last_run_at?: string;
+  last_status?: string;
 }
 
 export interface WorkerBinding {
@@ -73,36 +165,26 @@ export interface WorkerBinding {
   text?: string;
   json?: string;
   data?: string;
-  part?: string;
-  namespaceId?: string;
   namespace_id?: string;
   service?: string;
   entrypoint?: string;
-  props?: Record<string, unknown>;
-  className?: string;
-  class_name?: string;
-  scriptName?: string;
-  script_name?: string;
-  uniqueKey?: string;
-  enableSql?: boolean;
-  bucketName?: string;
   bucket_name?: string;
-  jurisdiction?: string;
-  databaseId?: string;
   database_id?: string;
-  databaseName?: string;
   database_name?: string;
-  queueName?: string;
+  class_name?: string;
+  script_name?: string;
   queue_name?: string;
-  deliveryDelay?: number;
   dataset?: string;
   id?: string;
-  simple?: {
-    limit: number;
-    period: number;
-  };
   directory?: string;
-  cryptoKey?: CryptoKeyConfig;
+  index_name?: string;
+  store_id?: string;
+  secret_name?: string;
+  certificate_id?: string;
+  namespace?: string;
+  instance_name?: string;
+  workflow_name?: string;
+  simple?: { limit: number; period: number };
   config?: Record<string, unknown>;
 }
 
@@ -112,19 +194,18 @@ export interface WorkerModule {
   content: string;
 }
 
-export interface WorkerVersion {
-  id: string;
-  number?: number;
-  created_on?: string;
-  origin_pop?: string;
-  metadata?: Record<string, unknown>;
-}
-
 export interface WorkerDeployment {
   id: string;
-  created_on?: string;
-  source?: string;
-  versions?: Array<{ version_id: string; percentage: number }>;
+  version_id: string;
+  version_number: number;
+  author: string;
+  source: string;
+  message: string;
+  origin_pop: string;
+  compatibility_date?: string;
+  percentage?: number;
+  active: boolean;
+  created_at: string;
 }
 
 export interface WorkerSummary {
@@ -133,25 +214,32 @@ export interface WorkerSummary {
   format: 'esm' | 'sw' | string;
   main_module: string;
   compatibility_date: string;
-  compatibility_flags?: string[];
+  compatibility_flags: string[];
   phase: 'Ready' | 'Deploying' | 'Pending' | 'Failed' | string;
   replicas: number;
   ready_replicas: number;
   active_version_id: string;
   service_url: string;
   public_url: string;
+  settings: WorkerSettings;
+  scaling: WorkerScalingConfig;
+  scaling_status: WorkerScalingStatus;
   bindings: WorkerBinding[];
   secret_names: string[];
-  crons?: string[];
+  custom_domains: CustomDomain[];
+  routes: CustomRoute[];
+  crons: string[];
+  queue_consumers?: string[];
   origin_pop?: string;
+  requests_24h?: number;
+  errors_24h?: number;
   updated_at: string;
-  message?: string;
+  created_at?: string;
 }
 
 export interface WorkerDetail extends WorkerSummary {
   modules: WorkerModule[];
-  versions?: WorkerVersion[];
-  deployments?: WorkerDeployment[];
+  deployments: WorkerDeployment[];
 }
 
 export interface CreateWorkerRequest {
@@ -161,10 +249,13 @@ export interface CreateWorkerRequest {
   format?: 'esm' | 'sw';
   compatibility_date?: string;
   compatibility_flags?: string[];
+  placement?: 'off' | 'smart';
+  usage_model?: 'standard' | 'unbound';
   bindings?: WorkerBinding[];
   crons?: string[];
-  replicas?: number;
+  scaling?: Partial<WorkerScalingConfig>;
   modules?: WorkerModule[];
+  message?: string;
 }
 
 export interface InvokeWorkerRequest {
@@ -172,6 +263,7 @@ export interface InvokeWorkerRequest {
   path: string;
   headers: Record<string, string>;
   body: string;
+  host_override?: string;
 }
 
 export interface InvokeWorkerResponse {
@@ -211,6 +303,30 @@ export interface TraceItem {
   exceptions?: TraceException[];
 }
 
+/* ========================= 26 Official Bindings Catalog ========================= */
+
+export interface BindingCatalogEntry {
+  key: string;
+  name: string;
+  category: string;
+  description: string;
+  wrangler_types: string[];
+  toml_block: string;
+  helm_flag: string;
+  enabled: boolean;
+  backend: string;
+  worker_count: number;
+  resource_count: number;
+  docs_url: string;
+  methods: string[];
+  requires_downstream?: boolean;
+  downstream_configured?: boolean;
+  downstream_provider?: string;
+  downstream_hint?: string;
+}
+
+/* ========================= Custom Bindings (Erlang RPC) ========================= */
+
 export type ProviderKind = 'echo' | 'kv' | 'pubsub' | 'redis' | 'http_service' | string;
 
 export interface CustomBinding {
@@ -227,8 +343,6 @@ export interface CustomBinding {
   client_shim?: string;
   registered: boolean;
   builtin: boolean;
-  phase?: string;
-  message?: string;
 }
 
 export interface CreateBindingRequest {
@@ -255,83 +369,11 @@ export interface BindingTestRequest {
 export interface BindingTestResponse {
   ok: boolean;
   result?: unknown;
-  error?: {
-    code?: string;
-    message?: string;
-  } | string;
+  error?: { code?: string; message?: string } | string;
   duration_ms: number;
 }
 
-/* ========================= Phase 4: Auth, SSO & OAuth ========================= */
-
-export type UserRole = 'admin' | 'developer' | 'viewer' | string;
-
-export interface AuthUser {
-  id: string;
-  username: string;
-  email: string;
-  display_name: string;
-  role: UserRole;
-  provider: 'local' | 'oidc' | 'saml' | 'token' | string;
-  groups?: string[];
-  created_at?: string;
-}
-
-export interface AuthProvidersResponse {
-  auth_enabled: boolean;
-  auth_mode?: 'disabled' | 'optional' | 'required' | string;
-  local: boolean;
-  oidc: {
-    enabled: boolean;
-    name: string;
-    login_url: string;
-  };
-  saml: {
-    enabled: boolean;
-    name: string;
-    login_url: string;
-    metadata_url: string;
-  };
-  wrangler_oauth?: {
-    auth_url: string;
-    token_url: string;
-    revoke_url: string;
-  };
-}
-
-export interface AuthMeResponse {
-  authenticated: boolean;
-  auth_enabled: boolean;
-  auth_mode?: 'disabled' | 'optional' | 'required' | string;
-  user: AuthUser | null;
-}
-
-export interface PersonalAccessToken {
-  id: string;
-  name: string;
-  prefix: string;
-  role: UserRole;
-  created_at: string;
-  expires_at?: string;
-  last_used_at?: string;
-}
-
-export interface CreateTokenResponse {
-  token: PersonalAccessToken;
-  secret: string;
-}
-
-export interface OAuthConsentRequestInfo {
-  request_id: string;
-  client_id: string;
-  client_name: string;
-  scopes: string[];
-  redirect_uri: string;
-  state?: string;
-  user?: AuthUser | null;
-}
-
-/* ========================= Phase 4: Native Resources ========================= */
+/* ========================= Native Resources ========================= */
 
 export interface HlcTimestamp {
   wall_ms: number;
@@ -374,18 +416,6 @@ export interface R2BucketInfo {
   backing?: R2BackingConfig | null;
 }
 
-export interface StorageBackendsResponse {
-  kv: string;
-  r2: string;
-  r2_require_backing_bucket?: boolean;
-  d1: string;
-  do: string;
-  queues: string;
-  kv_redis_url?: string;
-  d1_data_dir?: string;
-  r2_data_dir?: string;
-}
-
 export interface R2ObjectEntry {
   key: string;
   size: number;
@@ -395,10 +425,19 @@ export interface R2ObjectEntry {
   body?: string;
 }
 
+export interface StorageBackendsResponse {
+  kv: string;
+  r2: string;
+  r2_require_backing_bucket?: boolean;
+  d1: string;
+  do: string;
+  queues: string;
+}
+
 export interface D1DatabaseInfo {
   uuid: string;
   name: string;
-  version?: string;
+  backend?: string;
   tables?: string[];
 }
 
@@ -420,7 +459,7 @@ export interface DurableObjectNamespaceInfo {
   name: string;
   class_name: string;
   script_name: string;
-  backend?: 'in-memory' | 'sqlite' | 'rpc' | string;
+  backend?: string;
   active_objects?: number;
   object_ids?: string[];
 }
@@ -442,84 +481,27 @@ export interface AnalyticsDataPoint {
   doubles: number[];
 }
 
-/* ========================= Phase 4: Multi-POP Federation ========================= */
-
-export interface PopPeerInfo {
-  id: string;
-  region: string;
-  endpoint: string;
-  priority: number;
-  status: 'healthy' | 'degraded' | 'unreachable' | string;
-  latency_ms?: number;
-  last_seen_ms?: number;
-  is_global_leader?: boolean;
-  kv_digest?: string;
-  kv_lag_ms?: number;
-  replicated_versions?: number;
+export interface VectorizeIndexInfo {
+  name: string;
+  dimensions: number;
+  metric: 'cosine' | 'euclidean' | 'dot-product' | string;
+  vector_count: number;
 }
 
-export interface PopKvStats {
-  entries: number;
-  tombstones: number;
-  sync_count: number;
-  digest?: string;
-  last_sync_ms?: number;
-}
-
-export interface PopStatusResponse {
-  pop_id: string;
-  region: string;
-  priority: number;
-  public_url: string;
-  federation_enabled: boolean;
-  local_leader: string;
-  is_local_leader: boolean;
-  local_term: number;
-  global_leader_pop: string;
-  is_global_leader: boolean;
-  global_term: number;
-  lease_expires_at_ms: number;
-  peers: PopPeerInfo[];
-  kv_stats: PopKvStats;
-  version_count: number;
-}
-
-export interface ReplicatedWorkerVersion {
+export interface WorkflowSummaryInfo {
+  name: string;
+  class_name: string;
   script_name: string;
-  namespace: string;
-  version_id: string;
-  format: string;
-  origin_pop: string;
-  hlc: HlcTimestamp;
-  replicas?: number;
-  deleted?: boolean;
+  instance_count: number;
 }
 
-/* ========================= Phase 5: White-Label Branding ========================= */
-
-export interface BrandingConfig {
-  company_name: string;
-  tagline: string;
-  logo_url: string;
-  logo_dark_url: string;
-  favicon_url: string;
-  primary_domain: string;
-  accent_color: string;
-  support_url: string;
+export interface SecretsStoreSecretInfo {
+  store_id: string;
+  name: string;
+  updated_at: string;
 }
 
-export const DEFAULT_BRANDING: BrandingConfig = {
-  company_name: 'workerd-operator',
-  tagline: 'Edge Workers Control Plane',
-  logo_url: '',
-  logo_dark_url: '',
-  favicon_url: '',
-  primary_domain: 'edge.workerd.local',
-  accent_color: '#f6821f',
-  support_url: '',
-};
-
-/* ========================= Phase 5: Multi-Region Clusters & Lag ========================= */
+/* ========================= Multi-POP Clusters & Lag ========================= */
 
 export interface AnycastSummary {
   enabled: boolean;
@@ -540,7 +522,6 @@ export interface ClusterPeerLag {
   status: 'healthy' | 'degraded' | 'unreachable' | string;
   rtt_ms: number;
   kv_lag_ms: number;
-  kv_pending_keys?: number;
   hlc_drift_ms: number;
   version_lag_ms: number;
   version_parity: boolean;
@@ -556,7 +537,6 @@ export interface ClusterPopInfo {
   role: 'primary_ingress' | 'edge' | string;
   status: 'healthy' | 'degraded' | 'unreachable' | string;
   public_url?: string;
-  api_url?: string;
   anycast_ips?: string[];
   is_global_leader: boolean;
   global_leader_pop?: string;
@@ -601,6 +581,17 @@ export interface ClustersResponse {
   measured_at_ms?: number;
 }
 
+export interface ReplicatedWorkerVersion {
+  script_name: string;
+  namespace: string;
+  version_id: string;
+  format: string;
+  origin_pop: string;
+  hlc: HlcTimestamp;
+  replicas?: number;
+  deleted?: boolean;
+}
+
 export interface ClusterDetailResponse {
   cluster: ClusterPopInfo;
   anycast?: AnycastSummary;
@@ -609,9 +600,108 @@ export interface ClusterDetailResponse {
   versions?: ReplicatedWorkerVersion[];
 }
 
-export interface ToastMessage {
-  id: string;
-  type: 'success' | 'error' | 'info';
-  title: string;
-  detail?: string;
+export interface PopStatusResponse {
+  pop_id: string;
+  region: string;
+  priority: number;
+  public_url: string;
+  federation_enabled: boolean;
+  local_leader: string;
+  is_local_leader: boolean;
+  local_term: number;
+  global_leader_pop: string;
+  is_global_leader: boolean;
+  global_term: number;
+  lease_expires_at_ms: number;
+  peers: Array<{
+    id: string;
+    region: string;
+    endpoint: string;
+    priority: number;
+    status: string;
+    latency_ms?: number;
+    last_seen_ms?: number;
+    is_global_leader?: boolean;
+    kv_lag_ms?: number;
+    replicated_versions?: number;
+  }>;
+  kv_stats: { entries: number; tombstones: number; sync_count: number };
+  version_count: number;
 }
+
+/* ========================= Auth, OAuth & Branding ========================= */
+
+export type UserRole = 'admin' | 'developer' | 'viewer' | string;
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  provider: 'local' | 'oidc' | 'saml' | 'token' | string;
+  groups?: string[];
+  created_at?: string;
+}
+
+export interface AuthProvidersResponse {
+  auth_enabled: boolean;
+  auth_mode?: 'disabled' | 'optional' | 'required' | string;
+  local: boolean;
+  oidc: { enabled: boolean; name: string; login_url: string };
+  saml: { enabled: boolean; name: string; login_url: string; metadata_url: string };
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  auth_enabled: boolean;
+  auth_mode?: string;
+  user: AuthUser | null;
+}
+
+export interface PersonalAccessToken {
+  id: string;
+  name: string;
+  prefix: string;
+  role: UserRole;
+  created_at: string;
+  expires_at?: string;
+  last_used_at?: string;
+}
+
+export interface CreateTokenResponse {
+  token: PersonalAccessToken;
+  secret: string;
+}
+
+export interface OAuthConsentRequestInfo {
+  request_id: string;
+  client_id: string;
+  client_name: string;
+  scopes: string[];
+  redirect_uri: string;
+  state?: string;
+  user?: AuthUser | null;
+}
+
+export interface BrandingConfig {
+  company_name: string;
+  tagline: string;
+  logo_url: string;
+  logo_dark_url: string;
+  favicon_url: string;
+  primary_domain: string;
+  accent_color: string;
+  support_url: string;
+}
+
+export const DEFAULT_BRANDING: BrandingConfig = {
+  company_name: 'workerd-operator',
+  tagline: 'Workers & Pages',
+  logo_url: '',
+  logo_dark_url: '',
+  favicon_url: '',
+  primary_domain: 'edge.workerd.local',
+  accent_color: '#F6821F',
+  support_url: '',
+};

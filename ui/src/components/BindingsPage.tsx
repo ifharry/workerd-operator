@@ -1,612 +1,384 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
+import { Play, Plus, Trash2 } from 'lucide-react';
+import { api } from '@/api/client';
+import type { BindingTestResponse, CreateBindingRequest, CustomBinding } from '@/api/types';
+import { CopyButton } from '@/components/CopyButton';
+import { JsonView } from '@/components/JsonView';
+import { StatusDot } from '@/components/StatusDot';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import {
-  Badge,
-  Banner,
-  Button,
   Dialog,
-  Empty,
-  Input,
-  InputArea,
-  LayerCard,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
   Select,
-  Text,
-} from '@cloudflare/kumo';
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
-  CheckCircleIcon,
-  CpuIcon,
-  PencilSimpleIcon,
-  PlayIcon,
-  PlusIcon,
-  StackIcon,
-  TerminalWindowIcon,
-  TrashIcon,
-  WarningCircleIcon,
-  XCircleIcon,
-  XIcon,
-} from '@phosphor-icons/react';
-import { api } from '../api/client';
-import type {
-  BindingTestResponse,
-  CreateBindingRequest,
-  CustomBinding,
-} from '../api/types';
-import {
-  generateWorkerUsageSnippet,
-  generateWranglerBindingSnippet,
-  getSampleArgsForMethod,
-} from '../utils/format';
-import type { KumoBadgeVariant } from '../utils/format';
-import { BindingDrawer } from './BindingDrawer';
-import { CopyButton } from './CopyButton';
-import { JsonView } from './JsonView';
-
-interface BindingsPageProps {
-  bindings: CustomBinding[];
-  loading: boolean;
-  preselectedBindingType?: string | null;
-  onSaveBinding: (req: CreateBindingRequest, isEdit: boolean) => Promise<void>;
-  onDeleteBinding: (name: string) => Promise<void>;
-  onNotify: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void;
-}
-
-interface RpcHistoryEntry {
-  id: string;
-  bindingType: string;
-  method: string;
-  ok: boolean;
-  durationMs: number;
-  timestamp: string;
-}
-
-function providerVariant(kind: string): KumoBadgeVariant {
-  switch (kind) {
-    case 'echo':
-      return 'blue';
-    case 'kv':
-      return 'green';
-    case 'pubsub':
-      return 'purple';
-    case 'redis':
-      return 'red';
-    case 'http_service':
-      return 'orange';
-    default:
-      return 'secondary';
-  }
-}
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Textarea } from '@/components/ui/textarea';
 
 export function BindingsPage({
   bindings,
-  loading,
-  preselectedBindingType,
-  onSaveBinding,
-  onDeleteBinding,
-  onNotify,
-}: BindingsPageProps) {
-  const [search, setSearch] = useState('');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [editingBinding, setEditingBinding] = useState<CustomBinding | null>(null);
-  const [snippetModal, setSnippetModal] = useState<CustomBinding | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  onReload,
+  notify,
+}: {
+  bindings: CustomBinding[];
+  onReload: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+}) {
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [bindingType, setBindingType] = useState('');
+  const [providerKind, setProviderKind] = useState('http_service');
+  const [endpoint, setEndpoint] = useState('');
+  const [description, setDescription] = useState('');
+  const [methodsStr, setMethodsStr] = useState('invoke, ping');
+  const [saving, setSaving] = useState(false);
 
-  // Interactive Erlang RPC Tester state
-  const [selectedType, setSelectedType] = useState<string>('');
-  const [rpcMethod, setRpcMethod] = useState('ping');
-  const [rpcArgsJson, setRpcArgsJson] = useState('[]');
-  const [rpcConfigJson, setRpcConfigJson] = useState('{}');
+  // RPC Tester state
+  const [selectedType, setSelectedType] = useState(bindings[0]?.binding_type || 'echo');
+  const [testMethod, setTestMethod] = useState('ping');
+  const [testArgs, setTestArgs] = useState('["hello-edge"]');
+  const [testConfig, setTestConfig] = useState('{}');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<BindingTestResponse | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
-  const [history, setHistory] = useState<RpcHistoryEntry[]>([]);
 
-  const selectedBinding = useMemo(
-    () =>
-      bindings.find((b) => b.binding_type === selectedType || b.name === selectedType) ??
-      bindings[0] ??
-      null,
-    [bindings, selectedType]
-  );
+  const selectedBinding =
+    bindings.find((b) => b.binding_type === selectedType) ?? bindings[0];
 
-  function selectForTester(b: CustomBinding, methodOverride?: string) {
-    setSelectedType(b.binding_type);
-    const m = methodOverride || b.methods?.[0] || 'ping';
-    setRpcMethod(m);
-    const sampleArgs = getSampleArgsForMethod(b.provider_kind, m);
-    setRpcArgsJson(JSON.stringify(sampleArgs, null, 2));
-    setRpcConfigJson(JSON.stringify(b.default_config ?? {}, null, 2));
-    setTestError(null);
-  }
+  const wranglerSnippet = `[[unsafe.bindings]]
+name = "${(selectedBinding?.binding_type || 'CUSTOM').toUpperCase()}"
+type = "${selectedBinding?.binding_type || 'echo'}"`;
 
-  useEffect(() => {
-    if (preselectedBindingType && bindings.some((b) => b.binding_type === preselectedBindingType)) {
-      selectForTester(bindings.find((b) => b.binding_type === preselectedBindingType)!);
-      return;
-    }
-    if (!selectedType && bindings.length > 0) {
-      selectForTester(bindings[0]);
-    }
-  }, [bindings, preselectedBindingType]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return bindings;
-    return bindings.filter(
-      (b) =>
-        b.name.toLowerCase().includes(q) ||
-        b.binding_type.toLowerCase().includes(q) ||
-        b.provider_kind.toLowerCase().includes(q) ||
-        (b.description || '').toLowerCase().includes(q)
-    );
-  }, [bindings, search]);
-
-  const handleInvokeRpc = async (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBinding) return;
-    setTestError(null);
-
-    let args: unknown[];
+    if (!name.trim() || !bindingType.trim()) return;
+    setSaving(true);
     try {
-      const parsed = JSON.parse(rpcArgsJson || '[]');
-      if (!Array.isArray(parsed)) {
-        setTestError('Arguments must be a JSON array, e.g. ["hello", 42]');
-        return;
-      }
-      args = parsed;
-    } catch {
-      setTestError('Invalid JSON in Args array.');
-      return;
+      const req: CreateBindingRequest = {
+        name: name.trim(),
+        binding_type: bindingType.trim(),
+        description: description.trim() || 'Custom Erlang RPC binding',
+        provider_kind: providerKind,
+        endpoint: endpoint.trim() || undefined,
+        methods: methodsStr
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      await api.saveCustomBinding(req);
+      setCreateOpen(false);
+      setName('');
+      setBindingType('');
+      setEndpoint('');
+      setDescription('');
+      await onReload();
+      notify('success', 'Custom binding registered', req.binding_type);
+    } catch (err) {
+      notify('error', 'Failed to create binding', err instanceof Error ? err.message : undefined);
+    } finally {
+      setSaving(false);
     }
+  };
 
-    let config: Record<string, unknown> = {};
-    if (rpcConfigJson.trim()) {
-      try {
-        config = JSON.parse(rpcConfigJson);
-      } catch {
-        setTestError('Invalid JSON in Binding Config object.');
-        return;
-      }
+  const handleDelete = async (bName: string) => {
+    try {
+      await api.deleteCustomBinding(bName);
+      await onReload();
+      notify('success', 'Custom binding deleted', bName);
+    } catch (err) {
+      notify('error', 'Failed to delete binding', err instanceof Error ? err.message : undefined);
     }
+  };
 
+  const handleRunTest = async () => {
     setTesting(true);
     try {
-      const res = await api.testBinding(selectedBinding.binding_type, {
-        method: rpcMethod.trim(),
+      const args = JSON.parse(testArgs || '[]') as unknown[];
+      const config = JSON.parse(testConfig || '{}') as Record<string, unknown>;
+      const res = await api.testCustomBinding(selectedType, {
+        method: testMethod.trim() || 'ping',
         args,
         config,
-        worker: 'web-ui-tester',
-        binding_name: selectedBinding.binding_type.replace(/^custom_/, '').toUpperCase(),
       });
       setTestResult(res);
-      setHistory((prev) => [
-        {
-          id: `${Date.now()}`,
-          bindingType: selectedBinding.binding_type,
-          method: rpcMethod.trim(),
-          ok: res.ok,
-          durationMs: res.duration_ms,
-          timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        },
-        ...prev.slice(0, 5),
-      ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setTestError(msg);
-      onNotify('error', 'Erlang RPC call failed', msg);
+      notify('error', 'RPC test failed', err instanceof Error ? err.message : undefined);
     } finally {
       setTesting(false);
     }
   };
 
   return (
-    <div className="grid gap-6 xl:grid-cols-12">
-      {/* LEFT: Custom Bindings Registry */}
-      <div className="xl:col-span-7">
-        <LayerCard>
-          <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-            <div className="grid gap-0.5">
-              <div className="flex items-center gap-2">
-                <span className="h-lh flex items-center text-kumo-brand">
-                  <StackIcon size={18} />
-                </span>
-                <Text as="h2" variant="heading">
-                  Custom Bindings registry ({bindings.length})
-                </Text>
-              </div>
-              <Text variant="secondary" size="sm">
-                Kubernetes CustomBinding CRDs and built-in Erlang/OTP providers.
-              </Text>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                aria-label="Filter bindings"
-                size="sm"
-                className="w-48"
-                placeholder="Filter bindings..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<PlusIcon size={14} />}
-                onClick={() => {
-                  setEditingBinding(null);
-                  setDrawerOpen(true);
-                }}
-              >
-                Create binding
-              </Button>
-            </div>
-          </LayerCard.Secondary>
-
-          <LayerCard.Primary className="grid gap-3 px-5 py-4">
-            {loading && bindings.length === 0 ? (
-              <div className="py-6 text-center">
-                <Text variant="secondary">Loading Custom Bindings...</Text>
-              </div>
-            ) : filtered.length === 0 ? (
-              <Empty size="sm" title="No Custom Bindings match your filter" />
-            ) : (
-              filtered.map((b) => {
-                const isSelected = selectedBinding?.binding_type === b.binding_type;
-                return (
-                  <div
-                    key={`${b.namespace}/${b.name}/${b.binding_type}`}
-                    className={`grid gap-3 rounded-xl px-4 py-3.5 ring ${
-                      isSelected
-                        ? 'bg-kumo-elevated ring-kumo-focus'
-                        : 'bg-kumo-base ring-kumo-line hover:bg-kumo-elevated'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Text as="span" bold>
-                          {b.name}
-                        </Text>
-                        <Badge variant="purple" className="font-mono text-xs">
-                          {b.binding_type}
-                        </Badge>
-                        <Badge variant={providerVariant(b.provider_kind)} className="font-mono text-xs">
-                          {b.provider_kind}
-                        </Badge>
-                        <Badge variant={b.builtin ? 'secondary' : 'orange'}>
-                          {b.builtin ? 'Built-in' : 'CRD'}
-                        </Badge>
-                      </div>
-                      <Badge variant={b.registered ? 'success' : 'warning'}>
-                        {b.registered ? 'Registered' : 'Pending'}
-                      </Badge>
-                    </div>
-
-                    {b.description && (
-                      <Text variant="secondary" size="sm">
-                        {b.description}
-                      </Text>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-kumo-subtle">
-                      <span>ns: {b.namespace || 'workerd-system'}</span>
-                      <span>endpoint: {b.endpoint || 'erlang-rpc internal'}</span>
-                    </div>
-
-                    {b.methods && b.methods.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Text variant="secondary" size="xs">
-                          Methods:
-                        </Text>
-                        {b.methods.map((m) => (
-                          <Button
-                            key={m}
-                            size="xs"
-                            variant={isSelected && rpcMethod === m ? 'primary' : 'outline'}
-                            onClick={() => selectForTester(b, m)}
-                          >
-                            <span className="font-mono text-[11px]">{m}()</span>
-                          </Button>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-kumo-hairline pt-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          icon={<PlayIcon size={12} />}
-                          onClick={() => selectForTester(b)}
-                        >
-                          Test RPC
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          icon={<TerminalWindowIcon size={12} />}
-                          onClick={() => setSnippetModal(b)}
-                        >
-                          wrangler.toml
-                        </Button>
-                      </div>
-
-                      {!b.builtin && (
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            icon={<PencilSimpleIcon size={12} />}
-                            onClick={() => {
-                              setEditingBinding(b);
-                              setDrawerOpen(true);
-                            }}
-                          >
-                            Edit
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="secondary-destructive"
-                            shape="square"
-                            aria-label={`Delete ${b.name}`}
-                            icon={<TrashIcon size={12} />}
-                            onClick={() => setConfirmDelete(b.name)}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </LayerCard.Primary>
-        </LayerCard>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">Custom Bindings</h1>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Extensible <code className="font-mono">CustomBinding</code> CRDs exposed to Workers over Erlang/OTP RPC.
+          </p>
+        </div>
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus className="h-4 w-4" />
+          New Custom Binding
+        </Button>
       </div>
 
-      {/* RIGHT: Interactive Erlang RPC Tester */}
-      <div className="xl:col-span-5">
-        <LayerCard className="sticky top-20">
-          <LayerCard.Secondary className="flex items-center justify-between gap-2 px-5 py-4">
-            <div className="grid gap-0.5">
-              <div className="flex items-center gap-2">
-                <span className="h-lh flex items-center text-kumo-info">
-                  <CpuIcon size={17} />
-                </span>
-                <Text as="h2" variant="heading">
-                  Interactive Erlang RPC tester
-                </Text>
-              </div>
-              <Text variant="secondary" size="xs">
-                Execute <span className="font-mono text-[0.9em]">binding.invoke</span> directly against{' '}
-                <span className="font-mono text-[0.9em]">workerd-rpc</span>.
-              </Text>
-            </div>
-            {testResult && (
-              <Badge variant="blue" className="font-mono text-xs">
-                {testResult.duration_ms} ms
-              </Badge>
-            )}
-          </LayerCard.Secondary>
-
-          <LayerCard.Primary className="px-5 py-4">
-            <form onSubmit={handleInvokeRpc} className="grid gap-3.5">
-              <Select
-                label="Custom binding"
-                size="sm"
-                value={selectedBinding?.binding_type || ''}
-                onValueChange={(v) => {
-                  const found = bindings.find((b) => b.binding_type === v);
-                  if (found) selectForTester(found);
-                }}
-                items={Object.fromEntries(
-                  bindings.map((b) => [b.binding_type, `${b.binding_type} (${b.provider_kind}) — ${b.name}`])
-                )}
-              />
-
-              {selectedBinding && selectedBinding.methods?.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedBinding.methods.map((m) => (
+      {/* Registry Table */}
+      <div className="rounded-lg border border-border bg-card overflow-hidden">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Name</TableHead>
+              <TableHead>Binding type</TableHead>
+              <TableHead>Provider</TableHead>
+              <TableHead>Methods</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="w-24 text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {bindings.map((b) => (
+              <TableRow key={b.name}>
+                <TableCell>
+                  <div className="font-medium text-foreground">{b.name}</div>
+                  <div className="text-xs text-muted-foreground line-clamp-1">{b.description}</div>
+                </TableCell>
+                <TableCell className="font-mono text-xs">{b.binding_type}</TableCell>
+                <TableCell>
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    {b.provider_kind}
+                  </Badge>
+                </TableCell>
+                <TableCell className="font-mono text-xs text-muted-foreground">
+                  {b.methods.join(', ') || 'invoke'}
+                </TableCell>
+                <TableCell>
+                  <StatusDot
+                    status={b.registered ? 'healthy' : 'warning'}
+                    label={b.registered ? 'Registered' : 'Pending'}
+                  />
+                </TableCell>
+                <TableCell className="text-right">
+                  <div className="flex items-center justify-end gap-1">
                     <Button
-                      key={m}
-                      type="button"
-                      size="xs"
-                      variant={rpcMethod === m ? 'primary' : 'outline'}
+                      variant="ghost"
+                      size="sm"
                       onClick={() => {
-                        setRpcMethod(m);
-                        setRpcArgsJson(
-                          JSON.stringify(getSampleArgsForMethod(selectedBinding.provider_kind, m), null, 2)
-                        );
+                        setSelectedType(b.binding_type);
+                        if (b.methods[0]) setTestMethod(b.methods[0]);
                       }}
                     >
-                      <span className="font-mono text-[11px]">{m}</span>
+                      Test
                     </Button>
-                  ))}
-                </div>
-              )}
-
-              <Input
-                label="Method name"
-                size="sm"
-                className="font-mono text-[0.9em]"
-                value={rpcMethod}
-                onChange={(e) => setRpcMethod(e.target.value)}
-                placeholder="echo"
-                required
-              />
-
-              <InputArea
-                label="Arguments (JSON array)"
-                rows={3}
-                className="font-mono text-[0.9em]"
-                value={rpcArgsJson}
-                onChange={(e) => setRpcArgsJson(e.target.value)}
-                placeholder='["hello", {"count": 1}]'
-              />
-
-              <InputArea
-                label="Per-call config override (JSON object)"
-                rows={2}
-                className="font-mono text-[0.9em]"
-                value={rpcConfigJson}
-                onChange={(e) => setRpcConfigJson(e.target.value)}
-                placeholder='{"prefix": "demo:"}'
-              />
-
-              {testError && (
-                <Banner
-                  variant="error"
-                  size="sm"
-                  icon={<WarningCircleIcon size={15} weight="fill" />}
-                  title="RPC error"
-                  description={testError}
-                />
-              )}
-
-              <Button
-                type="submit"
-                variant="primary"
-                loading={testing}
-                disabled={!selectedBinding}
-                icon={<PlayIcon size={14} />}
-              >
-                Invoke Erlang RPC
-              </Button>
-
-              {testResult && (
-                <div className="grid gap-2.5">
-                  <div className="flex items-center gap-2">
-                    <Badge variant={testResult.ok ? 'success' : 'error'}>
-                      <span className="inline-flex items-center gap-1">
-                        {testResult.ok ? <CheckCircleIcon size={12} weight="fill" /> : <XCircleIcon size={12} weight="fill" />}
-                        {testResult.ok ? 'ok: true' : 'ok: false'}
-                      </span>
-                    </Badge>
-                    <Badge variant="blue" className="font-mono text-xs">
-                      RTT {testResult.duration_ms} ms
-                    </Badge>
+                    {!b.builtin && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                        onClick={() => handleDelete(b.name)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
-                  <JsonView
-                    title={testResult.ok ? 'Erlang RPC result' : 'Erlang RPC error'}
-                    value={testResult.ok ? testResult.result : testResult.error ?? testResult}
-                    maxHeight={240}
-                  />
-                </div>
-              )}
-
-              {history.length > 0 && (
-                <div className="grid gap-1.5 border-t border-kumo-hairline pt-3">
-                  <Text variant="secondary" size="xs">
-                    Recent RPC invocations
-                  </Text>
-                  {history.map((h) => (
-                    <div
-                      key={h.id}
-                      className="flex items-center justify-between rounded-md bg-kumo-elevated px-2.5 py-1.5 font-mono text-xs"
-                    >
-                      <span>
-                        <span className={h.ok ? 'text-kumo-success' : 'text-kumo-danger'}>
-                          {h.ok ? 'OK' : 'ERR'}
-                        </span>{' '}
-                        {h.bindingType}.{h.method}()
-                      </span>
-                      <span className="text-kumo-subtle">
-                        {h.durationMs}ms · {h.timestamp}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </form>
-          </LayerCard.Primary>
-        </LayerCard>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </div>
 
-      {/* Create / Edit Binding Dialog */}
-      <BindingDrawer
-        open={drawerOpen}
-        editing={editingBinding}
-        onClose={() => setDrawerOpen(false)}
-        onSave={onSaveBinding}
-      />
+      {/* Wrangler Snippet + Interactive Erlang RPC Tester */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-foreground">wrangler.toml configuration</h2>
+            <CopyButton value={wranglerSnippet} label="Copy" />
+          </div>
+          <pre className="rounded-md border border-border bg-muted/35 p-3 font-mono text-xs text-foreground overflow-x-auto">
+            {wranglerSnippet}
+          </pre>
+          <p className="text-xs text-muted-foreground">
+            Deploy with <code className="font-mono">wrangler deploy</code> and call{' '}
+            <code className="font-mono">
+              await env.{(selectedBinding?.binding_type || 'CUSTOM').toUpperCase()}.{testMethod}()
+            </code>{' '}
+            inside your Worker.
+          </p>
+        </div>
 
-      {/* Always-mounted Wrangler Snippet Dialog */}
-      <Dialog.Root
-        open={Boolean(snippetModal)}
-        onOpenChange={(next) => !next && setSnippetModal(null)}
-      >
-        <Dialog size="lg" className="px-6 py-5">
-          {snippetModal && (
-            <div className="grid gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="grid gap-1">
-                  <Dialog.Title className="text-lg font-semibold text-kumo-strong">
-                    Bind {snippetModal.binding_type} in Wrangler
-                  </Dialog.Title>
-                  <Dialog.Description className="text-sm text-kumo-subtle">
-                    Add this block to <span className="font-mono text-[0.9em]">wrangler.toml</span> and run{' '}
-                    <span className="font-mono text-[0.9em]">wrangler deploy</span>.
-                  </Dialog.Description>
-                </div>
-                <Dialog.Close
-                  aria-label="Close"
-                  render={(props) => (
-                    <Button {...props} variant="ghost" size="sm" shape="square" aria-label="Close" icon={<XIcon size={16} />} />
-                  )}
-                />
-              </div>
+        <div className="rounded-lg border border-border bg-card p-4 space-y-3.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-foreground">Erlang RPC Tester</h2>
+            <Button size="sm" onClick={handleRunTest} disabled={testing}>
+              <Play className="h-3.5 w-3.5" />
+              {testing ? 'Invoking...' : 'Run RPC'}
+            </Button>
+          </div>
 
-              <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
-                <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
-                  <span className="font-mono text-xs text-kumo-subtle">wrangler.toml</span>
-                  <CopyButton text={generateWranglerBindingSnippet(snippetModal)} />
-                </div>
-                <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-xs text-kumo-default">
-                  {generateWranglerBindingSnippet(snippetModal)}
-                </pre>
-              </div>
-
-              <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
-                <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
-                  <span className="font-mono text-xs text-kumo-subtle">Worker ES Module usage</span>
-                  <CopyButton text={generateWorkerUsageSnippet(snippetModal)} />
-                </div>
-                <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-xs text-kumo-default">
-                  {generateWorkerUsageSnippet(snippetModal)}
-                </pre>
-              </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>Binding type</Label>
+              <Select value={selectedType} onValueChange={setSelectedType}>
+                <SelectTrigger className="font-mono text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {bindings.map((b) => (
+                    <SelectItem key={b.binding_type} value={b.binding_type} className="font-mono text-xs">
+                      {b.binding_type}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-          )}
-        </Dialog>
-      </Dialog.Root>
-
-      {/* Always-mounted Delete Confirmation Dialog */}
-      <Dialog.Root
-        open={Boolean(confirmDelete)}
-        onOpenChange={(next) => !next && setConfirmDelete(null)}
-      >
-        <Dialog size="base" className="px-6 py-5">
-          <div className="grid gap-4">
-            <Dialog.Title className="text-lg font-semibold text-kumo-strong">
-              Delete CustomBinding
-            </Dialog.Title>
-            <Dialog.Description className="text-sm text-kumo-subtle">
-              Delete <span className="font-mono text-[0.9em] font-medium text-kumo-strong">{confirmDelete}</span>? It will be unregistered from the Erlang RPC hub.
-            </Dialog.Description>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setConfirmDelete(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                icon={<TrashIcon size={14} />}
-                onClick={async () => {
-                  if (!confirmDelete) return;
-                  await onDeleteBinding(confirmDelete);
-                  setConfirmDelete(null);
-                }}
-              >
-                Delete binding
-              </Button>
+            <div className="space-y-1">
+              <Label>Method</Label>
+              <Input
+                value={testMethod}
+                onChange={(e) => setTestMethod(e.target.value)}
+                className="font-mono text-xs"
+              />
             </div>
           </div>
-        </Dialog>
-      </Dialog.Root>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label>Args (JSON array)</Label>
+              <Textarea
+                value={testArgs}
+                onChange={(e) => setTestArgs(e.target.value)}
+                className="min-h-[68px] font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>Config (JSON object)</Label>
+              <Textarea
+                value={testConfig}
+                onChange={(e) => setTestConfig(e.target.value)}
+                className="min-h-[68px] font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {testResult && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <StatusDot
+                  status={testResult.ok ? 'healthy' : 'error'}
+                  label={testResult.ok ? 'Success' : 'Error'}
+                />
+                <span className="font-mono text-muted-foreground">{testResult.duration_ms} ms</span>
+              </div>
+              <JsonView data={testResult.ok ? testResult.result : testResult.error} />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Create Custom Binding Dialog */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>New Custom Binding</DialogTitle>
+            <DialogDescription>
+              Register an Erlang RPC provider accessible to Workers via <code className="font-mono">[[unsafe.bindings]]</code>.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreate} className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>CRD Name</Label>
+                <Input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="billing-rpc"
+                  className="font-mono"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Binding type</Label>
+                <Input
+                  value={bindingType}
+                  onChange={(e) => setBindingType(e.target.value)}
+                  placeholder="billing_rpc"
+                  className="font-mono"
+                  required
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Provider kind</Label>
+              <Select value={providerKind} onValueChange={setProviderKind}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="http_service">HTTP Service</SelectItem>
+                  <SelectItem value="echo">Echo</SelectItem>
+                  <SelectItem value="kv">KV</SelectItem>
+                  <SelectItem value="pubsub">PubSub</SelectItem>
+                  <SelectItem value="redis">Redis</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {providerKind === 'http_service' && (
+              <div className="space-y-1.5">
+                <Label>Endpoint URL</Label>
+                <Input
+                  value={endpoint}
+                  onChange={(e) => setEndpoint(e.target.value)}
+                  placeholder="http://service.internal:9000/rpc"
+                  className="font-mono text-xs"
+                />
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label>Methods (comma-separated)</Label>
+              <Input
+                value={methodsStr}
+                onChange={(e) => setMethodsStr(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Description</Label>
+              <Input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Internal billing and quota service"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Saving...' : 'Register binding'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

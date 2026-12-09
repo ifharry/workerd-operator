@@ -1,31 +1,35 @@
 <!doctype html>
-<html lang="en" data-mode="light">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>workerd-operator — Edge Workers Control Plane</title>
+    <title>workerd-operator — Workers &amp; Pages</title>
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpath d='M17.5 5L8 18h7l-1.5 9L24 14h-7l.5-9z' fill='%23f6821f'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Cpath d='M17.5 5L8 18h7l-1.5 9L24 14h-7l.5-9z' fill='%23F6821F'/%3E%3C/svg%3E"
     />
     <script>
       (function () {
         try {
           var q = new URLSearchParams(window.location.search).get('theme');
-          var saved = localStorage.getItem('kumo_color_mode');
+          var saved = localStorage.getItem('workerd_theme');
           var mode = (q === 'dark' || q === 'light')
             ? q
             : (saved === 'dark' || saved === 'light'
                 ? saved
                 : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
-          document.documentElement.setAttribute('data-mode', mode);
-          document.documentElement.setAttribute('data-theme', 'kumo');
+          if (mode === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+          document.documentElement.setAttribute('data-theme', mode);
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-kumo-canvas text-kumo-default antialiased">
+  <body class="bg-background text-foreground antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
