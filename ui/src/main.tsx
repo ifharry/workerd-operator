@@ -1,15 +1,18 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { TooltipProvider, Toasty } from '@cloudflare/kumo';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { App } from './App';
 import './styles/theme.css';
-import App from './App';
 
-createRoot(document.getElementById('root')!).render(
+const rootEl = document.getElementById('root');
+if (!rootEl) {
+  throw new Error('Missing #root element');
+}
+
+createRoot(rootEl).render(
   <StrictMode>
-    <TooltipProvider>
-      <Toasty>
-        <App />
-      </Toasty>
+    <TooltipProvider delayDuration={200}>
+      <App />
     </TooltipProvider>
   </StrictMode>
 );

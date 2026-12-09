@@ -1,55 +1,46 @@
 import { useState } from 'react';
-import { Button } from '@cloudflare/kumo';
-import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
-import { copyToClipboard } from '../utils/format';
-
-interface CopyButtonProps {
-  text: string;
-  label?: string;
-  size?: 'xs' | 'sm' | 'base';
-  variant?: 'secondary' | 'ghost' | 'outline';
-}
+import { Check, Copy } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 export function CopyButton({
-  text,
-  label = 'Copy',
-  size = 'xs',
-  variant = 'secondary',
-}: CopyButtonProps) {
+  value,
+  label,
+  className,
+}: {
+  value: string;
+  label?: string;
+  className?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    const ok = await copyToClipboard(text);
-    if (ok) {
+    try {
+      await navigator.clipboard.writeText(value);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors in headless mode
     }
   };
-
-  if (!label) {
-    return (
-      <Button
-        type="button"
-        size={size}
-        variant={variant}
-        shape="square"
-        aria-label={copied ? 'Copied' : 'Copy to clipboard'}
-        icon={copied ? <CheckIcon size={13} className="text-kumo-success" /> : <CopyIcon size={13} />}
-        onClick={handleCopy}
-      />
-    );
-  }
 
   return (
     <Button
       type="button"
-      size={size}
-      variant={variant}
-      icon={copied ? <CheckIcon size={13} className="text-kumo-success" /> : <CopyIcon size={13} />}
+      variant="ghost"
+      size={label ? 'sm' : 'icon'}
       onClick={handleCopy}
+      className={cn(label ? 'h-7 px-2 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground', className)}
+      title={copied ? 'Copied' : 'Copy to clipboard'}
+      aria-label={copied ? 'Copied to clipboard' : label ? `Copy ${label}` : 'Copy to clipboard'}
     >
-      {copied ? 'Copied' : label}
+      {copied ? (
+        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
+      {label && <span>{copied ? 'Copied' : label}</span>}
     </Button>
   );
 }
