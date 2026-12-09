@@ -175,6 +175,10 @@ route_federation(<<"GET">>, [<<"status">>], _Query, _Body) ->
     Status = workerd_rpc_federation:status(),
     json_reply(200, Status#{<<"ok">> => true});
 
+route_federation(<<"GET">>, [<<"lag">>], _Query, _Body) ->
+    Lag = workerd_rpc_federation:lag_matrix(),
+    json_reply(200, Lag#{<<"ok">> => true});
+
 route_federation(<<"POST">>, [<<"heartbeat">>], _Query, Body) ->
     with_json_object(Body, fun(Map) ->
         json_reply(200, workerd_rpc_leader:handle_heartbeat(Map))
@@ -225,6 +229,10 @@ route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"cluster">>], _Que
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"pop">>, <<"status">>], _Query, _Headers, _Body, _Auth) ->
     Status = workerd_rpc_federation:status(),
     json_reply(200, Status#{<<"ok">> => true});
+
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"pop">>, <<"lag">>], _Query, _Headers, _Body, _Auth) ->
+    Lag = workerd_rpc_federation:lag_matrix(),
+    json_reply(200, Lag#{<<"ok">> => true});
 
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"storage">>, <<"backends">>], _Query, _Headers, _Body, _Auth) ->
     json_reply(200, #{<<"ok">> => true, <<"storage_backends">> => workerd_rpc_config:storage_backends()});
@@ -319,10 +327,16 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId
                 {ok, Vals} = workerd_rpc_do:storage_get(Ns, ObjId, Keys),
                 json_reply(200, #{<<"ok">> => true, <<"values">> => Vals});
             _ ->
-                Key = workerd_rpc_config:to_binary(maps:get(<<"key">>, Map, <<>>)),
-                case workerd_rpc_do:storage_get(Ns, ObjId, Key) of
-                    {ok, Val} -> json_reply(200, #{<<"ok">> => true, <<"found">> => true, <<"value">> => Val});
-                    {error, not_found} -> json_reply(200, #{<<"ok">> => true, <<"found">> => false, <<"value">> => null})
+                case maps:get(<<"key">>, Map, <<>>) of
+                    KeyList when is_list(KeyList) ->
+                        {ok, Vals} = workerd_rpc_do:storage_get(Ns, ObjId, KeyList),
+                        json_reply(200, #{<<"ok">> => true, <<"values">> => Vals});
+                    RawKey ->
+                        Key = workerd_rpc_config:to_binary(RawKey),
+                        case workerd_rpc_do:storage_get(Ns, ObjId, Key) of
+                            {ok, Val} -> json_reply(200, #{<<"ok">> => true, <<"found">> => true, <<"value">> => Val});
+                            {error, not_found} -> json_reply(200, #{<<"ok">> => true, <<"found">> => false, <<"value">> => null})
+                        end
                 end
         end
     end);
@@ -331,7 +345,11 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId
     with_json_object(Body, fun(Map) ->
         Entries = case maps:get(<<"entries">>, Map, undefined) of
             M when is_map(M) -> M;
-            _ -> #{maps:get(<<"key">>, Map, <<>>) => maps:get(<<"value">>, Map, null)}
+            _ ->
+                case maps:get(<<"key">>, Map, <<>>) of
+                    KeyMap when is_map(KeyMap) -> KeyMap;
+                    SingleKey -> #{SingleKey => maps:get(<<"value">>, Map, null)}
+                end
         end,
         ok = workerd_rpc_do:storage_put(Ns, ObjId, Entries),
         json_reply(200, #{<<"ok">> => true})
@@ -346,7 +364,11 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId
             _ ->
                 Keys = case maps:get(<<"keys">>, Map, undefined) of
                     L when is_list(L) -> L;
-                    _ -> [maps:get(<<"key">>, Map, <<>>)]
+                    _ ->
+                        case maps:get(<<"key">>, Map, <<>>) of
+                            KL when is_list(KL) -> KL;
+                            K -> [K]
+                        end
                 end,
                 {ok, N} = workerd_rpc_do:storage_delete(Ns, ObjId, Keys),
                 json_reply(200, #{<<"ok">> => true, <<"deleted">> => N})
@@ -386,10 +408,12 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId
                 ok = workerd_rpc_do:alarm_delete(Ns, ObjId),
                 json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
             _ ->
-                Sched = maps:get(<<"scheduled_ms">>, Map, erlang:system_time(millisecond)),
+                Sched = maps:get(<<"scheduled_ms">>, Map,
+                            maps:get(<<"scheduled_time_ms">>, Map,
+                                maps:get(<<"scheduledTime">>, Map, erlang:system_time(millisecond)))),
                 Target = maps:get(<<"target_url">>, Map, <<>>),
                 ok = workerd_rpc_do:alarm_set(Ns, ObjId, Sched, Target),
-                json_reply(200, #{<<"ok">> => true})
+                json_reply(200, #{<<"ok">> => true, <<"scheduled_ms">> => Sched})
         end
     end);
 
@@ -410,8 +434,12 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId
         end
     end);
 
-route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"fetch">>], _Query, _Headers, Body, _Auth) ->
-    ReqMap = case workerd_rpc_config:json_decode(Body) of {ok, M} when is_map(M) -> M; _ -> #{} end,
+route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"do">>, Ns, ObjId, <<"fetch">>], _Query, _Headers, Body, _Auth) ->
+    ReqMap0 = case workerd_rpc_config:json_decode(Body) of {ok, M} when is_map(M) -> M; _ -> #{} end,
+    ReqMap = case maps:is_key(<<"method">>, ReqMap0) of
+        true -> ReqMap0;
+        false -> ReqMap0#{<<"method">> => Method}
+    end,
     case workerd_rpc_do:fetch_proxy(Ns, ObjId, ReqMap) of
         {ok, Res} -> json_reply(200, #{<<"ok">> => true, <<"result">> => Res});
         {error, Code, Msg} -> json_reply(502, #{<<"ok">> => false, <<"error">> => #{<<"code">> => Code, <<"message">> => Msg}})
@@ -574,6 +602,9 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"ratelimit">>, Ns
         json_reply(200, #{<<"ok">> => true, <<"result">> => Res})
     end);
 
+route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"hyperdrive">>], _Query, _Headers, _Body, _Auth) ->
+    json_reply(200, #{<<"ok">> => true, <<"hyperdrives">> => workerd_rpc_hyperdrive:list()});
+
 route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"hyperdrive">>, Id], _Query, _Headers, _Body, _Auth) ->
     case workerd_rpc_hyperdrive:get(Id) of
         {ok, Cfg} -> json_reply(200, #{<<"ok">> => true, <<"hyperdrive">> => Cfg});
@@ -595,8 +626,18 @@ route_authenticated(_Sock, <<"PUT">>, [<<"rpc">>, <<"v1">>, <<"assets">>, Worker
     ok = workerd_rpc_registry:asset_put(Worker, join_segments(PathParts), Body, CT),
     json_reply(200, #{<<"ok">> => true});
 
-route_authenticated(_Sock, <<"GET">>, [<<"rpc">>, <<"v1">>, <<"assets">>, Worker | PathParts], _Query, _Headers, _Body, _Auth) ->
-    case workerd_rpc_registry:asset_get(Worker, join_segments(PathParts)) of
+route_authenticated(_Sock, Method, [<<"rpc">>, <<"v1">>, <<"assets">>, Worker | PathParts], _Query, _Headers, _Body, _Auth)
+    when Method =:= <<"GET">>; Method =:= <<"HEAD">>
+->
+    AssetLookup = case workerd_rpc_registry:asset_get(Worker, join_segments(PathParts)) of
+        {ok, _, _} = Found ->
+            Found;
+        {error, not_found} when PathParts =:= [] ->
+            workerd_rpc_registry:asset_get(Worker, <<"index.html">>);
+        Err ->
+            Err
+    end,
+    case AssetLookup of
         {ok, AssetBody, CT} ->
             {reply, 200, [{<<"Content-Type">>, CT}], AssetBody};
         {error, not_found} ->
@@ -614,6 +655,10 @@ route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"cron">>, Worker]
         {ok, Spec} = workerd_rpc_cron:upsert(Worker, Ns, Crons, Target),
         json_reply(200, #{<<"ok">> => true, <<"schedule">> => Spec})
     end);
+
+route_authenticated(_Sock, <<"DELETE">>, [<<"rpc">>, <<"v1">>, <<"cron">>, Worker], _Query, _Headers, _Body, _Auth) ->
+    ok = workerd_rpc_cron:delete(Worker),
+    json_reply(200, #{<<"ok">> => true, <<"deleted">> => true});
 
 route_authenticated(_Sock, <<"POST">>, [<<"rpc">>, <<"v1">>, <<"cron">>, Worker, <<"trigger">>], _Query, _Headers, Body, _Auth) ->
     Cron = case workerd_rpc_config:json_decode(Body) of
@@ -683,11 +728,21 @@ handle_r2_object(_, _Bucket, _Key, _Headers, _Body) ->
 
 r2_response_headers(#{etag := Etag, size := Size, http_metadata := HttpMeta, custom_metadata := CustomMeta}) ->
     CT = workerd_rpc_config:to_binary(maps:get(<<"contentType">>, HttpMeta, maps:get(<<"content-type">>, HttpMeta, <<"application/octet-stream">>))),
-    Base = [
+    Base0 = [
         {<<"Content-Type">>, CT},
         {<<"ETag">>, <<"\"", Etag/binary, "\"">>},
+        {<<"X-R2-ETag">>, Etag},
         {<<"X-R2-Size">>, integer_to_binary(Size)}
     ],
+    Base1 = case maps:get(<<"cacheControl">>, HttpMeta, maps:get(<<"cache-control">>, HttpMeta, undefined)) of
+        undefined -> Base0;
+        <<>> -> Base0;
+        CC -> Base0 ++ [{<<"Cache-Control">>, workerd_rpc_config:to_binary(CC)}]
+    end,
+    Base = case map_size(CustomMeta) > 0 of
+        true -> Base1 ++ [{<<"X-R2-Custom-Metadata">>, workerd_rpc_config:json_encode(CustomMeta)}];
+        false -> Base1
+    end,
     CustomHdrs = [
         {<<"X-R2-Meta-", (workerd_rpc_config:to_binary(K))/binary>>, workerd_rpc_config:to_binary(V)}
         || {K, V} <- maps:to_list(CustomMeta)
@@ -699,12 +754,16 @@ extract_r2_opts_from_headers(Headers) ->
         undefined -> #{};
         CT -> #{<<"contentType">> => CT}
     end,
-    HttpMeta = case maps:get(<<"x-r2-http-metadata">>, Headers, undefined) of
+    HttpMeta1 = case maps:get(<<"cache-control">>, Headers, undefined) of
         undefined -> HttpMeta0;
+        CC -> HttpMeta0#{<<"cacheControl">> => CC}
+    end,
+    HttpMeta = case maps:get(<<"x-r2-http-metadata">>, Headers, undefined) of
+        undefined -> HttpMeta1;
         RawH ->
             case workerd_rpc_config:json_decode(RawH) of
-                {ok, M1} when is_map(M1) -> maps:merge(HttpMeta0, M1);
-                _ -> HttpMeta0
+                {ok, M1} when is_map(M1) -> maps:merge(HttpMeta1, M1);
+                _ -> HttpMeta1
             end
     end,
     CustomMeta0 = maps:fold(

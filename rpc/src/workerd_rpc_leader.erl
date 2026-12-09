@@ -175,14 +175,16 @@ handle_call({heartbeat, Req}, _From, State) ->
             {reply, #{
                 <<"accepted">> => true,
                 <<"term">> => ReqTerm,
-                <<"pop_id">> => MyPop
+                <<"pop_id">> => MyPop,
+                <<"server_time_ms">> => Now
             }, NewState};
         false ->
             {reply, #{
                 <<"accepted">> => false,
                 <<"term">> => CurTerm,
                 <<"leader_pop">> => CurLeader,
-                <<"pop_id">> => MyPop
+                <<"pop_id">> => MyPop,
+                <<"server_time_ms">> => Now
             }, State}
     end;
 
@@ -229,13 +231,15 @@ handle_call({election, Req}, _From, State) ->
             {reply, #{
                 <<"term">> => NewState#state.global_term,
                 <<"vote_granted">> => true,
-                <<"voter_pop">> => MyPop
+                <<"voter_pop">> => MyPop,
+                <<"server_time_ms">> => Now
             }, NewState};
         false ->
             {reply, #{
                 <<"term">> => CurTerm,
                 <<"vote_granted">> => false,
-                <<"voter_pop">> => MyPop
+                <<"voter_pop">> => MyPop,
+                <<"server_time_ms">> => Now
             }, State}
     end;
 

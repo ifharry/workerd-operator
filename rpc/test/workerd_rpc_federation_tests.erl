@@ -297,6 +297,218 @@ three_pop_global_leader_failover_test_() ->
          end
      end}.
 
+%%%===================================================================
+%%% 4. Phase 5: 2-POP East/West Multi-Region Lag Matrix (HTTP + TCP RPC)
+%%%    Verifies:
+%%%    - POP_ROLE, POP_NAME, POP_COAST, ANYCAST_IPS, ANYCAST_DOMAIN, SIMULATED_WAN_RTT_MS
+%%%    - GET /rpc/v1/pop/lag, GET /rpc/v1/pop/status & TCP JSON-RPC pop.lag_matrix
+%%%    - Live RTT (>= SIMULATED_WAN_RTT_MS), HLC clock drift, KV CRDT lag & pending keys
+%%%    - Worker version parity & lag growth during peer outage
+%%%===================================================================
+
+east_west_lag_matrix_test_() ->
+    {timeout, 45,
+     fun() ->
+         ?assertNotEqual(nonode@nohost, node()),
+         EbinDir = filename:absname(filename:dirname(code:which(workerd_rpc_app))),
+         CookieStr = atom_to_list(erlang:get_cookie()),
+         FedToken = <<"fed-lag-p5">>,
+
+         EastName = list_to_atom("lag_east_" ++ integer_to_list(erlang:unique_integer([positive]))),
+         WestName = list_to_atom("lag_west_" ++ integer_to_list(erlang:unique_integer([positive]))),
+         {ok, EastPid, EastNode} = peer:start_link(#{
+             name => EastName,
+             args => ["-setcookie", CookieStr, "-connect_all", "false", "-pa", EbinDir]
+         }),
+         {ok, WestPid, WestNode} = peer:start_link(#{
+             name => WestName,
+             args => ["-setcookie", CookieStr, "-connect_all", "false", "-pa", EbinDir]
+         }),
+         try
+             EastHttpPort = start_pop_node(EastNode, <<"pop-us-east">>, <<"us-east-1">>, 100, FedToken),
+             WestHttpPort = start_pop_node(WestNode, <<"pop-us-west">>, <<"us-west-2">>, 90, FedToken),
+             EastTcpPort = erpc:call(EastNode, workerd_rpc_tcp, port, []),
+             EastUrl = iolist_to_binary(io_lib:format("http://127.0.0.1:~p", [EastHttpPort])),
+             WestUrl = iolist_to_binary(io_lib:format("http://127.0.0.1:~p", [WestHttpPort])),
+
+             AnycastIps = [<<"198.51.100.10">>, <<"203.0.113.10">>],
+             SingleDomain = <<"edge.workerd.local">>,
+
+             _ = erpc:call(EastNode, workerd_rpc_federation, configure, [#{
+                 <<"pop_id">> => <<"pop-us-east">>,
+                 <<"pop_name">> => <<"US East (Virginia)">>,
+                 <<"region">> => <<"us-east-1">>,
+                 <<"coast">> => <<"east">>,
+                 <<"role">> => <<"primary_ingress">>,
+                 <<"priority">> => 100,
+                 <<"anycast_ips">> => AnycastIps,
+                 <<"single_domain">> => SingleDomain,
+                 <<"simulated_wan_rtt_ms">> => 35,
+                 <<"federation_token">> => FedToken,
+                 <<"sync_interval_ms">> => 400,
+                 <<"lease_ttl_ms">> => 1200,
+                 <<"peers">> => [#{<<"id">> => <<"pop-us-west">>, <<"region">> => <<"us-west-2">>, <<"endpoint">> => WestUrl, <<"priority">> => 90}]
+             }]),
+             _ = erpc:call(WestNode, workerd_rpc_federation, configure, [#{
+                 <<"pop_id">> => <<"pop-us-west">>,
+                 <<"pop_name">> => <<"US West (Oregon)">>,
+                 <<"region">> => <<"us-west-2">>,
+                 <<"coast">> => <<"west">>,
+                 <<"role">> => <<"edge">>,
+                 <<"priority">> => 90,
+                 <<"anycast_ips">> => AnycastIps,
+                 <<"single_domain">> => SingleDomain,
+                 <<"simulated_wan_rtt_ms">> => 35,
+                 <<"federation_token">> => FedToken,
+                 <<"sync_interval_ms">> => 400,
+                 <<"lease_ttl_ms">> => 1200,
+                 <<"peers">> => [#{<<"id">> => <<"pop-us-east">>, <<"region">> => <<"us-east-1">>, <<"endpoint">> => EastUrl, <<"priority">> => 100}]
+             }]),
+
+             %% Register a worker route, a KV key, and a WorkerVersion on pop-us-east
+             {ok, _} = erpc:call(EastNode, workerd_rpc_registry, route_upsert, [#{
+                 <<"worker">> => <<"showcase">>,
+                 <<"namespace">> => <<"default">>,
+                 <<"service_url">> => <<"http://workerd-east:8080">>,
+                 <<"ready">> => true
+             }]),
+             ok = erpc:call(EastNode, workerd_rpc_registry, kv_put, [<<"edge-kv">>, <<"region-key">>, <<"east-val">>]),
+             {ok, _} = erpc:call(EastNode, workerd_rpc_federation, version_publish, [#{
+                 <<"script_name">> => <<"showcase">>,
+                 <<"namespace">> => <<"default">>,
+                 <<"version_id">> => <<"v1-east">>
+             }]),
+
+             %% Wait for Global Leader election & full sync convergence
+             ok = wait_until(fun() ->
+                 SE = erpc:call(EastNode, workerd_rpc_federation, status, []),
+                 SW = erpc:call(WestNode, workerd_rpc_federation, status, []),
+                 maps:get(<<"is_global_leader">>, SE) =:= true andalso
+                 maps:get(<<"global_leader_pop">>, SW) =:= <<"pop-us-east">>
+             end, 5000),
+             _ = erpc:call(EastNode, workerd_rpc_federation, sync_now, []),
+             _ = erpc:call(WestNode, workerd_rpc_federation, sync_now, []),
+
+             %% 1. Verify HTTP GET /rpc/v1/pop/lag on pop-us-east
+             {ok, {{_, 200, _}, _, EastLagBin}} = httpc:request(
+                 get,
+                 {binary_to_list(<<EastUrl/binary, "/rpc/v1/pop/lag">>), []},
+                 [{timeout, 3000}],
+                 [{body_format, binary}]
+             ),
+             {ok, EastLag} = workerd_rpc_config:json_decode(EastLagBin),
+             ?assertEqual(true, maps:get(<<"ok">>, EastLag)),
+             ?assertEqual(<<"pop-us-east">>, maps:get(<<"pop_id">>, EastLag)),
+             ?assertEqual(<<"US East (Virginia)">>, maps:get(<<"pop_name">>, EastLag)),
+             ?assertEqual(<<"us-east-1">>, maps:get(<<"region">>, EastLag)),
+             ?assertEqual(<<"east">>, maps:get(<<"coast">>, EastLag)),
+             ?assertEqual(<<"primary_ingress">>, maps:get(<<"role">>, EastLag)),
+             ?assertEqual(AnycastIps, maps:get(<<"anycast_ips">>, EastLag)),
+             ?assertEqual(SingleDomain, maps:get(<<"single_domain">>, EastLag)),
+             ?assertEqual(true, maps:get(<<"is_global_leader">>, EastLag)),
+             ?assertEqual(<<"pop-us-east">>, maps:get(<<"global_leader_pop">>, EastLag)),
+             ?assert(maps:get(<<"global_term">>, EastLag) >= 1),
+             ?assert(maps:get(<<"measured_at_ms">>, EastLag) > 0),
+             ?assert(maps:get(<<"kv_keys">>, EastLag) >= 1),
+             ?assert(maps:get(<<"replicated_versions">>, EastLag) >= 1),
+             ?assert(maps:get(<<"active_workers">>, EastLag) >= 1),
+             ?assert(is_map(maps:get(<<"storage_backends">>, EastLag))),
+
+             [WestPeer] = maps:get(<<"peers">>, EastLag),
+             ?assertEqual(<<"pop-us-west">>, maps:get(<<"pop_id">>, WestPeer)),
+             ?assertEqual(<<"us-west-2">>, maps:get(<<"region">>, WestPeer)),
+             ?assertEqual(WestUrl, maps:get(<<"url">>, WestPeer)),
+             ?assertEqual(<<"healthy">>, maps:get(<<"status">>, WestPeer)),
+             ?assert(maps:get(<<"rtt_ms">>, WestPeer) >= 35),
+             ?assert(abs(maps:get(<<"hlc_drift_ms">>, WestPeer)) < 2000),
+             ?assertEqual(0, maps:get(<<"kv_pending_keys">>, WestPeer)),
+             ?assertEqual(0, maps:get(<<"kv_lag_ms">>, WestPeer)),
+             ?assertEqual(true, maps:get(<<"version_parity">>, WestPeer)),
+             ?assertEqual(0, maps:get(<<"missing_versions">>, WestPeer)),
+             ?assertEqual(0, maps:get(<<"version_lag_ms">>, WestPeer)),
+             ?assert(maps:get(<<"last_sync_ms">>, WestPeer) > 0),
+
+             %% 2. Verify HTTP GET /rpc/v1/pop/status embeds role, pop_name, coast, anycast_ips, single_domain & peer lag fields
+             {ok, {{_, 200, _}, _, EastStatusBin}} = httpc:request(
+                 get,
+                 {binary_to_list(<<EastUrl/binary, "/rpc/v1/pop/status">>), []},
+                 [{timeout, 3000}],
+                 [{body_format, binary}]
+             ),
+             {ok, EastStatus} = workerd_rpc_config:json_decode(EastStatusBin),
+             ?assertEqual(<<"primary_ingress">>, maps:get(<<"role">>, EastStatus)),
+             ?assertEqual(<<"US East (Virginia)">>, maps:get(<<"pop_name">>, EastStatus)),
+             ?assertEqual(<<"east">>, maps:get(<<"coast">>, EastStatus)),
+             ?assertEqual(AnycastIps, maps:get(<<"anycast_ips">>, EastStatus)),
+             ?assertEqual(SingleDomain, maps:get(<<"single_domain">>, EastStatus)),
+             [StatusWestPeer] = maps:get(<<"peers">>, EastStatus),
+             ?assert(maps:get(<<"rtt_ms">>, StatusWestPeer) >= 35),
+             ?assertEqual(0, maps:get(<<"kv_lag_ms">>, StatusWestPeer)),
+             ?assertEqual(0, maps:get(<<"version_lag_ms">>, StatusWestPeer)),
+             ?assertEqual(true, maps:get(<<"version_parity">>, StatusWestPeer)),
+
+             %% 3. Verify TCP JSON-RPC pop.lag_matrix on pop-us-east
+             TcpResp = tcp_rpc_call(EastTcpPort, <<"pop.lag_matrix">>, #{}),
+             ?assertEqual(true, maps:get(<<"ok">>, TcpResp)),
+             TcpLag = maps:get(<<"result">>, TcpResp),
+             ?assertEqual(<<"pop-us-east">>, maps:get(<<"pop_id">>, TcpLag)),
+             ?assertEqual(<<"US East (Virginia)">>, maps:get(<<"pop_name">>, TcpLag)),
+             ?assertEqual(<<"primary_ingress">>, maps:get(<<"role">>, TcpLag)),
+             ?assertEqual(SingleDomain, maps:get(<<"single_domain">>, TcpLag)),
+             ?assertEqual(1, length(maps:get(<<"peers">>, TcpLag))),
+
+             %% 4. Verify pop-us-west also reports converged lag & RTT toward pop-us-east
+             WestLag = erpc:call(WestNode, workerd_rpc_federation, lag_matrix, []),
+             ?assertEqual(<<"edge">>, maps:get(<<"role">>, WestLag)),
+             ?assertEqual(<<"west">>, maps:get(<<"coast">>, WestLag)),
+             [EastPeerOnWest] = maps:get(<<"peers">>, WestLag),
+             ?assertEqual(<<"pop-us-east">>, maps:get(<<"pop_id">>, EastPeerOnWest)),
+             ?assertEqual(<<"healthy">>, maps:get(<<"status">>, EastPeerOnWest)),
+             ?assert(maps:get(<<"rtt_ms">>, EastPeerOnWest) >= 35),
+             ?assertEqual(true, maps:get(<<"version_parity">>, EastPeerOnWest)),
+
+             %% 5. Simulate peer outage: stop pop-us-west, write new KV key + publish new version on pop-us-east
+             %%    -> kv_pending_keys, kv_lag_ms, missing_versions, version_lag_ms, version_parity MUST reflect divergence!
+             ok = peer:stop(WestPid),
+             ok = erpc:call(EastNode, workerd_rpc_registry, kv_put, [<<"edge-kv">>, <<"post-outage-key">>, <<"pending-val">>]),
+             {ok, _} = erpc:call(EastNode, workerd_rpc_federation, version_publish, [#{
+                 <<"script_name">> => <<"new-worker">>,
+                 <<"namespace">> => <<"default">>,
+                 <<"version_id">> => <<"v2-east-only">>
+             }]),
+             timer:sleep(30),
+             _ = erpc:call(EastNode, workerd_rpc_federation, sync_now, []),
+
+             LagAfterOutage = erpc:call(EastNode, workerd_rpc_federation, lag_matrix, []),
+             [DownWestPeer] = maps:get(<<"peers">>, LagAfterOutage),
+             ?assertEqual(<<"unreachable">>, maps:get(<<"status">>, DownWestPeer)),
+             ?assert(maps:get(<<"kv_pending_keys">>, DownWestPeer) >= 1),
+             ?assert(maps:get(<<"kv_lag_ms">>, DownWestPeer) >= 1),
+             ?assert(maps:get(<<"missing_versions">>, DownWestPeer) >= 1),
+             ?assertEqual(false, maps:get(<<"version_parity">>, DownWestPeer)),
+             ?assert(maps:get(<<"version_lag_ms">>, DownWestPeer) >= 1)
+         after
+             try peer:stop(EastPid) catch _:_ -> ok end,
+             try peer:stop(WestPid) catch _:_ -> ok end
+         end
+     end}.
+
+tcp_rpc_call(Port, Method, Params) ->
+    {ok, Sock} = gen_tcp:connect("127.0.0.1", Port, [binary, {packet, 4}, {active, false}], 3000),
+    try
+        Req = workerd_rpc_config:json_encode(#{
+            <<"id">> => <<"lag-test-1">>,
+            <<"method">> => Method,
+            <<"params">> => Params
+        }),
+        ok = gen_tcp:send(Sock, Req),
+        {ok, RespBin} = gen_tcp:recv(Sock, 0, 5000),
+        {ok, Decoded} = workerd_rpc_config:json_decode(RespBin),
+        Decoded
+    after
+        gen_tcp:close(Sock)
+    end.
+
 start_pop_node(Node, PopId, Region, Priority, FedToken) ->
     _ = erpc:call(Node, application, load, [workerd_rpc]),
     ok = erpc:call(Node, application, set_env, [workerd_rpc, tcp_port, 0]),
