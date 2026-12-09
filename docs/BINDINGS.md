@@ -300,16 +300,26 @@ No `wrangler` patches or `workerd` recompilation required — `workerd` injects 
 - **AI & Browser:** `ai` (`[ai]`), `ai_search` (`[[ai_search]]`), `browser_run` (`[browser]`)
 - **Media:** `images` (`[images]`), `media` (`[media]`), `stream` (`[stream]`)
 
-### Enabling / Disabling Bindings via Helm
+### Enabling / Disabling Bindings & Configuring Downstream Services via Helm
 
-Every binding can be toggled independently per POP/cluster in `deploy/helm/workerd-operator/values.yaml` (rendered into a ConfigMap mounted into `workerd-rpc`, `workerd-operator`, and `workerd-api` as `BINDINGS_CONFIG_JSON` and `BINDING_<KEY_UPPER>_ENABLED`):
+Every binding can be toggled independently per POP/cluster in `deploy/helm/workerd-operator/values.yaml` (rendered into a ConfigMap mounted into `workerd-rpc`, `workerd-operator`, and `workerd-api` as `BINDINGS_CONFIG_JSON` and `BINDING_<KEY_UPPER>_ENABLED`, plus `secretKeyRef` credentials on `workerd-rpc`).
+
+Downstream-backed bindings (`ai`, `ai_search`, `analytics_sql`, `browser_run`, `images`, `media`, `mtls`, `secrets_store`, `stream`, `vectorize`) connect to real user-supplied services and default to `enabled: false`. If enabled without downstream credentials/endpoints, runtime calls return HTTP `412` (`downstream_not_configured`):
 
 ```bash
 helm upgrade --install workerd-operator deploy/helm/workerd-operator \
   --namespace workerd-system --create-namespace \
-  --set bindings.browser_run.enabled=false \
-  --set bindings.stream.enabled=false \
-  --set bindings.ai.upstreamURL="http://ollama.ai.svc.cluster.local:11434"
+  --set bindings.ai.enabled=true \
+  --set bindings.ai.baseUrl="https://api.openai.com/v1" \
+  --set bindings.ai.apiKeySecretRef.name="openai-creds" \
+  --set bindings.analytics_sql.enabled=true \
+  --set bindings.analytics_sql.clickhouseUrl="http://clickhouse.obs.svc:8123" \
+  --set bindings.analytics_sql.passwordSecretRef.name="clickhouse-creds" \
+  --set bindings.browser_run.enabled=true \
+  --set bindings.browser_run.endpoint="http://browserless.tools.svc:3000" \
+  --set bindings.vectorize.enabled=true \
+  --set bindings.vectorize.provider="qdrant" \
+  --set bindings.vectorize.endpoint="http://qdrant.ai.svc:6333"
 ```
 
-When a binding is disabled (`bindings.<key>.enabled=false`), `workerd-operator` rejects Workers attempting to bind it with a `BindingDisabled` status condition, `workerd-rpc` returns HTTP `403` (`binding_disabled`), and the Web UI's Binding Catalog clearly displays its disabled Helm flag.
+When a binding is disabled (`bindings.<key>.enabled=false`), `workerd-operator` rejects Workers attempting to bind it with a `BindingDisabled` status condition, `workerd-rpc` returns HTTP `403` (`binding_disabled`), and the Web UI's Binding Catalog clearly displays its disabled Helm flag or `"Downstream Required"` badge.

@@ -1,9 +1,11 @@
 {{- $bindings := .Values.bindings | default dict -}}
 {{- $allKeys := list "ai" "ai_search" "analytics_engine" "analytics_sql" "assets" "browser_run" "d1" "dispatcher" "durable_objects" "hyperdrive" "images" "kv" "media" "mtls" "queues" "r2" "rate_limiting" "secrets" "secrets_store" "services" "stream" "vars" "vectorize" "version_metadata" "worker_loader" "workflows" -}}
+{{- $downstreamDefaultFalse := dict "ai" true "ai_search" true "analytics_sql" true "browser_run" true "images" true "media" true "mtls" true "secrets_store" true "stream" true "vectorize" true -}}
 {{- $resolved := dict -}}
 {{- range $k := $allKeys -}}
   {{- $cfg := index $bindings $k | default dict -}}
-  {{- $enabled := true -}}
+  {{- $defaultEn := not (hasKey $downstreamDefaultFalse $k) -}}
+  {{- $enabled := $defaultEn -}}
   {{- if hasKey $cfg "enabled" -}}
     {{- $enabled = index $cfg "enabled" -}}
   {{- end -}}
@@ -23,18 +25,94 @@ data:
   {{- $entry := index $resolved $k }}
   BINDING_{{ upper $k }}_ENABLED: {{ index $entry "enabled" | toString | quote }}
   {{- end }}
-  {{- with (index $resolved "ai").upstreamURL }}
-  AI_UPSTREAM_URL: {{ . | quote }}
+  {{- $ai := index $resolved "ai" }}
+  {{- with $ai.baseUrl }}
+  BINDING_AI_BASE_URL: {{ . | quote }}
   {{- end }}
-  {{- with (index $resolved "browser_run").cdpURL }}
-  BROWSER_CDP_URL: {{ . | quote }}
+  {{- if $ai.models }}
+  BINDING_AI_MODELS_JSON: {{ $ai.models | toJson | quote }}
   {{- end }}
-  {{- with (index $resolved "worker_loader").workerdBinary }}
+  {{- $aiSearch := index $resolved "ai_search" }}
+  {{- with $aiSearch.provider }}
+  BINDING_AI_SEARCH_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $aiSearch.endpoint }}
+  BINDING_AI_SEARCH_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $ae := index $resolved "analytics_engine" }}
+  {{- with $ae.clickhouseUrl }}
+  BINDING_ANALYTICS_ENGINE_CLICKHOUSE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with $ae.otlpEndpoint }}
+  BINDING_ANALYTICS_ENGINE_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $asql := index $resolved "analytics_sql" }}
+  {{- with $asql.clickhouseUrl }}
+  BINDING_ANALYTICS_SQL_CLICKHOUSE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with $asql.database }}
+  BINDING_ANALYTICS_SQL_DATABASE: {{ . | quote }}
+  {{- end }}
+  {{- with $asql.username }}
+  BINDING_ANALYTICS_SQL_USER: {{ . | quote }}
+  {{- end }}
+  {{- $browser := index $resolved "browser_run" }}
+  {{- with $browser.provider }}
+  BINDING_BROWSER_RUN_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $browser.endpoint }}
+  BINDING_BROWSER_RUN_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $images := index $resolved "images" }}
+  {{- with $images.provider }}
+  BINDING_IMAGES_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $images.endpoint }}
+  BINDING_IMAGES_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $media := index $resolved "media" }}
+  {{- with $media.provider }}
+  BINDING_MEDIA_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $media.endpoint }}
+  BINDING_MEDIA_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $stream := index $resolved "stream" }}
+  {{- with $stream.provider }}
+  BINDING_STREAM_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $stream.endpoint }}
+  BINDING_STREAM_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $vec := index $resolved "vectorize" }}
+  {{- with $vec.provider }}
+  BINDING_VECTORIZE_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $vec.endpoint }}
+  BINDING_VECTORIZE_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $mtls := index $resolved "mtls" }}
+  {{- if $mtls.certificates }}
+  BINDING_MTLS_CERTS_JSON: {{ $mtls.certificates | toJson | quote }}
+  {{- end }}
+  {{- $ss := index $resolved "secrets_store" }}
+  {{- with $ss.provider }}
+  BINDING_SECRETS_STORE_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $ss.endpoint }}
+  BINDING_SECRETS_STORE_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $wf := index $resolved "workflows" }}
+  {{- with $wf.provider }}
+  BINDING_WORKFLOWS_PROVIDER: {{ . | quote }}
+  {{- end }}
+  {{- with $wf.endpoint }}
+  BINDING_WORKFLOWS_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- $wl := index $resolved "worker_loader" }}
+  {{- with $wl.workerdBinary }}
   WORKER_LOADER_WORKERD_BIN: {{ . | quote }}
   {{- end }}
-  {{- with (index $resolved "worker_loader").maxCachedIsolates }}
+  {{- with $wl.maxCachedIsolates }}
   WORKER_LOADER_MAX_CACHED_ISOLATES: {{ . | toString | quote }}
-  {{- end }}
-  {{- with (index $resolved "media").ffmpegBinary }}
-  MEDIA_FFMPEG_BIN: {{ . | quote }}
   {{- end }}

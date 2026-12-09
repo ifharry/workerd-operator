@@ -243,6 +243,69 @@ spec:
               value: {{ .Values.storage.durableObjects.dataDir | quote }}
             - name: QUEUE_BACKEND
               value: {{ .Values.storage.queues.backend | quote }}
+            {{- if and .Values.bindings.ai.apiKeySecretRef .Values.bindings.ai.apiKeySecretRef.name }}
+            - name: BINDING_AI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.ai.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.ai.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.ai_search.apiKeySecretRef .Values.bindings.ai_search.apiKeySecretRef.name }}
+            - name: BINDING_AI_SEARCH_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.ai_search.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.ai_search.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.analytics_sql.passwordSecretRef .Values.bindings.analytics_sql.passwordSecretRef.name }}
+            - name: BINDING_ANALYTICS_SQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.analytics_sql.passwordSecretRef.name | quote }}
+                  key: {{ default "password" .Values.bindings.analytics_sql.passwordSecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.browser_run.tokenSecretRef .Values.bindings.browser_run.tokenSecretRef.name }}
+            - name: BINDING_BROWSER_RUN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.browser_run.tokenSecretRef.name | quote }}
+                  key: {{ default "token" .Values.bindings.browser_run.tokenSecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.images.apiKeySecretRef .Values.bindings.images.apiKeySecretRef.name }}
+            - name: BINDING_IMAGES_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.images.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.images.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.media.apiKeySecretRef .Values.bindings.media.apiKeySecretRef.name }}
+            - name: BINDING_MEDIA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.media.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.media.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.stream.apiKeySecretRef .Values.bindings.stream.apiKeySecretRef.name }}
+            - name: BINDING_STREAM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.stream.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.stream.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.vectorize.apiKeySecretRef .Values.bindings.vectorize.apiKeySecretRef.name }}
+            - name: BINDING_VECTORIZE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.vectorize.apiKeySecretRef.name | quote }}
+                  key: {{ default "apiKey" .Values.bindings.vectorize.apiKeySecretRef.key | quote }}
+            {{- end }}
+            {{- if and .Values.bindings.secrets_store.tokenSecretRef .Values.bindings.secrets_store.tokenSecretRef.name }}
+            - name: BINDING_SECRETS_STORE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bindings.secrets_store.tokenSecretRef.name | quote }}
+                  key: {{ default "token" .Values.bindings.secrets_store.tokenSecretRef.key | quote }}
+            {{- end }}
           volumeMounts:
             - name: bindings-config
               mountPath: /etc/workerd-operator/bindings

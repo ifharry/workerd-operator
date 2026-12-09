@@ -8,34 +8,34 @@ This document is the single source of truth for **all 26 official Cloudflare Wor
 
 ## 1. Complete Inventory — All 26 Official Cloudflare Workers Bindings
 
-| # | Official Cloudflare Binding | Canonical Key (`<key>`) | Category | `wrangler.toml` Block | Wrangler Metadata `type` | Helm Toggle Flag (`values.yaml`) | Default | Status | Disjoint Plugin Files (Erlang / Go) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | **AI** | `ai` | AI & ML | `[ai]` | `ai` | `bindings.ai.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_ai.erl` / `operator/pkg/capnpgen/binding_ai.go` |
-| 2 | **AI Search** | `ai_search` | AI & ML | `[[ai_search]]` / `[[ai_search_namespaces]]` | `ai_search` / `ai_search_namespace` | `bindings.ai_search.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_ai_search.erl` / `operator/pkg/capnpgen/binding_ai_search.go` |
-| 3 | **Analytics Engine** | `analytics_engine` | Observability | `[[analytics_engine_datasets]]` | `analytics_engine` | `bindings.analytics_engine.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_analytics.erl` (adapter in `bindings/`) |
-| 4 | **Analytics SQL binding** | `analytics_sql` | Observability | `[analytics]` | `analytics_sql` / `analytics` | `bindings.analytics_sql.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_analytics_sql.erl` / `operator/pkg/capnpgen/binding_analytics_sql.go` |
-| 5 | **Assets** | `assets` | Compute & Assets | `[assets]` | `assets` | `bindings.assets.enabled` | `true` | Implemented (Phase 4/5) | `operator/pkg/capnpgen/generator.go` + `shims.go` |
-| 6 | **Browser Run** | `browser_run` | Compute & Browser | `[browser]` | `browser` | `bindings.browser_run.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_browser_run.erl` / `operator/pkg/capnpgen/binding_browser_run.go` |
-| 7 | **D1** | `d1` | Storage & Data | `[[d1_databases]]` | `d1` | `bindings.d1.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_d1.erl` |
-| 8 | **Dispatcher (Workers for Platforms)** | `dispatcher` | Compute & Routing | `[[dispatch_namespaces]]` | `dispatch_namespace` | `bindings.dispatcher.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_dispatcher.erl` / `operator/pkg/capnpgen/binding_dispatcher.go` |
-| 9 | **Durable Objects** | `durable_objects` | Compute & State | `[[durable_objects.bindings]]` | `durable_object_namespace` | `bindings.durable_objects.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_do.erl` |
-| 10 | **Dynamic Worker Loaders** | `worker_loader` | Compute & Sandboxing | `[[worker_loaders]]` | `worker_loader` | `bindings.worker_loader.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_worker_loader.erl` / `operator/pkg/capnpgen/binding_worker_loader.go` |
-| 11 | **Environment Variables** | `vars` | Configuration | `[vars]` | `plain_text`, `json` | `bindings.vars.enabled` | `true` | Implemented (Phase 4/5) | In-isolate (`capnpgen/generator.go`) |
-| 12 | **Hyperdrive** | `hyperdrive` | Networking & DB | `[[hyperdrive]]` | `hyperdrive` | `bindings.hyperdrive.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_hyperdrive.erl` |
-| 13 | **Images** | `images` | Media | `[images]` | `images` | `bindings.images.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_images.erl` / `operator/pkg/capnpgen/binding_images.go` |
-| 14 | **KV** | `kv` | Storage & Data | `[[kv_namespaces]]` | `kv_namespace` | `bindings.kv.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_registry.erl` + `workerd_rpc_provider_redis.erl` |
-| 15 | **Media Transformations** | `media` | Media | `[media]` | `media` | `bindings.media.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_media.erl` / `operator/pkg/capnpgen/binding_media.go` |
-| 16 | **mTLS** | `mtls` | Security & Networking | `[[mtls_certificates]]` | `mtls_certificate` | `bindings.mtls.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_mtls.erl` / `operator/pkg/capnpgen/binding_mtls.go` |
-| 17 | **Queues** | `queues` | Messaging | `[[queues.producers]]` / `[[queues.consumers]]` | `queue` | `bindings.queues.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_queue.erl` |
-| 18 | **R2** | `r2` | Storage & Data | `[[r2_buckets]]` | `r2_bucket` | `bindings.r2.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_r2.erl` + `workerd_rpc_s3.erl` |
-| 19 | **Rate Limiting** | `rate_limiting` | Security & Networking | `[[ratelimits]]` | `ratelimit` | `bindings.rate_limiting.enabled` | `true` | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_ratelimit.erl` |
-| 20 | **Secrets** | `secrets` | Security & Config | `wrangler secret put` | `secret_text`, `secret_key` | `bindings.secrets.enabled` | `true` | Implemented (Phase 4/5) | K8s Secret (`capnpgen/generator.go`) |
-| 21 | **Secrets Store** | `secrets_store` | Security & Config | `[[secrets_store_secrets]]` | `secrets_store_secret` | `bindings.secrets_store.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_secrets_store.erl` / `operator/pkg/capnpgen/binding_secrets_store.go` |
-| 22 | **Service bindings** | `services` | Compute & Routing | `[[services]]` | `service` | `bindings.services.enabled` | `true` | Implemented (Phase 4/5) | Direct K8s ClusterIP `ExternalServer` |
-| 23 | **Stream** | `stream` | Media | `[stream]` | `stream` | `bindings.stream.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_stream.erl` / `operator/pkg/capnpgen/binding_stream.go` |
-| 24 | **Vectorize** | `vectorize` | AI & Data | `[[vectorize]]` | `vectorize` | `bindings.vectorize.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_vectorize.erl` / `operator/pkg/capnpgen/binding_vectorize.go` |
-| 25 | **Version metadata** | `version_metadata` | Observability | `[version_metadata]` | `version_metadata` | `bindings.version_metadata.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_version_metadata.erl` / `operator/pkg/capnpgen/binding_version_metadata.go` |
-| 26 | **Workflows** | `workflows` | Orchestration | `[[workflows]]` | `workflow` | `bindings.workflows.enabled` | `true` | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_workflows.erl` / `operator/pkg/capnpgen/binding_workflows.go` |
+| # | Official Cloudflare Binding | Canonical Key (`<key>`) | Category | `wrangler.toml` Block | Wrangler Metadata `type` | Helm Toggle Flag (`values.yaml`) | Default | Downstream Service | Status | Disjoint Plugin Files (Erlang / Go) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | **AI** | `ai` | AI & ML | `[ai]` | `ai` | `bindings.ai.enabled` | `false` | **Required:** OpenAI / vLLM / Ollama models map (`BINDING_AI_MODELS_JSON` / `BINDING_AI_BASE_URL` + `BINDING_AI_API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_ai.erl` / `operator/pkg/capnpgen/binding_ai.go` |
+| 2 | **AI Search** | `ai_search` | AI & ML | `[[ai_search]]` / `[[ai_search_namespaces]]` | `ai_search` / `ai_search_namespace` | `bindings.ai_search.enabled` | `false` | **Required:** Qdrant / Meilisearch / HTTP search (`BINDING_AI_SEARCH_ENDPOINT` + `BINDING_AI_SEARCH_API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_ai_search.erl` / `operator/pkg/capnpgen/binding_ai_search.go` |
+| 3 | **Analytics Engine** | `analytics_engine` | Observability | `[[analytics_engine_datasets]]` | `analytics_engine` | `bindings.analytics_engine.enabled` | `true` | Native ETS + optional ClickHouse/OTLP sink (`BINDING_ANALYTICS_ENGINE_CLICKHOUSE_URL`) | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_analytics.erl` |
+| 4 | **Analytics SQL binding** | `analytics_sql` | Observability | `[analytics]` | `analytics_sql` / `analytics` | `bindings.analytics_sql.enabled` | `false` | **Required:** ClickHouse (`BINDING_ANALYTICS_SQL_CLICKHOUSE_URL`, `USER`, `PASSWORD`, `DATABASE`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_analytics_sql.erl` / `operator/pkg/capnpgen/binding_analytics_sql.go` |
+| 5 | **Assets** | `assets` | Compute & Assets | `[assets]` | `assets` | `bindings.assets.enabled` | `true` | Native `workerd` DiskDirectory / ConfigMap | Implemented (Phase 4/5) | `operator/pkg/capnpgen/generator.go` + `shims.go` |
+| 6 | **Browser Run** | `browser_run` | Compute & Browser | `[browser]` | `browser` | `bindings.browser_run.enabled` | `false` | **Required:** Browserless / Playwright / Browser-Use / CDP (`BINDING_BROWSER_RUN_ENDPOINT` + `BINDING_BROWSER_RUN_TOKEN`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_browser_run.erl` / `operator/pkg/capnpgen/binding_browser_run.go` |
+| 7 | **D1** | `d1` | Storage & Data | `[[d1_databases]]` | `d1` | `bindings.d1.enabled` | `true` | Native SQLite (PVC) / ETS | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_d1.erl` |
+| 8 | **Dispatcher (Workers for Platforms)** | `dispatcher` | Compute & Routing | `[[dispatch_namespaces]]` | `dispatch_namespace` | `bindings.dispatcher.enabled` | `true` | Native Operator/Erlang Worker registry & proxy | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_dispatcher.erl` / `operator/pkg/capnpgen/binding_dispatcher.go` |
+| 9 | **Durable Objects** | `durable_objects` | Compute & State | `[[durable_objects.bindings]]` | `durable_object_namespace` | `bindings.durable_objects.enabled` | `true` | Native `workerd` / Erlang ETS / Redis | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_do.erl` |
+| 10 | **Dynamic Worker Loaders** | `worker_loader` | Compute & Sandboxing | `[[worker_loaders]]` | `worker_loader` | `bindings.worker_loader.enabled` | `true` | Native Operator/Erlang sandboxed `workerd` loader | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_worker_loader.erl` / `operator/pkg/capnpgen/binding_worker_loader.go` |
+| 11 | **Environment Variables** | `vars` | Configuration | `[vars]` | `plain_text`, `json` | `bindings.vars.enabled` | `true` | In-isolate (`workerd` native) | Implemented (Phase 4/5) | In-isolate (`capnpgen/generator.go`) |
+| 12 | **Hyperdrive** | `hyperdrive` | Networking & DB | `[[hyperdrive]]` | `hyperdrive` | `bindings.hyperdrive.enabled` | `true` | User Postgres/MySQL connection string | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_hyperdrive.erl` |
+| 13 | **Images** | `images` | Media | `[images]` | `images` | `bindings.images.enabled` | `false` | **Required:** imgproxy / Thumbor / Imaginary (`BINDING_IMAGES_ENDPOINT` + `BINDING_IMAGES_API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_images.erl` / `operator/pkg/capnpgen/binding_images.go` |
+| 14 | **KV** | `kv` | Storage & Data | `[[kv_namespaces]]` | `kv_namespace` | `bindings.kv.enabled` | `true` | Native ETS / Redis (`KV_BACKEND`) | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_registry.erl` + `workerd_rpc_provider_redis.erl` |
+| 15 | **Media Transformations** | `media` | Media | `[media]` | `media` | `bindings.media.enabled` | `false` | **Required:** FFmpeg service / Mux / Livepeer (`BINDING_MEDIA_ENDPOINT` + `BINDING_MEDIA_API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_media.erl` / `operator/pkg/capnpgen/binding_media.go` |
+| 16 | **mTLS** | `mtls` | Security & Networking | `[[mtls_certificates]]` | `mtls_certificate` | `bindings.mtls.enabled` | `false` | **Required:** K8s TLS Secrets (`BINDING_MTLS_CERTS_JSON`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_mtls.erl` / `operator/pkg/capnpgen/binding_mtls.go` |
+| 17 | **Queues** | `queues` | Messaging | `[[queues.producers]]` / `[[queues.consumers]]` | `queue` | `bindings.queues.enabled` | `true` | Native Erlang ETS / Redis (`QUEUE_BACKEND`) | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_queue.erl` |
+| 18 | **R2** | `r2` | Storage & Data | `[[r2_buckets]]` | `r2_bucket` | `bindings.r2.enabled` | `true` | S3 / MinIO / GCS / PVC backing bucket (`R2_REQUIRE_BACKING_BUCKET`) | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_r2.erl` + `workerd_rpc_s3.erl` |
+| 19 | **Rate Limiting** | `rate_limiting` | Security & Networking | `[[ratelimits]]` | `ratelimit` | `bindings.rate_limiting.enabled` | `true` | Native Erlang sliding/fixed window | Implemented (Phase 4/5) | `rpc/src/workerd_rpc_ratelimit.erl` |
+| 20 | **Secrets** | `secrets` | Security & Config | `wrangler secret put` | `secret_text`, `secret_key` | `bindings.secrets.enabled` | `true` | Kubernetes Secret (`worker-secrets-*`) | Implemented (Phase 4/5) | K8s Secret (`capnpgen/generator.go`) |
+| 21 | **Secrets Store** | `secrets_store` | Security & Config | `[[secrets_store_secrets]]` | `secrets_store_secret` | `bindings.secrets_store.enabled` | `false` | **Required:** Vault / K8s Secrets / Azure Key Vault (`BINDING_SECRETS_STORE_PROVIDER`, `ENDPOINT`, `TOKEN`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_secrets_store.erl` / `operator/pkg/capnpgen/binding_secrets_store.go` |
+| 22 | **Service bindings** | `services` | Compute & Routing | `[[services]]` | `service` | `bindings.services.enabled` | `true` | Direct K8s ClusterIP `ExternalServer` | Implemented (Phase 4/5) | Direct K8s ClusterIP `ExternalServer` |
+| 23 | **Stream** | `stream` | Media | `[stream]` | `stream` | `bindings.stream.enabled` | `false` | **Required:** Mux / MediaMTX / Livepeer (`BINDING_STREAM_ENDPOINT` + `BINDING_STREAM_API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_stream.erl` / `operator/pkg/capnpgen/binding_stream.go` |
+| 24 | **Vectorize** | `vectorize` | AI & Data | `[[vectorize]]` | `vectorize` | `bindings.vectorize.enabled` | `false` | **Required:** Qdrant / Milvus / pgvector / Pinecone (`BINDING_VECTORIZE_PROVIDER`, `ENDPOINT`, `API_KEY`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_vectorize.erl` / `operator/pkg/capnpgen/binding_vectorize.go` |
+| 25 | **Version metadata** | `version_metadata` | Observability | `[version_metadata]` | `version_metadata` | `bindings.version_metadata.enabled` | `true` | Native Operator in-isolate `json` binding | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_version_metadata.erl` / `operator/pkg/capnpgen/binding_version_metadata.go` |
+| 26 | **Workflows** | `workflows` | Orchestration | `[[workflows]]` | `workflow` | `bindings.workflows.enabled` | `true` | Native Erlang durable workflow engine + optional Temporal override (`BINDING_WORKFLOWS_PROVIDER`) | **New (Phase 6)** | `rpc/src/bindings/workerd_binding_workflows.erl` / `operator/pkg/capnpgen/binding_workflows.go` |
 
 ### Additional Built-In Primitives & Extensions (Already Implemented)
 
@@ -56,6 +56,7 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
 - **Go capnpgen plugin:** `operator/pkg/capnpgen/binding_<key>.go` self-registering via `init()` (`RegisterNativeBinding(...)`) with its embedded ES module shim `"workerd-operator:<key>-binding"`.
 - **Erlang HTTP route:** `POST /rpc/v1/native/<key>/<op>` (routed automatically by `workerd_native_bindings`, gated by `bindings.<key>.enabled`).
 - **Disabled behavior:** If `bindings.<key>.enabled == false`, `capnpgen` rejects deployment with `binding '<key>' is disabled by cluster configuration (bindings.<key>.enabled=false)`, and `workerd_native_bindings` returns HTTP `403` `{ "ok": false, "error": { "code": "binding_disabled", "message": "..." } }`.
+- **Real Downstream Service Guard (`412 downstream_not_configured`):** For all **10 downstream-backed Phase 6 bindings** (`ai`, `ai_search`, `analytics_sql`, `browser_run`, `images`, `media`, `mtls`, `secrets_store`, `stream`, `vectorize`), `workerd-operator` does **NOT** fake or re-implement an LLM, ClickHouse, headless browser, vector database, or video transcoder from scratch. Instead, each plugin is a **real downstream service connector**! If a downstream-backed binding is enabled (`bindings.<key>.enabled: true`) without its required downstream endpoint/credentials configured, EVERY invocation MUST return HTTP `412 Precondition Failed` with `{ "ok": false, "error": { "code": "downstream_not_configured", "message": "<actionable Helm/env hint>" } }`. Unit & integration tests spin up real local Erlang HTTP mock downstream servers to verify full protocol translation end-to-end!
 
 ---
 
@@ -69,8 +70,8 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
   - `env.AI.gateway(gatewayId)`: returns gateway helper `{ getLog(id), patchLog(id, data), getUrl(provider?) }`.
   - `await env.AI.models(params?)`: lists available models.
 - **Erlang Backend (`workerd_binding_ai`):**
-  - If `AI_UPSTREAM_URL` (OpenAI-compatible `/v1/chat/completions` & `/v1/embeddings` or Ollama) is configured in Helm (`bindings.ai.upstreamURL`, `bindings.ai.apiKey`), proxies requests upstream via `httpc`.
-  - Otherwise executes a deterministic built-in local inference engine (chat echo/template response, deterministic unit-normalized 384-dim/64-dim hash embeddings for BGE models so AI + Vectorize + AI Search work end-to-end with zero external GPU/API keys!).
+  - **Requires downstream service (`412 downstream_not_configured` if unconfigured):** Reads `BINDING_AI_MODELS_JSON` (mapping Cloudflare model IDs like `@cf/meta/llama-3.1-8b-instruct` -> `{ provider, endpoint, model, apiKey }`) and fallback `BINDING_AI_BASE_URL` + `BINDING_AI_API_KEY`.
+  - Translates `env.AI.run(model, inputs)` into real downstream OpenAI-compatible (`/v1/chat/completions`, `/v1/embeddings`, `/v1/images/generations`) or Ollama (`/api/chat`, `/api/embeddings`) HTTP calls via Erlang `httpc`, returning normalized Cloudflare Workers AI response envelopes (`{ response, usage, model }` or `{ shape, data }`).
 - **Ops:** `run`, `models`, `gateway_log`.
 
 ### 2.2 AI Search (`ai_search`)
@@ -83,9 +84,8 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
   - Namespace methods:
     - `env.AI_SEARCH.get(instanceName)` -> instance handle with `.search(...)` and `.chatCompletions(...)`.
     - `await env.AI_SEARCH.search(instanceName, params)` / `chatCompletions(instanceName, params)`.
-  - Admin/index ingestion (via `ResourceService` / RPC): `index_document` (`{ instance, file_id, filename, text, attributes }`), `delete_document`, `list_instances`.
 - **Erlang Backend (`workerd_binding_ai_search`):**
-  - ETS-backed document index per `{namespace, instance}` with tokenized BM25/TF-IDF + cosine scoring, optional attribute filtering, and answer synthesis (delegating to `workerd_binding_ai` if available or extractive synthesis).
+  - **Requires downstream service (`412 downstream_not_configured` if unconfigured):** Connects to configured `BINDING_AI_SEARCH_PROVIDER` (`qdrant` | `meilisearch` | `http`), `BINDING_AI_SEARCH_ENDPOINT`, and `BINDING_AI_SEARCH_API_KEY` (plus optional `BINDING_AI_BASE_URL` for `chatCompletions` synthesis).
 - **Ops:** `search`, `chat_completions`, `index_document`, `delete_document`, `list_instances`.
 
 ### 2.3 Analytics SQL Binding (`analytics_sql`)
@@ -94,20 +94,18 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
 - **JS API Surface (`env.ANALYTICS_SQL`):**
   - `await env.ANALYTICS_SQL.query({ query: string, params?: Record<string, string | number | boolean> })` -> `{ data: Row[], meta: [{ name, type }], rows: number, rows_before_limit_at_least: number }`.
 - **Erlang Backend (`workerd_binding_analytics_sql`):**
-  - Materializes `workerd_rpc_analytics` ETS dataset rows (and platform `events.httpRequests` gateway telemetry) into queryable tabular form supporting `$param` named bindings, `SELECT ... FROM <dataset> [WHERE ...] [GROUP BY ...] [ORDER BY ...] [LIMIT ...]`, `COUNT(*)`, `SUM(...)`, `AVG(...)`, `MIN(...)`, `MAX(...)`.
+  - **Requires downstream ClickHouse (`412 downstream_not_configured` if unconfigured):** Connects to `BINDING_ANALYTICS_SQL_CLICKHOUSE_URL` with `BINDING_ANALYTICS_SQL_DATABASE`, `BINDING_ANALYTICS_SQL_USER`, and `BINDING_ANALYTICS_SQL_PASSWORD` over ClickHouse's native HTTP interface (`POST /?database=...&default_format=JSON&param_<k>=<v>`), returning ClickHouse's `{ data, meta, rows, rows_before_limit_at_least }` directly!
 - **Ops:** `query`, `datasets`.
 
 ### 2.4 Browser Run (`browser_run`)
 - **Docs:** `https://developers.cloudflare.com/browser-run/` & `https://developers.cloudflare.com/browser-run/get-started/`
 - **Wrangler config:** `[browser]` `binding = "BROWSER"`. Metadata `type: "browser"`.
 - **JS API Surface (`env.BROWSER`):**
-  - `await env.BROWSER.quickAction(action, options)` where `action` is `"screenshot" | "pdf" | "content" | "markdown" | "json" | "scrape" | "links"`:
-    - `content` / `markdown` / `links` / `scrape` / `json`: fetches target URL (or renders provided `html`) and returns `Response` with extracted content/links/JSON.
-    - `screenshot` / `pdf`: proxies to configured headless Chromium CDP endpoint (`bindings.browser_run.cdpURL` / `BROWSER_CDP_URL`) or returns a valid deterministic PNG/PDF fallback artifact when running headless-free.
+  - `await env.BROWSER.quickAction(action, options)` where `action` is `"screenshot" | "pdf" | "content" | "markdown" | "json" | "scrape" | "links"`.
   - `await env.BROWSER.fetch(requestOrUrl, init?)`: forwards browser session/CDP requests.
-  - `await env.BROWSER.sessions()` / `limits()`: returns active browser session telemetry.
+  - `await env.BROWSER.sessions()` / `limits()`: queries downstream browser pool sessions/limits.
 - **Erlang Backend (`workerd_binding_browser_run`):**
-  - Supports upstream CDP/Playwright service (`BROWSER_CDP_URL`) plus pure-Erlang `httpc` HTML fetcher, `<title>`/`<a>`/text extractor, and valid minimal PNG/PDF generator for air-gapped/local tests.
+  - **Requires downstream browser service (`412 downstream_not_configured` if unconfigured):** Connects to `BINDING_BROWSER_RUN_ENDPOINT` (Browserless `/screenshot`, `/pdf`, `/content`, `/scrape`, Playwright, Browser-Use, or Chrome DevTools Protocol) authenticated with `BINDING_BROWSER_RUN_TOKEN`.
 - **Ops:** `quick_action`, `fetch`, `sessions`, `limits`.
 
 ### 2.5 Dispatcher — Workers for Platforms (`dispatcher`)
@@ -150,8 +148,7 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
     out.contentType();  // string
     ```
 - **Erlang Backend (`workerd_binding_images`):**
-  - Pure-Erlang binary header parser accurately extracts `{format, width, height, fileSize}` from PNG (`IHDR`), JPEG (`SOF0`/`SOF2`), GIF (`GIF87a`/`GIF89a`), WebP (`VP8`/`VP8L`/`VP8X`), and SVG headers!
-  - Transform pipeline executes `magick`/`convert` or `vips` if installed on the host, or applies pure-Erlang metadata/format passthrough with `X-Workerd-Image-Transform` response headers when image libraries are absent.
+  - **Requires downstream image service (`412 downstream_not_configured` if unconfigured):** Connects to configured `BINDING_IMAGES_PROVIDER` (`imgproxy` | `thumbor` | `imaginary`), `BINDING_IMAGES_ENDPOINT`, and `BINDING_IMAGES_API_KEY` to execute real image info extraction and resize/format/overlay transforms over HTTP!
 - **Ops:** `info`, `transform`.
 
 ### 2.8 Media Transformations (`media`)
@@ -168,7 +165,7 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
     result.contentType();       // string
     ```
 - **Erlang Backend (`workerd_binding_media`):**
-  - Invokes `ffmpeg` when available (`MEDIA_FFMPEG_BIN`), or performs deterministic container header detection (MP4 `ftyp`, WebM `EBML`, Ogg, MP3) and returns valid mode-appropriate output (`video/mp4`, `image/jpeg` frame, `audio/mp4`) with transformation metadata headers.
+  - **Requires downstream media service (`412 downstream_not_configured` if unconfigured):** Connects to `BINDING_MEDIA_PROVIDER` (`ffmpeg` | `mux` | `livepeer`), `BINDING_MEDIA_ENDPOINT`, and `BINDING_MEDIA_API_KEY` to forward video/frame/audio transcoding jobs over HTTP!
 - **Ops:** `transform`, `probe`.
 
 ### 2.9 mTLS (`mtls`)
@@ -177,8 +174,7 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
 - **JS API Surface (`env.MY_CERT`):**
   - `await env.MY_CERT.fetch(input, init?)` -> `Promise<Response>` presenting the bound client TLS certificate and private key during the TLS handshake to the target HTTPS origin.
 - **Erlang Backend (`workerd_binding_mtls`):**
-  - Stores certificate bundles `{ certificate_id, name, cert_pem, key_pem, ca_pem, expires_on, uploaded_on }` in ETS (synced from K8s `kubernetes.io/tls` Secrets or uploaded via API/UI).
-  - Executes outbound HTTPS requests via Erlang OTP `httpc` + `ssl` (`{cert, DerCert}`, `{key, {'RSAPrivateKey'|'ECPrivateKey', DerKey}}`) so real mutual-TLS handshakes work natively in OTP with zero external binaries!
+  - **Requires configured K8s TLS certificate(s) (`412 downstream_not_configured` if no certs configured):** Loads client cert/key PEM bundles from `BINDING_MTLS_CERTS_JSON` (synced from Kubernetes `kubernetes.io/tls` Secrets referenced in `bindings.mtls.certificates[]`) and executes real mutual-TLS HTTPS requests natively via Erlang OTP `httpc` + `ssl`.
 - **Ops:** `fetch`, `upsert_cert`, `list_certs`, `get_cert`, `delete_cert`.
 
 ### 2.10 Secrets Store (`secrets_store`)
@@ -187,40 +183,27 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
 - **JS API Surface (`env.MY_SECRET`):**
   - `await env.MY_SECRET.get()` -> `Promise<string>` (resolves the account-level secret value at runtime without redeploying the Worker!).
 - **Erlang Backend (`workerd_binding_secrets_store`):**
-  - ETS-backed account-scoped secret store keyed by `{store_id, secret_name}` (with optional encryption-at-rest via `SECRETS_STORE_MASTER_KEY` AES-256-GCM using OTP `crypto`).
-  - Supports secret rotation, metadata listing (never returning plaintext in list calls), and scoping to allowed workers/scopes.
+  - **Requires downstream secrets backend (`412 downstream_not_configured` if unconfigured):** Connects to configured `BINDING_SECRETS_STORE_PROVIDER` (`vault` KV v2 API | `k8s` Kubernetes Secrets API | `azure_key_vault`), `BINDING_SECRETS_STORE_ENDPOINT`, and `BINDING_SECRETS_STORE_TOKEN`.
 - **Ops:** `get`, `put`, `delete`, `list_stores`, `list_secrets`.
 
 ### 2.11 Stream (`stream`)
 - **Docs:** `https://developers.cloudflare.com/stream/manage-video-library/bindings/`
 - **Wrangler config:** `[stream]` `binding = "STREAM"`. Metadata `type: "stream"`.
 - **JS API Surface (`env.STREAM`):**
-  - Binding-level methods:
-    - `await env.STREAM.upload(url, opts?)` -> video object `{ uid, status, meta, creator, allowedOrigins, playback: { hls, dash }, created, modified }`.
-    - `await env.STREAM.createDirectUpload(opts?)` -> `{ uid, uploadURL }`.
-    - `await env.STREAM.list(opts?)` -> `{ videos: [...], total }`.
-  - Video-scoped handle `env.STREAM.video(uid)`:
-    - `.get()`, `.update(meta)`, `.delete()`, `.createSignedToken(opts?)` -> `{ token }`.
-  - Watermarks handle `env.STREAM.watermarks`:
-    - `.list()`, `.create(opts)`, `.delete(uid)`.
+  - Binding-level methods: `upload(url, opts?)`, `createDirectUpload(opts?)`, `list(opts?)`.
+  - Video-scoped handle `env.STREAM.video(uid)`: `.get()`, `.update(meta)`, `.delete()`, `.createSignedToken(opts?)`.
+  - Watermarks handle `env.STREAM.watermarks`: `.list()`, `.create(opts)`, `.delete(uid)`.
 - **Erlang Backend (`workerd_binding_stream`):**
-  - ETS-backed video & watermark library with HMAC-SHA256 signed JWT playback tokens and optional R2/filesystem media storage integration.
+  - **Requires downstream video platform (`412 downstream_not_configured` if unconfigured):** Connects to `BINDING_STREAM_PROVIDER` (`mux` | `mediamtx` | `livepeer`), `BINDING_STREAM_ENDPOINT`, and `BINDING_STREAM_API_KEY`, mapping Cloudflare Stream operations onto the downstream video API.
 - **Ops:** `upload`, `create_direct_upload`, `list`, `video_get`, `video_update`, `video_delete`, `video_sign`, `watermarks_list`, `watermarks_create`, `watermarks_delete`.
 
 ### 2.12 Vectorize (`vectorize`)
 - **Docs:** `https://developers.cloudflare.com/vectorize/reference/client-api/`
 - **Wrangler config:** `[[vectorize]]` `binding = "PROD_SEARCH"`, `index_name = "production-doc-search"`. Metadata `type: "vectorize"`.
 - **JS API Surface (`env.PROD_SEARCH`):**
-  - `await env.PROD_SEARCH.insert(vectors)` -> `{ mutationId, count }` (errors on duplicate IDs).
-  - `await env.PROD_SEARCH.upsert(vectors)` -> `{ mutationId, count }`.
-  - `await env.PROD_SEARCH.query(vector, { topK?, namespace?, returnValues?, returnMetadata?, filter? })` -> `{ count, matches: [{ id, score, values?, namespace?, metadata? }] }`.
-  - `await env.PROD_SEARCH.queryById(vectorId, opts?)` -> same query response.
-  - `await env.PROD_SEARCH.getByIds(ids)` -> `Vector[]`.
-  - `await env.PROD_SEARCH.deleteByIds(ids)` -> `{ mutationId, count }`.
-  - `await env.PROD_SEARCH.describe()` -> `{ dimensions, vectorsCount, processedUpToDatetime, processedUpToMutation, config: { dimensions, metric } }`.
-  - `await env.PROD_SEARCH.createMetadataIndex({ propertyName, type })` / `listMetadataIndexes()` / `deleteMetadataIndex(propertyName)`.
+  - `insert(vectors)`, `upsert(vectors)`, `query(vector, opts?)`, `queryById(id, opts?)`, `getByIds(ids)`, `deleteByIds(ids)`, `describe()`, `createMetadataIndex(...)`, `listMetadataIndexes()`, `deleteMetadataIndex(...)`.
 - **Erlang Backend (`workerd_binding_vectorize`):**
-  - Pure-Erlang exact k-NN vector store supporting `cosine` (default), `euclidean`, and `dot-product` metrics, `namespace` partitioning, and Cloudflare metadata filter operators (`$eq`, `$ne`, `$in`, `$nin`, `$lt`, `$lte`, `$gt`, `$gte`).
+  - **Requires downstream vector DB (`412 downstream_not_configured` if unconfigured):** Connects to configured `BINDING_VECTORIZE_PROVIDER` (`qdrant` | `milvus` | `pgvector` | `pinecone`), `BINDING_VECTORIZE_ENDPOINT`, and `BINDING_VECTORIZE_API_KEY`, translating Cloudflare Vectorize API calls directly to the downstream vector store's HTTP API!
 - **Ops:** `create_index`, `delete_index`, `list_indexes`, `describe`, `insert`, `upsert`, `query`, `query_by_id`, `get_by_ids`, `delete_by_ids`, `create_metadata_index`, `list_metadata_indexes`, `delete_metadata_index`.
 
 ### 2.13 Version Metadata (`version_metadata`)
@@ -255,89 +238,87 @@ Every new binding follows the **Modular Per-Binding Plugin Architecture** (see [
 
 ---
 
-## 3. Helm Configuration & Feature-Toggle Schema (`deploy/helm/workerd-operator/values.yaml`)
+## 3. Helm Configuration & Downstream Connector Schema (`deploy/helm/workerd-operator/values.yaml`)
 
-Every one of the 26 bindings can be independently enabled or disabled per POP/cluster in Helm:
+Native operator-runtime bindings (`vars`, `secrets`, `kv`, `r2`, `d1`, `durable_objects`, `queues`, `services`, `analytics_engine`, `hyperdrive`, `rate_limiting`, `assets`, `dispatcher`, `worker_loader`, `version_metadata`, `workflows`) default to `enabled: true`.
+
+All 10 **downstream-backed bindings** default to `enabled: false` and require configuring a real downstream service (returning HTTP `412 downstream_not_configured` if enabled without downstream config):
 
 ```yaml
 bindings:
-  # Core Configuration & Security
-  vars:
-    enabled: true
-  secrets:
-    enabled: true
-  secrets_store:
-    enabled: true
-    masterKeySecretRef: ""
-  mtls:
-    enabled: true
-
-  # Storage & Data
-  kv:
-    enabled: true
-  r2:
-    enabled: true
-  d1:
-    enabled: true
-  vectorize:
-    enabled: true
-
-  # Compute, State & Routing
-  durable_objects:
-    enabled: true
-  services:
-    enabled: true
-  assets:
-    enabled: true
-  dispatcher:
-    enabled: true
-  worker_loader:
-    enabled: true
-    workerdBinary: ""        # Optional path to workerd binary for live ephemeral sandboxes
-    maxCachedIsolates: 64
-  workflows:
-    enabled: true
-
-  # Messaging & Networking
-  queues:
-    enabled: true
-  hyperdrive:
-    enabled: true
-  rate_limiting:
-    enabled: true
-
-  # Observability
-  analytics_engine:
-    enabled: true
-  analytics_sql:
-    enabled: true
-  version_metadata:
-    enabled: true
-
-  # AI & Browser
   ai:
-    enabled: true
-    upstreamURL: ""          # Optional OpenAI/Ollama-compatible endpoint
-    apiKeySecretRef: ""
+    enabled: false
+    baseUrl: "https://api.openai.com/v1"
+    apiKeySecretRef: { name: "openai-secret", key: "apiKey" }
+    models:
+      "@cf/meta/llama-3.1-8b-instruct":
+        provider: "openai"
+        endpoint: "https://api.openai.com/v1"
+        model: "gpt-4o-mini"
   ai_search:
-    enabled: true
+    enabled: false
+    provider: "qdrant"              # qdrant | meilisearch | http
+    endpoint: "http://qdrant.ai.svc:6333"
+    apiKeySecretRef: { name: "qdrant-secret", key: "apiKey" }
+  analytics_sql:
+    enabled: false
+    provider: "clickhouse"
+    clickhouseUrl: "http://clickhouse.obs.svc:8123"
+    database: "analytics"
+    username: "default"
+    passwordSecretRef: { name: "clickhouse-secret", key: "password" }
   browser_run:
-    enabled: true
-    cdpURL: ""               # Optional headless Chromium CDP/Playwright endpoint
-
-  # Media
+    enabled: false
+    provider: "browserless"         # browserless | playwright | browser-use | cdp
+    endpoint: "http://browserless.tools.svc:3000"
+    tokenSecretRef: { name: "browserless-secret", key: "token" }
   images:
-    enabled: true
+    enabled: false
+    provider: "imgproxy"            # imgproxy | thumbor | imaginary
+    endpoint: "http://imgproxy.media.svc:8080"
+    apiKeySecretRef: { name: "", key: "apiKey" }
   media:
-    enabled: true
-    ffmpegBinary: ""
+    enabled: false
+    provider: "ffmpeg"              # ffmpeg | mux | livepeer
+    endpoint: "http://ffmpeg-svc.media.svc:8080"
+    apiKeySecretRef: { name: "", key: "apiKey" }
   stream:
-    enabled: true
+    enabled: false
+    provider: "mux"                 # mux | mediamtx | livepeer
+    endpoint: "https://api.mux.com"
+    apiKeySecretRef: { name: "mux-secret", key: "apiKey" }
+  vectorize:
+    enabled: false
+    provider: "qdrant"              # qdrant | milvus | pgvector | pinecone
+    endpoint: "http://qdrant.ai.svc:6333"
+    apiKeySecretRef: { name: "qdrant-secret", key: "apiKey" }
+  mtls:
+    enabled: false
+    certificates:
+      - id: "origin-cert-1"
+        secretRef: { name: "origin-client-tls" }
+  secrets_store:
+    enabled: false
+    provider: "vault"               # vault | k8s | azure_key_vault
+    endpoint: "https://vault.security.svc:8200"
+    tokenSecretRef: { name: "vault-token", key: "token" }
 ```
 
 ### Environment Variable Mapping (Operator, RPC, and API)
 
-Helm templates render the `bindings:` block into a single JSON env var plus optional per-binding overrides:
-- `BINDINGS_CONFIG_JSON`: full JSON representation of `values.bindings` (e.g. `{"ai":{"enabled":true}, "stream":{"enabled":false}, ...}`).
-- Per-binding override env vars take highest precedence: `BINDING_<KEY_UPPER>_ENABLED=true|false` (e.g., `BINDING_AI_ENABLED=false`, `BINDING_VECTORIZE_ENABLED=true`).
-- Default when omitted: `enabled: true` (100% backward-compatible with local dev & existing deployments).
+Helm templates render the `bindings:` block into a ConfigMap (`<release>-bindings`) mounted into `workerd-rpc`, `workerd-operator`, and `workerd-api` (`envFrom` + `/etc/workerd-operator/bindings/bindings.json`) plus `secretKeyRef` credentials on `workerd-rpc`:
+- `BINDINGS_CONFIG_JSON`: full JSON representation of `values.bindings`.
+- `BINDING_<KEY_UPPER>_ENABLED=true|false`: per-binding toggle override (all 26 bindings).
+- Downstream env vars:
+  - AI: `BINDING_AI_MODELS_JSON`, `BINDING_AI_BASE_URL`, `BINDING_AI_API_KEY`
+  - AI Search: `BINDING_AI_SEARCH_PROVIDER`, `BINDING_AI_SEARCH_ENDPOINT`, `BINDING_AI_SEARCH_API_KEY`
+  - Analytics SQL: `BINDING_ANALYTICS_SQL_CLICKHOUSE_URL`, `BINDING_ANALYTICS_SQL_DATABASE`, `BINDING_ANALYTICS_SQL_USER`, `BINDING_ANALYTICS_SQL_PASSWORD`
+  - Browser Run: `BINDING_BROWSER_RUN_PROVIDER`, `BINDING_BROWSER_RUN_ENDPOINT`, `BINDING_BROWSER_RUN_TOKEN`
+  - Images: `BINDING_IMAGES_PROVIDER`, `BINDING_IMAGES_ENDPOINT`, `BINDING_IMAGES_API_KEY`
+  - Media: `BINDING_MEDIA_PROVIDER`, `BINDING_MEDIA_ENDPOINT`, `BINDING_MEDIA_API_KEY`
+  - Stream: `BINDING_STREAM_PROVIDER`, `BINDING_STREAM_ENDPOINT`, `BINDING_STREAM_API_KEY`
+  - Vectorize: `BINDING_VECTORIZE_PROVIDER`, `BINDING_VECTORIZE_ENDPOINT`, `BINDING_VECTORIZE_API_KEY`
+  - mTLS: `BINDING_MTLS_CERTS_JSON`
+  - Secrets Store: `BINDING_SECRETS_STORE_PROVIDER`, `BINDING_SECRETS_STORE_ENDPOINT`, `BINDING_SECRETS_STORE_TOKEN`
+  - Workflows (optional override): `BINDING_WORKFLOWS_PROVIDER`, `BINDING_WORKFLOWS_ENDPOINT`
+  - Analytics Engine (optional sink): `BINDING_ANALYTICS_ENGINE_CLICKHOUSE_URL`, `BINDING_ANALYTICS_ENGINE_OTLP_ENDPOINT`

@@ -197,8 +197,10 @@ api:
 defaultResources:
   enabled: true
 
-# Feature toggles for all 26 official Cloudflare Workers bindings (docs/BINDINGS_MATRIX.md).
-# Set any binding's `enabled` to `false` to disable it across workerd-rpc, workerd-operator, and workerd-api.
+# Feature toggles & downstream connectors for all 26 official Cloudflare Workers bindings (docs/BINDINGS_MATRIX.md).
+# Native operator-runtime bindings default to `enabled: true`.
+# Downstream-backed bindings (AI, AI Search, Analytics SQL, Browser Run, Images, Media, Stream, Vectorize, Secrets Store, mTLS)
+# require a configured downstream service (returns HTTP 412 `downstream_not_configured` if enabled without downstream config).
 bindings:
   # Core Configuration & Security
   vars:
@@ -206,10 +208,20 @@ bindings:
   secrets:
     enabled: true
   secrets_store:
-    enabled: true
-    masterKeySecretRef: ""
+    enabled: false
+    # k8s | vault | azure_key_vault
+    provider: "vault"
+    endpoint: ""
+    tokenSecretRef:
+      name: ""
+      key: "token"
   mtls:
-    enabled: true
+    enabled: false
+    # List of K8s TLS Secret references:
+    # - id: "origin-cert-1"
+    #   secretRef:
+    #     name: "origin-client-tls"
+    certificates: []
 
   # Storage & Data
   kv:
@@ -219,7 +231,13 @@ bindings:
   d1:
     enabled: true
   vectorize:
-    enabled: true
+    enabled: false
+    # qdrant | milvus | pgvector | pinecone
+    provider: "qdrant"
+    endpoint: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"
 
   # Compute, State & Routing
   durable_objects:
@@ -236,6 +254,9 @@ bindings:
     maxCachedIsolates: 64
   workflows:
     enabled: true
+    # native | temporal (optional Temporal override)
+    provider: "native"
+    endpoint: ""
 
   # Messaging & Networking
   queues:
@@ -248,27 +269,78 @@ bindings:
   # Observability
   analytics_engine:
     enabled: true
+    # Optional ClickHouse / OTLP sink
+    clickhouseUrl: ""
+    otlpEndpoint: ""
   analytics_sql:
-    enabled: true
+    enabled: false
+    # ClickHouse downstream connection
+    provider: "clickhouse"
+    clickhouseUrl: ""
+    database: "default"
+    username: "default"
+    passwordSecretRef:
+      name: ""
+      key: "password"
   version_metadata:
     enabled: true
 
   # AI & Browser
   ai:
-    enabled: true
-    upstreamURL: ""
-    apiKeySecretRef: ""
+    enabled: false
+    # OpenAI / vLLM / Ollama-compatible base endpoint & per-model routing table
+    baseUrl: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"
+    # Map Cloudflare model IDs -> downstream provider configs, e.g.:
+    # "@cf/meta/llama-3.1-8b-instruct":
+    #   provider: "openai"
+    #   endpoint: "https://api.openai.com/v1"
+    #   model: "gpt-4o-mini"
+    #   apiKeySecretRef:
+    #     name: "openai-creds"
+    #     key: "apiKey"
+    models: {}
   ai_search:
-    enabled: true
+    enabled: false
+    # qdrant | meilisearch | http
+    provider: "qdrant"
+    endpoint: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"
   browser_run:
-    enabled: true
-    cdpURL: ""
+    enabled: false
+    # browserless | playwright | browser-use | cdp
+    provider: "browserless"
+    endpoint: ""
+    tokenSecretRef:
+      name: ""
+      key: "token"
 
   # Media
   images:
-    enabled: true
+    enabled: false
+    # imgproxy | thumbor | imaginary
+    provider: "imgproxy"
+    endpoint: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"
   media:
-    enabled: true
-    ffmpegBinary: ""
+    enabled: false
+    # ffmpeg | mux | livepeer
+    provider: "ffmpeg"
+    endpoint: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"
   stream:
-    enabled: true
+    enabled: false
+    # mux | mediamtx | livepeer
+    provider: "mux"
+    endpoint: ""
+    apiKeySecretRef:
+      name: ""
+      key: "apiKey"

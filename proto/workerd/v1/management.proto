@@ -583,6 +583,10 @@ message BindingCatalogEntry {
   int32 resource_count = 11; // Number of provisioned resources (buckets, DBs, indexes, etc.)
   string docs_url = 12;
   repeated string methods = 13;
+  bool requires_downstream = 14;
+  bool downstream_configured = 15;
+  string downstream_provider = 16; // e.g. "clickhouse", "openai", "qdrant", "browserless", "imgproxy", "vault", "native"
+  string downstream_hint = 17;     // e.g. "Configure ClickHouse URL & credentials"
 }
 
 message ListBindingCatalogRequest {
