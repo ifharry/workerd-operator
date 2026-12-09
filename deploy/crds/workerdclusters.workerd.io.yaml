@@ -188,13 +188,61 @@ spec:
                   properties:
                     id:
                       type: string
+                    name:
+                      type: string
                     region:
                       type: string
+                    coast:
+                      type: string
+                      enum: [east, west, ""]
+                    role:
+                      type: string
+                      enum: [primary_ingress, edge]
+                      default: edge
                     priority:
                       type: integer
                       format: int32
                       default: 100
                     publicURL:
+                      type: string
+                anycast:
+                  type: object
+                  description: Global Anycast VIP and single-domain ingress configuration for this POP.
+                  properties:
+                    enabled:
+                      type: boolean
+                      default: false
+                    role:
+                      type: string
+                      enum: [primary_ingress, edge]
+                      default: edge
+                    singleDomain:
+                      type: string
+                    vips:
+                      type: array
+                      items:
+                        type: string
+                    routerURL:
+                      type: string
+                branding:
+                  type: object
+                  description: White-label company branding displayed across the Web UI, Login, and Wrangler OAuth Consent screens.
+                  properties:
+                    companyName:
+                      type: string
+                    tagline:
+                      type: string
+                    logoURL:
+                      type: string
+                    logoDarkURL:
+                      type: string
+                    faviconURL:
+                      type: string
+                    primaryDomain:
+                      type: string
+                    accentColor:
+                      type: string
+                    supportURL:
                       type: string
                 leaderElection:
                   type: object

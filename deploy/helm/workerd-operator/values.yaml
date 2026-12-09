@@ -6,9 +6,42 @@ workersNamespace: default
 
 pop:
   id: "pop-local"
-  region: "us-east"
+  name: "Local POP"
+  region: "us-east-1"
+  coast: ""
+  # primary_ingress | edge
+  role: "edge"
   priority: 100
   publicURL: ""
+
+anycast:
+  enabled: false
+  # primary_ingress | edge
+  role: "edge"
+  singleDomain: "edge.workerd.local"
+  # List of shared Anycast VIPs advertised via BGP / GeoDNS (e.g. ["198.51.100.10", "203.0.113.10"])
+  vips: []
+  routerURL: ""
+  router:
+    enabled: false
+    replicas: 2
+    port: 8787
+    # Compact POP spec: "pop-us-east|us-east-1|east|primary_ingress|http://east-api:8787|http://east-api:8787,..."
+    pops: ""
+    service:
+      type: LoadBalancer
+      port: 80
+      annotations: {}
+
+branding:
+  companyName: "Workerd Cloud"
+  tagline: "Self-Hosted Cloudflare Workers Platform"
+  logoURL: ""
+  logoDarkURL: ""
+  faviconURL: ""
+  primaryDomain: "edge.workerd.local"
+  accentColor: "#F6821F"
+  supportURL: ""
 
 federation:
   enabled: false
@@ -16,9 +49,9 @@ federation:
   syncIntervalSeconds: 5
   leaseDurationSeconds: 15
   # List of peer POPs:
-  # - id: "pop-lhr"
-  #   region: "eu-west"
-  #   endpoint: "https://lhr-rpc.example.com"
+  # - id: "pop-us-west"
+  #   region: "us-west-2"
+  #   endpoint: "https://west-rpc.edge.workerd.local:8081"
   #   priority: 90
   peers: []
 
@@ -106,6 +139,10 @@ rpc:
     tag: latest
   tcpPort: 9090
   httpPort: 8081
+  simulatedWanRttMs: 0
+  federationService:
+    type: ClusterIP
+    annotations: {}
   resources:
     requests:
       cpu: 100m
@@ -141,9 +178,13 @@ api:
   subdomain: "workerd-local"
   publicBaseURL: ""
   publicDomain: ""
+  # Comma-separated peer API endpoints for /api/v1/clusters fan-out, e.g. "pop-us-west=https://west.edge.workerd.local"
+  clusterPeerAPIs: ""
   service:
     type: LoadBalancer
     port: 80
+    loadBalancerIP: ""
+    externalTrafficPolicy: ""
     annotations: {}
   resources:
     requests:

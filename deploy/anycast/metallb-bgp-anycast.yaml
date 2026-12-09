@@ -1,0 +1,72 @@
+# MetalLB BGP Anycast configuration for workerd-operator
+#
+# Advertise the SAME Anycast VIP(s) from both the East Coast (Primary Ingress)
+# and West Coast (Edge POP) Kubernetes clusters via BGP ECMP. Upstream routers
+# direct clients to the topologically closest healthy POP; if a POP fails,
+# BGP withdraws the route within seconds and traffic fails over automatically.
+#
+# Prerequisites:
+#   helm repo add metallb https://metallb.github.io/metallb
+#   helm upgrade --install metallb metallb/metallb -n metallb-system --create-namespace
+#
+# Customize peerAddress / myASN / peerASN for your ToR router or cloud BGP gateway,
+# and adjust `communities` or `localPref` to prefer East Coast for control-plane ingress.
+---
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: workerd-anycast-vips
+  namespace: metallb-system
+  labels:
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  addresses:
+    - 198.51.100.10/32
+    - 203.0.113.10/32
+  autoAssign: false
+---
+apiVersion: metallb.io/v1beta2
+kind: BGPPeer
+metadata:
+  name: workerd-upstream-router
+  namespace: metallb-system
+  labels:
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  myASN: 64512
+  peerASN: 64500
+  peerAddress: 10.0.0.1
+  holdTime: 9s
+  keepaliveTime: 3s
+  bfdProfile: workerd-fast-failover
+---
+apiVersion: metallb.io/v1beta1
+kind: BFDProfile
+metadata:
+  name: workerd-fast-failover
+  namespace: metallb-system
+spec:
+  receiveInterval: 300
+  transmitInterval: 300
+  detectMultiplier: 3
+  echoMode: false
+---
+apiVersion: metallb.io/v1beta1
+kind: BGPAdvertisement
+metadata:
+  name: workerd-anycast-adv
+  namespace: metallb-system
+  labels:
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  ipAddressPools:
+    - workerd-anycast-vips
+  aggregationLength: 32
+  localPref: 100
+  communities:
+    # Standard BGP community tagging Anycast edge VIP routes
+    - 64512:100
+  serviceSelectors:
+    - matchLabels:
+        app.kubernetes.io/part-of: workerd-operator
+        anycast.workerd.io/enabled: "true"

@@ -1,0 +1,83 @@
+# Cilium BGP Control Plane Anycast configuration for workerd-operator
+#
+# Uses Cilium v2alpha1 CRDs (Cilium >= 1.16 with bgpControlPlane.enabled=true)
+# to announce the shared Anycast VIP pool (/32 host routes) from every worker node
+# running workerd-operator-api across both East Coast and West Coast POP clusters.
+#
+# Pair with `externalTrafficPolicy: Local` on the API LoadBalancer Service so
+# BGP withdraws the route automatically if local API pods become unready.
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: workerd-anycast-pool
+  labels:
+    app.kubernetes.io/part-of: workerd-operator
+spec:
+  blocks:
+    - cidr: 198.51.100.10/32
+    - cidr: 203.0.113.10/32
+  serviceSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: workerd-operator
+      anycast.workerd.io/enabled: "true"
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumBGPAdvertisement
+metadata:
+  name: workerd-anycast-advertisements
+  labels:
+    anycast.workerd.io/bgp: "true"
+spec:
+  advertisements:
+    - advertisementType: Service
+      service:
+        addresses:
+          - LoadBalancerIP
+      selector:
+        matchLabels:
+          app.kubernetes.io/part-of: workerd-operator
+          anycast.workerd.io/enabled: "true"
+      attributes:
+        communities:
+          standard:
+            - "64512:100"
+        localPreference: 100
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumBGPPeerConfig
+metadata:
+  name: workerd-anycast-peer-config
+spec:
+  timers:
+    holdTimeSeconds: 9
+    keepAliveTimeSeconds: 3
+    connectRetryTimeSeconds: 5
+  ebgpMultihop: 2
+  gracefulRestart:
+    enabled: true
+    restartTimeSeconds: 15
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          anycast.workerd.io/bgp: "true"
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumBGPClusterConfig
+metadata:
+  name: workerd-anycast-bgp
+spec:
+  nodeSelector:
+    matchLabels:
+      workerd.io/edge-ingress: "true"
+  bgpInstances:
+    - name: workerd-anycast
+      localASN: 64512
+      peers:
+        - name: upstream-tor-router
+          peerASN: 64500
+          peerAddress: 10.0.0.1
+          peerConfigRef:
+            name: workerd-anycast-peer-config

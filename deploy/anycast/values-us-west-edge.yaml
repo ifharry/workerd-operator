@@ -1,0 +1,94 @@
+# Helm Values — US West Coast Edge POP (pop-us-west / us-west-2)
+#
+# Role: Edge POP (Data Plane + Automatic Failover Ingress, priority 90)
+# Single Global Domain: edge.workerd.local (*.edge.workerd.local)
+# Anycast VIPs: 198.51.100.10, 203.0.113.10
+#
+# Install on West Coast Kubernetes cluster:
+#   helm upgrade --install workerd-operator deploy/helm/workerd-operator \
+#     -n workerd-system --create-namespace \
+#     -f deploy/anycast/values-us-west-edge.yaml
+
+pop:
+  id: "pop-us-west"
+  name: "US West (Oregon)"
+  region: "us-west-2"
+  coast: "west"
+  role: "edge"
+  priority: 90
+  publicURL: "https://edge.workerd.local"
+
+anycast:
+  enabled: true
+  role: "edge"
+  singleDomain: "edge.workerd.local"
+  vips:
+    - "198.51.100.10"
+    - "203.0.113.10"
+
+branding:
+  companyName: "Workerd Cloud"
+  tagline: "Global Anycast Edge Workers Platform"
+  logoURL: ""
+  logoDarkURL: ""
+  faviconURL: ""
+  primaryDomain: "edge.workerd.local"
+  accentColor: "#F6821F"
+  supportURL: ""
+
+federation:
+  enabled: true
+  sharedSecret: "change-me-shared-east-west-secret"
+  syncIntervalSeconds: 5
+  leaseDurationSeconds: 15
+  peers:
+    - id: "pop-us-east"
+      region: "us-east-1"
+      endpoint: "https://east-rpc.edge.workerd.local:8081"
+      priority: 100
+
+storage:
+  kv:
+    backend: "ets"
+    redisURL: ""
+  r2:
+    backend: "filesystem"
+    requireBackingBucket: false
+    dataDir: "/data/r2"
+  d1:
+    backend: "sqlite"
+    dataDir: "/data/d1"
+  durableObjects:
+    backend: "ets"
+  queues:
+    backend: "ets"
+  persistence:
+    enabled: false
+    size: 10Gi
+
+rpc:
+  replicas: 2
+  federationService:
+    type: LoadBalancer
+    annotations: {}
+
+operator:
+  replicas: 2
+  leaderElection:
+    enabled: true
+
+api:
+  replicas: 2
+  publicBaseURL: "https://edge.workerd.local"
+  publicDomain: "edge.workerd.local"
+  subdomain: "edge.workerd.local"
+  clusterPeerAPIs: "pop-us-east=https://east-api.edge.workerd.local"
+  service:
+    type: LoadBalancer
+    port: 80
+    # Uncomment when using MetalLB or Cilium BGP Anycast pool:
+    # loadBalancerIP: "198.51.100.10"
+    externalTrafficPolicy: Local
+    annotations:
+      metallb.universe.tf/address-pool: "workerd-anycast-vips"
+      metallb.universe.tf/allow-shared-ip: "workerd-anycast"

@@ -1,3 +1,5 @@
+{{- $popRole := default .Values.pop.role .Values.anycast.role -}}
+{{- $anycastVips := join "," (.Values.anycast.vips | default list) -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -6,12 +8,22 @@ metadata:
   labels:
     {{- include "workerd-operator.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
+    {{- if .Values.anycast.enabled }}
+    anycast.workerd.io/enabled: "true"
+    anycast.workerd.io/role: {{ $popRole | quote }}
+    {{- end }}
   {{- with .Values.api.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
   type: {{ .Values.api.service.type }}
+  {{- if .Values.api.service.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.api.service.loadBalancerIP | quote }}
+  {{- end }}
+  {{- if .Values.api.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ .Values.api.service.externalTrafficPolicy }}
+  {{- end }}
   selector:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: api
@@ -75,11 +87,47 @@ spec:
             - name: PUBLIC_BASE_URL
               value: {{ .Values.api.publicBaseURL | quote }}
             - name: PUBLIC_DOMAIN
-              value: {{ .Values.api.publicDomain | quote }}
+              value: {{ default .Values.anycast.singleDomain .Values.api.publicDomain | quote }}
             - name: POP_ID
               value: {{ .Values.pop.id | quote }}
+            - name: POP_NAME
+              value: {{ .Values.pop.name | quote }}
             - name: POP_REGION
               value: {{ .Values.pop.region | quote }}
+            - name: POP_COAST
+              value: {{ .Values.pop.coast | quote }}
+            - name: POP_ROLE
+              value: {{ $popRole | quote }}
+            - name: ANYCAST_ENABLED
+              value: {{ .Values.anycast.enabled | quote }}
+            - name: ANYCAST_VIPS
+              value: {{ $anycastVips | quote }}
+            - name: ANYCAST_DOMAIN
+              value: {{ .Values.anycast.singleDomain | quote }}
+            {{- if .Values.anycast.routerURL }}
+            - name: ANYCAST_ROUTER_URL
+              value: {{ .Values.anycast.routerURL | quote }}
+            {{- end }}
+            {{- if .Values.api.clusterPeerAPIs }}
+            - name: CLUSTER_PEER_APIS
+              value: {{ .Values.api.clusterPeerAPIs | quote }}
+            {{- end }}
+            - name: BRAND_NAME
+              value: {{ .Values.branding.companyName | quote }}
+            - name: BRAND_TAGLINE
+              value: {{ .Values.branding.tagline | quote }}
+            - name: BRAND_LOGO_URL
+              value: {{ .Values.branding.logoURL | quote }}
+            - name: BRAND_LOGO_DARK_URL
+              value: {{ .Values.branding.logoDarkURL | quote }}
+            - name: BRAND_FAVICON_URL
+              value: {{ .Values.branding.faviconURL | quote }}
+            - name: BRAND_DOMAIN
+              value: {{ default .Values.anycast.singleDomain .Values.branding.primaryDomain | quote }}
+            - name: BRAND_ACCENT_COLOR
+              value: {{ .Values.branding.accentColor | quote }}
+            - name: BRAND_SUPPORT_URL
+              value: {{ .Values.branding.supportURL | quote }}
             - name: RPC_TCP_ADDR
               value: "{{ include "workerd-operator.rpcServiceName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.rpc.tcpPort }}"
             - name: RPC_HTTP_URL

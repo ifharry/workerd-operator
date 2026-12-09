@@ -1,0 +1,81 @@
+{{- if .Values.anycast.router.enabled }}
+{{- $anycastVips := join "," (.Values.anycast.vips | default list) -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "workerd-operator.fullname" . }}-anycast
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: anycast-router
+    anycast.workerd.io/enabled: "true"
+  {{- with .Values.anycast.router.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.anycast.router.service.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: anycast-router
+  ports:
+    - name: http
+      port: {{ .Values.anycast.router.service.port }}
+      targetPort: {{ .Values.anycast.router.port }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "workerd-operator.fullname" . }}-anycast
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: anycast-router
+spec:
+  replicas: {{ .Values.anycast.router.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: anycast-router
+  template:
+    metadata:
+      labels:
+        {{- include "workerd-operator.labels" . | nindent 8 }}
+        app.kubernetes.io/component: anycast-router
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: anycast-router
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["/app/anycast-router"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.anycast.router.port }}
+          env:
+            - name: LISTEN_ADDR
+              value: ":{{ .Values.anycast.router.port }}"
+            - name: ANYCAST_VIPS
+              value: {{ $anycastVips | quote }}
+            - name: ANYCAST_DOMAIN
+              value: {{ .Values.anycast.singleDomain | quote }}
+            - name: ANYCAST_POPS
+              value: {{ .Values.anycast.router.pops | quote }}
+          readinessProbe:
+            httpGet:
+              path: /anycast/healthz
+              port: {{ .Values.anycast.router.port }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /anycast/healthz
+              port: {{ .Values.anycast.router.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+{{- end }}

@@ -1,3 +1,5 @@
+{{- $popRole := default .Values.pop.role .Values.anycast.role -}}
+{{- $anycastVips := join "," (.Values.anycast.vips | default list) -}}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -65,6 +67,31 @@ spec:
     - name: rpc-http
       port: {{ .Values.rpc.httpPort }}
       targetPort: {{ .Values.rpc.httpPort }}
+{{- if .Values.federation.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "workerd-operator.rpcServiceName" . }}-federation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "workerd-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rpc
+    workerd.io/service-role: federation
+  {{- with .Values.rpc.federationService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ default "ClusterIP" .Values.rpc.federationService.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: rpc
+  ports:
+    - name: rpc-http
+      port: {{ .Values.rpc.httpPort }}
+      targetPort: {{ .Values.rpc.httpPort }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -121,12 +148,24 @@ spec:
               value: "{{ include "workerd-operator.rpcHeadlessName" . }}.$(POD_NAMESPACE).svc.cluster.local"
             - name: POP_ID
               value: {{ .Values.pop.id | quote }}
+            - name: POP_NAME
+              value: {{ .Values.pop.name | quote }}
             - name: POP_REGION
               value: {{ .Values.pop.region | quote }}
+            - name: POP_COAST
+              value: {{ .Values.pop.coast | quote }}
+            - name: POP_ROLE
+              value: {{ $popRole | quote }}
             - name: POP_PRIORITY
               value: {{ .Values.pop.priority | quote }}
             - name: POP_PUBLIC_URL
               value: {{ default .Values.api.publicBaseURL .Values.pop.publicURL | quote }}
+            - name: ANYCAST_IPS
+              value: {{ $anycastVips | quote }}
+            - name: ANYCAST_DOMAIN
+              value: {{ .Values.anycast.singleDomain | quote }}
+            - name: SIMULATED_WAN_RTT_MS
+              value: {{ .Values.rpc.simulatedWanRttMs | default 0 | quote }}
             - name: FEDERATION_ENABLED
               value: {{ .Values.federation.enabled | quote }}
             - name: FEDERATION_SYNC_INTERVAL_SEC

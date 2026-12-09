@@ -1,0 +1,81 @@
+# Single-Domain Global Routing via ExternalDNS + GeoDNS / Anycast DNS
+#
+# Use ONE domain (`edge.workerd.local` / `*.edge.workerd.local`, replace with your
+# real domain e.g. `edge.example.com`) across all POPs:
+#   - Mode A (True BGP Anycast): Single A record pointing to the shared Anycast VIP
+#     (198.51.100.10) announced by both East & West POPs via MetalLB or Cilium BGP.
+#   - Mode B (Cloud GeoDNS / Latency Routing on AKS/EKS/GKE without BGP): ExternalDNS
+#     publishes region-weighted / latency-based DNS records per POP with active health
+#     checks, plus a dedicated control-plane record preferring East Coast Primary Ingress.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workerd-global-edge-dns
+  namespace: workerd-system
+  labels:
+    app.kubernetes.io/part-of: workerd-operator
+    anycast.workerd.io/enabled: "true"
+  annotations:
+    # Single domain + wildcard for all deployed Workers (<worker>.edge.example.com)
+    external-dns.alpha.kubernetes.io/hostname: "edge.example.com,*.edge.example.com"
+    external-dns.alpha.kubernetes.io/ttl: "30"
+    # Route53 Latency-Based / GeoDNS example (set region per POP: us-east-1 or us-west-2)
+    external-dns.alpha.kubernetes.io/set-identifier: "pop-us-east"
+    external-dns.alpha.kubernetes.io/aws-region: "us-east-1"
+    external-dns.alpha.kubernetes.io/aws-evaluate-target-health: "true"
+    # Cloudflare DNS example (uncomment if using Cloudflare DNS provider)
+    # external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: workerd-operator
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8787
+    - name: https
+      port: 443
+      targetPort: 8787
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: workerd-single-domain-ingress
+  namespace: workerd-system
+  annotations:
+    # TLS + Single-Domain Wildcard Ingress (works with NGINX Ingress / Envoy Gateway / Traefik)
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    external-dns.alpha.kubernetes.io/hostname: "edge.example.com,*.edge.example.com"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - edge.example.com
+        - "*.edge.example.com"
+      secretName: workerd-edge-wildcard-tls
+  rules:
+    - host: edge.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: workerd-operator-api
+                port:
+                  number: 8787
+    - host: "*.edge.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: workerd-operator-api
+                port:
+                  number: 8787
