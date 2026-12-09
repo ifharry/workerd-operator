@@ -84,6 +84,55 @@ export function isStandardBindingType(type: string): boolean {
   ].includes(type);
 }
 
+export type KumoBadgeVariant =
+  | 'primary'
+  | 'secondary'
+  | 'success'
+  | 'warning'
+  | 'error'
+  | 'info'
+  | 'neutral'
+  | 'orange'
+  | 'green'
+  | 'blue'
+  | 'purple'
+  | 'red'
+  | 'teal'
+  | 'teal-subtle'
+  | 'outline';
+
+export function getBindingBadgeVariant(type: string): KumoBadgeVariant {
+  switch (type) {
+    case 'kv_namespace':
+    case 'analytics_engine':
+      return 'green';
+    case 'durable_object_namespace':
+      return 'orange';
+    case 'r2_bucket':
+    case 'd1':
+    case 'service':
+      return 'blue';
+    case 'queue':
+    case 'wasm_module':
+      return 'purple';
+    case 'secret_text':
+    case 'hyperdrive':
+    case 'crypto_key':
+      return 'warning';
+    case 'ratelimit':
+      return 'red';
+    case 'plain_text':
+    case 'json':
+    case 'data':
+    case 'data_blob':
+    case 'text_blob':
+    case 'assets':
+      return 'secondary';
+    default:
+      return 'purple';
+  }
+}
+
 export function getBindingBadgeClass(type: string): string {
   const found = NATIVE_BINDING_CATALOG.find((m) => m.type === type);
   if (found) return found.badgeClass;

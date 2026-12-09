@@ -495,6 +495,120 @@ export interface ReplicatedWorkerVersion {
   deleted?: boolean;
 }
 
+/* ========================= Phase 5: White-Label Branding ========================= */
+
+export interface BrandingConfig {
+  company_name: string;
+  tagline: string;
+  logo_url: string;
+  logo_dark_url: string;
+  favicon_url: string;
+  primary_domain: string;
+  accent_color: string;
+  support_url: string;
+}
+
+export const DEFAULT_BRANDING: BrandingConfig = {
+  company_name: 'workerd-operator',
+  tagline: 'Edge Workers Control Plane',
+  logo_url: '',
+  logo_dark_url: '',
+  favicon_url: '',
+  primary_domain: 'edge.workerd.local',
+  accent_color: '#f6821f',
+  support_url: '',
+};
+
+/* ========================= Phase 5: Multi-Region Clusters & Lag ========================= */
+
+export interface AnycastSummary {
+  enabled: boolean;
+  vips: string[];
+  single_domain: string;
+  primary_ingress_pop: string;
+  router_url?: string;
+  healthy_pops: number;
+  total_pops: number;
+  routing_policy?: string;
+  requests_by_pop?: Record<string, number>;
+}
+
+export interface ClusterPeerLag {
+  pop_id: string;
+  region: string;
+  url?: string;
+  status: 'healthy' | 'degraded' | 'unreachable' | string;
+  rtt_ms: number;
+  kv_lag_ms: number;
+  kv_pending_keys?: number;
+  hlc_drift_ms: number;
+  version_lag_ms: number;
+  version_parity: boolean;
+  missing_versions?: number;
+  last_sync_ms?: number;
+}
+
+export interface ClusterPopInfo {
+  pop_id: string;
+  name: string;
+  region: string;
+  coast?: 'east' | 'west' | string;
+  role: 'primary_ingress' | 'edge' | string;
+  status: 'healthy' | 'degraded' | 'unreachable' | string;
+  public_url?: string;
+  api_url?: string;
+  anycast_ips?: string[];
+  is_global_leader: boolean;
+  global_leader_pop?: string;
+  global_term: number;
+  intra_pop_leader?: string;
+  is_local_leader?: boolean;
+  local_term?: number;
+  lease_expires_at_ms?: number;
+  erlang_nodes: string[];
+  workerd_healthy: boolean;
+  active_workers: number;
+  replicated_versions: number;
+  kv_keys: number;
+  storage_backends: Record<string, string>;
+  lag_behind_leader_ms: number;
+  kv_lag_ms: number;
+  version_lag_ms: number;
+  hlc_drift_ms?: number;
+  peers: ClusterPeerLag[];
+}
+
+export interface RegionLagEntry {
+  from_pop: string;
+  from_region: string;
+  to_pop: string;
+  to_region: string;
+  rtt_ms: number;
+  kv_lag_ms: number;
+  version_lag_ms: number;
+  hlc_drift_ms: number;
+  version_parity: boolean;
+  missing_versions?: number;
+  status: 'healthy' | 'degraded' | 'unreachable' | string;
+}
+
+export interface ClustersResponse {
+  primary_ingress_pop: string;
+  single_domain: string;
+  anycast: AnycastSummary;
+  clusters: ClusterPopInfo[];
+  lag_matrix: RegionLagEntry[];
+  measured_at_ms?: number;
+}
+
+export interface ClusterDetailResponse {
+  cluster: ClusterPopInfo;
+  anycast?: AnycastSummary;
+  lag_from_pop: RegionLagEntry[];
+  lag_to_pop: RegionLagEntry[];
+  versions?: ReplicatedWorkerVersion[];
+}
+
 export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'info';

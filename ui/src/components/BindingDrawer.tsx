@@ -1,5 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Code2, Layers, Save, Terminal, X } from 'lucide-react';
+import {
+  Banner,
+  Button,
+  Dialog,
+  Input,
+  InputArea,
+  Select,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  CodeIcon,
+  FloppyDiskIcon,
+  StackIcon,
+  TerminalWindowIcon,
+  WarningCircleIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import type { CreateBindingRequest, CustomBinding, ProviderKind } from '../api/types';
 import {
   generateWorkerUsageSnippet,
@@ -51,24 +67,6 @@ const PROVIDER_PRESETS: Record<
   },
 };
 
-const SHIM_PLACEHOLDER = `// Optional custom workerd wrapped binding ES module (internal = true).
-// Leave empty to use the built-in zero-boilerplate Proxy shim ("workerd-operator:rpc-binding").
-export default function (innerEnv) {
-  const meta = innerEnv.meta;
-  return {
-    async call(method, ...args) {
-      const res = await innerEnv.rpc.fetch("http://erlang-rpc.internal/rpc/v1/binding/invoke", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...meta, method, args }),
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error?.message || "RPC error");
-      return data.result;
-    },
-  };
-}`;
-
 export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerProps) {
   const [name, setName] = useState('');
   const [bindingType, setBindingType] = useState('custom_service');
@@ -76,7 +74,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
   const [customProvider, setCustomProvider] = useState('');
   const [description, setDescription] = useState('');
   const [endpoint, setEndpoint] = useState('');
-  const [timeoutMs, setTimeoutMs] = useState(5000);
+  const [timeoutMs, setTimeoutMs] = useState('5000');
   const [methodsText, setMethodsText] = useState('ping, call');
   const [headersJson, setHeadersJson] = useState('{}');
   const [defaultConfigJson, setDefaultConfigJson] = useState('{\n  "mode": "rpc"\n}');
@@ -92,14 +90,12 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
     if (editing) {
       setName(editing.name);
       setBindingType(editing.binding_type);
-      const isKnown = ['echo', 'kv', 'pubsub', 'redis', 'http_service'].includes(
-        editing.provider_kind
-      );
+      const isKnown = ['echo', 'kv', 'pubsub', 'redis', 'http_service'].includes(editing.provider_kind);
       setProviderKind(isKnown ? editing.provider_kind : 'custom');
       setCustomProvider(isKnown ? '' : editing.provider_kind);
       setDescription(editing.description || '');
       setEndpoint(editing.endpoint || '');
-      setTimeoutMs(editing.timeout_ms || 5000);
+      setTimeoutMs(String(editing.timeout_ms || 5000));
       setMethodsText((editing.methods ?? []).join(', '));
       setHeadersJson(JSON.stringify(editing.headers ?? {}, null, 2));
       setDefaultConfigJson(JSON.stringify(editing.default_config ?? {}, null, 2));
@@ -113,7 +109,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
       setCustomProvider('');
       setDescription('Internal Kubernetes microservice exposed via Erlang RPC');
       setEndpoint('http://payments.default.svc.cluster.local:8080/rpc');
-      setTimeoutMs(5000);
+      setTimeoutMs('5000');
       setMethodsText('getQuote, charge, refund');
       setHeadersJson('{\n  "X-Caller": "workerd-operator"\n}');
       setDefaultConfigJson('{\n  "mode": "rpc"\n}');
@@ -171,8 +167,6 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
     [bindingType, effectiveProvider, parsedMethods, snippetVarName]
   );
 
-  if (!open) return null;
-
   const handleProviderSelect = (kind: string) => {
     setProviderKind(kind);
     const preset = PROVIDER_PRESETS[kind];
@@ -199,7 +193,7 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
       return;
     }
     if (!trimmedType) {
-      setError('Binding type (used in wrangler.toml `type = ...`) is required.');
+      setError('Binding type (used in wrangler.toml) is required.');
       return;
     }
 
@@ -251,206 +245,177 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
   const presetInfo = PROVIDER_PRESETS[providerKind];
 
   return (
-    <div className="overlay-backdrop" onClick={() => !submitting && onClose()}>
-      <form className="drawer" onSubmit={handleSubmit} onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div>
-            <h2 className="card-title">
-              <Layers size={17} color="#a78bfa" />
-              {editing ? `Edit CustomBinding: ${editing.name}` : 'Create Custom Binding'}
-            </h2>
-            <p className="card-subtitle">
-              Registers a <code className="mono">CustomBinding</code> CRD and syncs the provider into Erlang/OTP RPC
-            </p>
-          </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="drawer-body">
-          {error && (
-            <div
-              className="banner-warn"
-              style={{
-                background: 'var(--rose-soft)',
-                borderColor: 'rgba(244,63,94,0.35)',
-                color: '#fda4af',
-              }}
-            >
-              <span>{error}</span>
-            </div>
-          )}
-
-          <div className="form-row">
-            <div className="field">
-              <label className="field-label">Resource Name (K8s CRD)</label>
-              <input
-                className="input mono"
-                value={name}
-                disabled={Boolean(editing)}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="custom-redis"
-                required
-              />
-            </div>
-            <div className="field">
-              <label className="field-label">Binding Type (wrangler.toml)</label>
-              <input
-                className="input mono"
-                value={bindingType}
-                onChange={(e) => setBindingType(e.target.value)}
-                placeholder="custom_redis"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="form-row">
-            <div className="field">
-              <label className="field-label">Provider Kind</label>
-              <select
-                className="select mono"
-                value={providerKind}
-                onChange={(e) => handleProviderSelect(e.target.value)}
-              >
-                <option value="echo">echo — Built-in Erlang Echo</option>
-                <option value="kv">kv — Built-in Erlang ETS KV</option>
-                <option value="pubsub">pubsub — Built-in Erlang pg Pub/Sub</option>
-                <option value="redis">redis — RESP2 Redis Client</option>
-                <option value="http_service">http_service — HTTP / Webhook RPC</option>
-                <option value="custom">custom — Custom Provider Kind</option>
-              </select>
-            </div>
-
-            {providerKind === 'custom' ? (
-              <div className="field">
-                <label className="field-label">Custom Provider Name</label>
-                <input
-                  className="input mono"
-                  value={customProvider}
-                  onChange={(e) => setCustomProvider(e.target.value)}
-                  placeholder="postgres_rpc"
-                  required
-                />
+    <Dialog.Root open={open} onOpenChange={(next) => !submitting && !next && onClose()}>
+      <Dialog size="xl" className="max-h-[92vh] overflow-y-auto px-6 py-5">
+        <form onSubmit={handleSubmit} className="grid gap-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="grid gap-1">
+              <div className="flex items-center gap-2">
+                <span className="h-lh flex items-center text-kumo-brand">
+                  <StackIcon size={18} />
+                </span>
+                <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+                  {editing ? `Edit CustomBinding: ${editing.name}` : 'Create CustomBinding'}
+                </Dialog.Title>
               </div>
-            ) : (
-              <div className="field">
-                <label className="field-label">Timeout (ms)</label>
-                <input
-                  type="number"
-                  min={250}
-                  max={60000}
-                  className="input mono"
-                  value={timeoutMs}
-                  onChange={(e) => setTimeoutMs(Number(e.target.value))}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="field">
-            <label className="field-label">Description</label>
-            <input
-              className="input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What capability does this custom binding expose to Workers?"
+              <Dialog.Description className="text-sm text-kumo-subtle">
+                Registers a Kubernetes CustomBinding CRD and syncs the provider into Erlang/OTP RPC.
+              </Dialog.Description>
+            </div>
+            <Dialog.Close
+              aria-label="Close"
+              render={(props) => (
+                <Button {...props} variant="ghost" size="sm" shape="square" aria-label="Close" icon={<XIcon size={16} />} />
+              )}
             />
           </div>
 
-          <div className="form-row">
-            <div className="field">
-              <label className="field-label">
-                Backend Endpoint {providerKind === 'redis' || providerKind === 'http_service' ? '(required)' : '(optional)'}
-              </label>
-              <input
-                className="input mono"
-                value={endpoint}
-                onChange={(e) => setEndpoint(e.target.value)}
-                placeholder={presetInfo?.endpointPlaceholder || 'http://service:8080/rpc'}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label">Exposed Methods (comma-separated)</label>
-              <input
-                className="input mono"
-                value={methodsText}
-                onChange={(e) => setMethodsText(e.target.value)}
-                placeholder="get, set, del, incr"
-              />
-            </div>
+          {error && (
+            <Banner
+              variant="error"
+              size="sm"
+              icon={<WarningCircleIcon size={16} weight="fill" />}
+              title="Validation error"
+              description={error}
+            />
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Resource name (K8s CRD)"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={name}
+              disabled={Boolean(editing)}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="custom-redis"
+              required
+            />
+            <Input
+              label="Binding type (wrangler.toml)"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={bindingType}
+              onChange={(e) => setBindingType(e.target.value)}
+              placeholder="custom_redis"
+              required
+            />
           </div>
 
-          <div className="form-row">
-            <div className="field">
-              <label className="field-label">Default Config JSON (merged under worker config)</label>
-              <textarea
-                className="textarea mono"
-                rows={4}
-                value={defaultConfigJson}
-                onChange={(e) => setDefaultConfigJson(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label">HTTP Headers JSON (for http_service)</label>
-              <textarea
-                className="textarea mono"
-                rows={4}
-                value={headersJson}
-                onChange={(e) => setHeadersJson(e.target.value)}
-              />
-            </div>
-          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="Provider kind"
+              size="sm"
+              value={providerKind}
+              onValueChange={(v) => v && handleProviderSelect(v)}
+              items={{
+                echo: 'echo — Built-in Erlang Echo',
+                kv: 'kv — Built-in Erlang ETS KV',
+                pubsub: 'pubsub — Built-in Erlang pg Pub/Sub',
+                redis: 'redis — RESP2 Redis Client',
+                http_service: 'http_service — HTTP / Webhook RPC',
+                custom: 'custom — Custom Provider Kind',
+              }}
+            />
 
-          {/* Optional JS Wrapper Shim */}
-          <div className="field">
-            <div className="field-label">
-              <span className="flex-row">
-                <Code2 size={13} color="#38bdf8" />
-                Optional JS Wrapper Shim (<code className="mono">clientShim</code>)
-              </span>
-              <button
-                type="button"
-                className="btn btn-xs"
-                onClick={() => setShowShim((s) => !s)}
-              >
-                {showShim ? 'Hide Editor' : 'Customize JS Shim'}
-              </button>
-            </div>
-            {showShim && (
-              <CodeEditor
-                value={clientShim}
-                onChange={setClientShim}
-                minRows={8}
-                placeholder={SHIM_PLACEHOLDER}
+            {providerKind === 'custom' ? (
+              <Input
+                label="Custom provider name"
+                size="sm"
+                className="font-mono text-[0.9em]"
+                value={customProvider}
+                onChange={(e) => setCustomProvider(e.target.value)}
+                placeholder="postgres_rpc"
+                required
+              />
+            ) : (
+              <Input
+                label="Timeout (ms)"
+                type="number"
+                min={250}
+                max={60000}
+                size="sm"
+                className="font-mono text-[0.9em]"
+                value={timeoutMs}
+                onChange={(e) => setTimeoutMs(e.target.value)}
               />
             )}
           </div>
 
-          {/* Live Auto-Generated wrangler.toml Snippet */}
-          <div
-            style={{
-              background: 'var(--bg-input)',
-              border: '1px solid var(--accent-border)',
-              borderRadius: 12,
-              padding: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
-            <div className="flex-between" style={{ flexWrap: 'wrap' }}>
-              <div className="flex-row">
-                <Terminal size={14} color="#f6821f" />
-                <span style={{ fontWeight: 600, fontSize: 13 }}>
-                  Auto-Generated <code className="mono">wrangler.toml</code> Snippet
-                </span>
+          <Input
+            label="Description"
+            size="sm"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="What capability does this custom binding expose to Workers?"
+          />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label={`Backend endpoint ${providerKind === 'redis' || providerKind === 'http_service' ? '(required)' : '(optional)'}`}
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={endpoint}
+              onChange={(e) => setEndpoint(e.target.value)}
+              placeholder={presetInfo?.endpointPlaceholder || 'http://service:8080/rpc'}
+            />
+            <Input
+              label="Exposed methods (comma-separated)"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={methodsText}
+              onChange={(e) => setMethodsText(e.target.value)}
+              placeholder="get, set, del, incr"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <InputArea
+              label="Default config JSON"
+              rows={3}
+              className="font-mono text-[0.9em]"
+              value={defaultConfigJson}
+              onChange={(e) => setDefaultConfigJson(e.target.value)}
+            />
+            <InputArea
+              label="HTTP headers JSON"
+              rows={3}
+              className="font-mono text-[0.9em]"
+              value={headersJson}
+              onChange={(e) => setHeadersJson(e.target.value)}
+            />
+          </div>
+
+          {/* Optional JS Wrapper Shim */}
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <CodeIcon size={14} className="text-kumo-info" />
+                <Text size="sm" bold>
+                  Optional JS wrapper shim
+                </Text>
               </div>
-              <div className="flex-row">
-                <input
-                  className="input mono"
-                  style={{ width: 140, padding: '4px 8px', fontSize: 11.5 }}
+              <Button type="button" size="xs" variant="secondary" onClick={() => setShowShim((s) => !s)}>
+                {showShim ? 'Hide editor' : 'Customize JS shim'}
+              </Button>
+            </div>
+            {showShim && <CodeEditor value={clientShim} onChange={setClientShim} minRows={7} />}
+          </div>
+
+          {/* Live wrangler.toml snippet */}
+          <div className="grid gap-2.5 rounded-lg border border-kumo-line bg-kumo-elevated px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <TerminalWindowIcon size={15} className="text-kumo-brand" />
+                <Text size="sm" bold>
+                  Auto-generated <span className="font-mono text-[0.9em]">wrangler.toml</span> snippet
+                </Text>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="Env var name"
+                  size="xs"
+                  className="w-36 font-mono text-[0.9em]"
                   placeholder="env var name"
                   value={snippetVarName}
                   onChange={(e) => setSnippetVarName(e.target.value)}
@@ -459,30 +424,25 @@ export function BindingDrawer({ open, editing, onClose, onSave }: BindingDrawerP
               </div>
             </div>
 
-            <div className="code-block">
-              <pre>{wranglerSnippet}</pre>
-            </div>
+            <pre className="m-0 overflow-x-auto rounded-md border border-kumo-hairline bg-kumo-recessed px-3 py-2.5 font-mono text-xs text-kumo-default">
+              {wranglerSnippet}
+            </pre>
 
-            <div className="code-block">
-              <div className="code-block-header">
-                <span>Worker JS usage preview</span>
-                <CopyButton text={usageSnippet} />
-              </div>
-              <pre>{usageSnippet}</pre>
-            </div>
+            <pre className="m-0 overflow-x-auto rounded-md border border-kumo-hairline bg-kumo-recessed px-3 py-2.5 font-mono text-xs text-kumo-subtle">
+              {usageSnippet}
+            </pre>
           </div>
-        </div>
 
-        <div className="drawer-footer">
-          <button type="button" className="btn" disabled={submitting} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
-            <Save size={14} />
-            {submitting ? 'Saving...' : editing ? 'Update Binding' : 'Create Custom Binding'}
-          </button>
-        </div>
-      </form>
-    </div>
+          <div className="flex justify-end gap-2 border-t border-kumo-line pt-4">
+            <Button type="button" variant="secondary" disabled={submitting} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} icon={<FloppyDiskIcon size={14} />}>
+              {editing ? 'Update binding' : 'Create CustomBinding'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </Dialog.Root>
   );
 }

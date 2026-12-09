@@ -1,15 +1,31 @@
 import { useMemo, useState } from 'react';
 import {
-  Boxes,
-  ExternalLink,
-  KeyRound,
-  Play,
-  Plus,
-  Search,
-  Trash2,
-} from 'lucide-react';
+  Badge,
+  Button,
+  Dialog,
+  Empty,
+  Input,
+  LayerCard,
+  Table,
+  Tabs,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowUpRightIcon,
+  CubeIcon,
+  KeyIcon,
+  PlayIcon,
+  PlusIcon,
+  TrashIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import type { WorkerSummary } from '../api/types';
-import { formatRelativeTime, isStandardBindingType, shortVersion } from '../utils/format';
+import {
+  formatRelativeTime,
+  getBindingBadgeVariant,
+  isStandardBindingType,
+  shortVersion,
+} from '../utils/format';
 import { CopyButton } from './CopyButton';
 
 interface WorkersPageProps {
@@ -59,277 +75,257 @@ export function WorkersPage({
   };
 
   return (
-    <>
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title">
-              <Boxes size={16} color="#f6821f" />
-              Workers ({workers.length})
-            </h2>
-            <p className="card-subtitle">
-              Manage deployed cloudflare/workerd pods, bindings, secrets, and live endpoints
-            </p>
+    <div className="grid gap-6">
+      <LayerCard>
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+          <div className="grid gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="h-lh flex items-center text-kumo-brand">
+                <CubeIcon size={18} />
+              </span>
+              <Text as="h2" variant="heading">
+                Workers ({workers.length})
+              </Text>
+            </div>
+            <Text variant="secondary" size="sm">
+              Manage deployed cloudflare/workerd pods, bindings, secrets, and Anycast endpoints.
+            </Text>
           </div>
-          <div className="flex-row" style={{ flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', minWidth: 220 }}>
-              <Search
-                size={14}
-                style={{
-                  position: 'absolute',
-                  left: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)',
-                }}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Input
+              aria-label="Filter workers"
+              size="sm"
+              className="w-56"
+              placeholder="Filter by name or binding..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+
+            <Tabs
+              variant="segmented"
+              size="sm"
+              value={phaseFilter}
+              onValueChange={(v) => setPhaseFilter(v as 'all' | 'Ready' | 'Deploying' | 'Failed')}
+              tabs={[
+                { value: 'all', label: 'All' },
+                { value: 'Ready', label: 'Ready' },
+                { value: 'Deploying', label: 'Deploying' },
+                { value: 'Failed', label: 'Failed' },
+              ]}
+            />
+
+            <Button size="sm" variant="primary" icon={<PlusIcon size={14} />} onClick={onOpenDeployDrawer}>
+              Deploy Worker
+            </Button>
+          </div>
+        </LayerCard.Secondary>
+
+        <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+          {loading && workers.length === 0 ? (
+            <div className="px-5 py-10 text-center">
+              <Text variant="secondary">Loading Workers...</Text>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="px-5 py-10">
+              <Empty
+                icon={<CubeIcon size={40} className="text-kumo-inactive" />}
+                title={workers.length === 0 ? 'No Workers deployed yet' : 'No Workers match your filter'}
+                description={
+                  workers.length === 0
+                    ? 'Write or upload an ES Module Worker directly from the browser, or deploy via wrangler deploy.'
+                    : 'Try clearing the search query or switching status filter.'
+                }
+                contents={
+                  workers.length === 0 ? (
+                    <Button variant="primary" icon={<PlusIcon size={14} />} onClick={onOpenDeployDrawer}>
+                      Deploy first Worker
+                    </Button>
+                  ) : undefined
+                }
               />
-              <input
-                type="text"
-                className="input"
-                style={{ paddingLeft: 32 }}
-                placeholder="Filter by name or binding..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
             </div>
-
-            <div className="pill-tabs">
-              {(['all', 'Ready', 'Deploying', 'Failed'] as const).map((phase) => (
-                <button
-                  key={phase}
-                  type="button"
-                  className={`pill-tab ${phaseFilter === phase ? 'active' : ''}`}
-                  onClick={() => setPhaseFilter(phase)}
-                >
-                  {phase === 'all' ? 'All' : phase}
-                </button>
-              ))}
-            </div>
-
-            <button type="button" className="btn btn-primary" onClick={onOpenDeployDrawer}>
-              <Plus size={15} />
-              Upload / Deploy Worker
-            </button>
-          </div>
-        </div>
-
-        {loading && workers.length === 0 ? (
-          <div className="empty-state">
-            <span className="text-sm">Loading Workers...</span>
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="empty-state">
-            <Boxes size={28} color="#64748b" />
-            <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-              {workers.length === 0 ? 'No Workers deployed yet' : 'No Workers match your filter'}
-            </div>
-            <p className="text-sm text-muted" style={{ maxWidth: 420, margin: 0 }}>
-              {workers.length === 0
-                ? 'Write or upload an ES Module Worker directly from the browser, or deploy via `wrangler deploy`.'
-                : 'Try clearing the search query or switching status filter.'}
-            </p>
-            {workers.length === 0 && (
-              <button type="button" className="btn btn-primary" onClick={onOpenDeployDrawer}>
-                <Plus size={15} /> Deploy First Worker
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Worker</th>
-                  <th>Status</th>
-                  <th>Version</th>
-                  <th>Compat Date</th>
-                  <th>Bindings</th>
-                  <th>Endpoint</th>
-                  <th>Updated</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
+          ) : (
+            <Table>
+              <Table.Header>
+                <Table.Row>
+                  <Table.Head>Worker</Table.Head>
+                  <Table.Head>Status</Table.Head>
+                  <Table.Head>Version</Table.Head>
+                  <Table.Head>Compat date</Table.Head>
+                  <Table.Head>Bindings</Table.Head>
+                  <Table.Head>Endpoint</Table.Head>
+                  <Table.Head>Updated</Table.Head>
+                  <Table.Head className="text-right">Actions</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
                 {filtered.map((w) => {
                   const endpoint = w.public_url || `/w/${w.name}`;
-                  const customCount = (w.bindings ?? []).filter(
-                    (b) => !isStandardBindingType(b.type)
-                  ).length;
                   const secretCount = w.secret_names?.length ?? 0;
 
                   return (
-                    <tr
+                    <Table.Row
                       key={w.name}
-                      className="clickable"
+                      className="cursor-pointer hover:bg-kumo-tint"
                       onClick={() => onSelectWorker(w.name)}
                     >
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <div className="flex-row">
-                          <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                            {w.name}
-                          </span>
-                          <span className="badge badge-slate mono">
+                      <Table.Cell className="whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-kumo-strong">{w.name}</span>
+                          <Badge variant="secondary" className="font-mono text-[11px]">
                             {(w.format || 'esm').toUpperCase()}
-                          </span>
+                          </Badge>
                         </div>
-                        <div className="text-xs text-muted mono">
-                          {w.namespace || 'default'} • {w.main_module || 'index.js'}
+                        <div className="font-mono text-xs text-kumo-subtle">
+                          {w.namespace || 'default'} · {w.main_module || 'index.js'}
                         </div>
-                      </td>
+                      </Table.Cell>
 
-                      <td>
-                        <span
-                          className={`badge ${
+                      <Table.Cell className="whitespace-nowrap">
+                        <Badge
+                          variant={
                             w.phase === 'Ready'
-                              ? 'badge-green'
+                              ? 'success'
                               : w.phase === 'Failed'
-                                ? 'badge-red'
-                                : 'badge-amber'
-                          }`}
+                                ? 'error'
+                                : 'warning'
+                          }
                         >
-                          <span
-                            className={`dot ${
-                              w.phase === 'Ready'
-                                ? 'dot-green'
-                                : w.phase === 'Failed'
-                                  ? 'dot-red'
-                                  : 'dot-amber dot-pulse'
-                            }`}
-                          />
                           {w.phase || 'Pending'} ({w.ready_replicas ?? 0}/{w.replicas ?? 1})
-                        </span>
-                      </td>
+                        </Badge>
+                      </Table.Cell>
 
-                      <td className="mono text-xs text-secondary" title={w.active_version_id}>
+                      <Table.Cell className="font-mono text-xs text-kumo-subtle" title={w.active_version_id}>
                         {shortVersion(w.active_version_id)}
-                      </td>
+                      </Table.Cell>
 
-                      <td className="mono text-xs text-secondary">
+                      <Table.Cell className="font-mono text-xs text-kumo-subtle">
                         {w.compatibility_date || '—'}
-                      </td>
+                      </Table.Cell>
 
-                      <td>
-                        <div className="flex-wrap">
+                      <Table.Cell>
+                        <div className="flex flex-wrap gap-1">
                           {(w.bindings ?? []).slice(0, 3).map((b) => (
-                            <span
+                            <Badge
                               key={`${b.name}-${b.type}`}
-                              className={`badge mono ${
+                              variant={
                                 !isStandardBindingType(b.type)
-                                  ? 'badge-purple'
-                                  : b.type === 'secret_text'
-                                    ? 'badge-amber'
-                                    : 'badge-slate'
-                              }`}
-                              title={`${b.name}: ${b.type}`}
+                                  ? 'purple'
+                                  : getBindingBadgeVariant(b.type)
+                              }
+                              className="font-mono text-[11px]"
                             >
                               {b.name}
-                            </span>
+                            </Badge>
                           ))}
                           {(w.bindings?.length ?? 0) > 3 && (
-                            <span className="badge badge-slate">
-                              +{w.bindings.length - 3}
-                            </span>
+                            <Badge variant="secondary">+{(w.bindings?.length ?? 0) - 3}</Badge>
                           )}
                           {secretCount > 0 && (
-                            <span className="badge badge-amber" title={`${secretCount} secret(s)`}>
-                              <KeyRound size={10} /> {secretCount}
-                            </span>
+                            <Badge variant="warning">
+                              <span className="inline-flex items-center gap-1" title={`${secretCount} secret(s)`}>
+                                <KeyIcon size={11} /> {secretCount}
+                              </span>
+                            </Badge>
                           )}
-                          {customCount === 0 && (w.bindings?.length ?? 0) === 0 && (
-                            <span className="text-xs text-muted">None</span>
+                          {(w.bindings?.length ?? 0) === 0 && secretCount === 0 && (
+                            <Text variant="secondary" size="xs">
+                              None
+                            </Text>
                           )}
                         </div>
-                      </td>
+                      </Table.Cell>
 
-                      <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
-                        <div className="flex-row" style={{ gap: 6 }}>
+                      <Table.Cell onClick={(e) => e.stopPropagation()} className="whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
                           <a
                             href={endpoint}
                             target="_blank"
                             rel="noreferrer"
-                            className="mono text-xs flex-row"
-                            style={{ gap: 4, whiteSpace: 'nowrap' }}
+                            className="inline-flex items-center gap-1 font-mono text-xs text-kumo-link hover:underline"
                           >
                             /w/{w.name}
-                            <ExternalLink size={11} />
+                            <ArrowUpRightIcon size={11} />
                           </a>
-                          <CopyButton text={endpoint} label="" size="xs" />
+                          <CopyButton text={endpoint} label="" size="xs" variant="ghost" />
                         </div>
-                      </td>
+                      </Table.Cell>
 
-                      <td className="text-xs text-secondary" title={w.updated_at}>
+                      <Table.Cell className="whitespace-nowrap text-xs text-kumo-subtle" title={w.updated_at}>
                         {formatRelativeTime(w.updated_at)}
-                      </td>
+                      </Table.Cell>
 
-                      <td
-                        style={{ textAlign: 'right' }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn btn-xs"
-                            title="Open Invoke Playground"
+                      <Table.Cell className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            icon={<PlayIcon size={12} />}
                             onClick={() => onSelectWorker(w.name, 'invoke')}
                           >
-                            <Play size={12} color="#f6821f" />
                             Invoke
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-danger"
-                            title="Delete Worker"
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary-destructive"
+                            shape="square"
+                            aria-label={`Delete ${w.name}`}
+                            icon={<TrashIcon size={13} />}
                             onClick={() => setConfirmDelete(w.name)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          />
                         </div>
-                      </td>
-                    </tr>
+                      </Table.Cell>
+                    </Table.Row>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+              </Table.Body>
+            </Table>
+          )}
+        </LayerCard.Primary>
+      </LayerCard>
 
-      {/* Delete confirmation modal */}
-      {confirmDelete && (
-        <div className="modal-center" onClick={() => !deleting && setConfirmDelete(null)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header">
-              <h3 className="card-title">Delete Worker</h3>
+      {/* Always-mounted Delete Confirmation Dialog (kumo-design rule) */}
+      <Dialog.Root
+        open={Boolean(confirmDelete)}
+        onOpenChange={(next) => !deleting && !next && setConfirmDelete(null)}
+      >
+        <Dialog size="base" className="px-6 py-5">
+          <div className="grid gap-4">
+            <div className="flex items-start justify-between gap-3">
+              <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+                Delete Worker
+              </Dialog.Title>
+              <Dialog.Close
+                aria-label="Close"
+                render={(props) => (
+                  <Button {...props} variant="ghost" size="xs" shape="square" aria-label="Close" icon={<XIcon size={14} />} />
+                )}
+              />
             </div>
-            <div className="card-body">
-              <p style={{ marginTop: 0 }}>
-                Are you sure you want to delete Worker{' '}
-                <code className="badge badge-orange mono">{confirmDelete}</code>? This will remove
-                its Kubernetes Deployment, Service, bundle ConfigMap, and Erlang RPC route.
-              </p>
-              <div className="flex-row" style={{ justifyContent: 'flex-end', marginTop: 18 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={deleting}
-                  onClick={() => setConfirmDelete(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={deleting}
-                  onClick={handleConfirmDelete}
-                >
-                  <Trash2 size={14} />
-                  {deleting ? 'Deleting...' : 'Delete Worker'}
-                </button>
-              </div>
+            <Dialog.Description className="text-sm text-kumo-subtle">
+              Are you sure you want to delete{' '}
+              <span className="font-mono text-[0.9em] font-medium text-kumo-strong">
+                {confirmDelete}
+              </span>
+              ? This removes its Kubernetes Deployment, Service, bundle ConfigMap, and Erlang RPC route.
+            </Dialog.Description>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" disabled={deleting} onClick={() => setConfirmDelete(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                loading={deleting}
+                icon={<TrashIcon size={14} />}
+                onClick={() => void handleConfirmDelete()}
+              >
+                Delete Worker
+              </Button>
             </div>
           </div>
-        </div>
-      )}
-    </>
+        </Dialog>
+      </Dialog.Root>
+    </div>
   );
 }

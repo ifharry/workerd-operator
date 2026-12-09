@@ -1,5 +1,23 @@
 import { useState } from 'react';
-import { Clock, Database, Layers, Plus, Rocket, Trash2, X } from 'lucide-react';
+import {
+  Badge,
+  Banner,
+  Button,
+  Dialog,
+  Input,
+  Select,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ClockIcon,
+  DatabaseIcon,
+  PlusIcon,
+  RocketLaunchIcon,
+  StackIcon,
+  TrashIcon,
+  WarningCircleIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import type { CreateWorkerRequest, CustomBinding, WorkerBinding } from '../api/types';
 import { NATIVE_BINDING_CATALOG } from '../utils/format';
 import { CodeEditor } from './CodeEditor';
@@ -228,7 +246,7 @@ export function DeployWorkerDrawer({
   const [name, setName] = useState('my-edge-worker');
   const [mainModule, setMainModule] = useState('index.js');
   const [compatibilityDate, setCompatibilityDate] = useState('2026-10-01');
-  const [replicas, setReplicas] = useState(1);
+  const [replicas, setReplicas] = useState('1');
   const [cronsText, setCronsText] = useState('');
   const [code, setCode] = useState(TEMPLATES.custom.code);
   const [nativeBindingType, setNativeBindingType] = useState('kv_namespace');
@@ -239,7 +257,10 @@ export function DeployWorkerDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!open) return null;
+  const selectableNativeTypes = NATIVE_BINDING_CATALOG.filter((m) => m.type !== 'secret_text');
+  const nativeSelectItems = Object.fromEntries(
+    selectableNativeTypes.map((m) => [m.type, `${m.label} (${m.type})`])
+  );
 
   const addNativeBinding = (typeToAdd: string) => {
     setNativeDrafts((prev) => [
@@ -329,105 +350,98 @@ export function DeployWorkerDrawer({
     }
   };
 
-  const selectableNativeTypes = NATIVE_BINDING_CATALOG.filter((m) => m.type !== 'secret_text');
-
   return (
-    <div className="overlay-backdrop" onClick={() => !submitting && onClose()}>
-      <form className="drawer" onSubmit={handleSubmit} onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div>
-            <h2 className="card-title">
-              <Rocket size={17} color="#f6821f" />
-              Deploy / Upload Worker
-            </h2>
-            <p className="card-subtitle">
-              Deploy a Cloudflare Worker with all native bindings, Cron Triggers, &amp; Erlang Custom Bindings
-            </p>
-          </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="drawer-body">
-          {error && (
-            <div
-              className="banner-warn"
-              style={{
-                background: 'var(--rose-soft)',
-                borderColor: 'rgba(244,63,94,0.35)',
-                color: '#fda4af',
-              }}
-            >
-              <span>{error}</span>
+    <Dialog.Root open={open} onOpenChange={(next) => !submitting && !next && onClose()}>
+      <Dialog size="xl" className="max-h-[92vh] overflow-y-auto px-6 py-5">
+        <form onSubmit={handleSubmit} className="grid gap-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="grid gap-1">
+              <div className="flex items-center gap-2">
+                <span className="h-lh flex items-center text-kumo-brand">
+                  <RocketLaunchIcon size={18} />
+                </span>
+                <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+                  Deploy or upload Worker
+                </Dialog.Title>
+              </div>
+              <Dialog.Description className="text-sm text-kumo-subtle">
+                Deploy an ES Module Cloudflare Worker with all 16+ native bindings, Cron Triggers, and Erlang Custom Bindings.
+              </Dialog.Description>
             </div>
+            <Dialog.Close
+              aria-label="Close"
+              render={(props) => (
+                <Button {...props} variant="ghost" size="sm" shape="square" aria-label="Close" icon={<XIcon size={16} />} />
+              )}
+            />
+          </div>
+
+          {error && (
+            <Banner
+              variant="error"
+              size="sm"
+              icon={<WarningCircleIcon size={16} weight="fill" />}
+              title="Deployment validation error"
+              description={error}
+            />
           )}
 
-          <div className="form-row-3">
-            <div className="field">
-              <label className="field-label">Worker Name</label>
-              <input
-                className="input mono"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="hello-worker"
-                required
-              />
-            </div>
-            <div className="field">
-              <label className="field-label">Main Module</label>
-              <input
-                className="input mono"
-                value={mainModule}
-                onChange={(e) => setMainModule(e.target.value)}
-                placeholder="index.js"
-              />
-            </div>
-            <div className="form-row" style={{ gap: 8 }}>
-              <div className="field">
-                <label className="field-label">Compat Date</label>
-                <input
-                  className="input mono"
-                  value={compatibilityDate}
-                  onChange={(e) => setCompatibilityDate(e.target.value)}
-                  placeholder="2026-10-01"
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Replicas</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  className="input mono"
-                  value={replicas}
-                  onChange={(e) => setReplicas(Number(e.target.value))}
-                />
-              </div>
-            </div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Input
+              label="Worker name"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="hello-worker"
+              required
+            />
+            <Input
+              label="Main module"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={mainModule}
+              onChange={(e) => setMainModule(e.target.value)}
+              placeholder="index.js"
+            />
+            <Input
+              label="Compat date"
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={compatibilityDate}
+              onChange={(e) => setCompatibilityDate(e.target.value)}
+              placeholder="2026-10-01"
+            />
+            <Input
+              label="Replicas"
+              type="number"
+              min={1}
+              max={20}
+              size="sm"
+              className="font-mono text-[0.9em]"
+              value={replicas}
+              onChange={(e) => setReplicas(e.target.value)}
+            />
           </div>
 
-          {/* Starter Templates & Code Editor */}
-          <div className="field">
-            <div className="field-label">
-              <span>Worker ES Module Source</span>
-              <div className="flex-row" style={{ gap: 6 }}>
+          {/* Templates + Code Editor */}
+          <div className="grid gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Text size="sm" bold>
+                Worker ES Module source
+              </Text>
+              <div className="flex flex-wrap gap-1.5">
                 {Object.entries(TEMPLATES).map(([k, tpl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className="btn btn-xs"
-                    onClick={() => setCode(tpl.code)}
-                  >
+                  <Button key={k} type="button" size="xs" variant="secondary" onClick={() => setCode(tpl.code)}>
                     {tpl.label}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
             <CodeEditor
               value={code}
               onChange={setCode}
-              minRows={11}
+              minRows={10}
               allowFileUpload
               onFileLoaded={(filename) => {
                 setMainModule(filename);
@@ -442,63 +456,60 @@ export function DeployWorkerDrawer({
             />
           </div>
 
-          {/* All Native Cloudflare Bindings */}
-          <div className="field">
-            <div className="field-label" style={{ flexWrap: 'wrap' }}>
-              <span className="flex-row">
-                <Database size={13} color="#38bdf8" />
-                Native Cloudflare Bindings (KV, DO, R2, D1, Queue, Service, RateLimit, Assets, ...)
-              </span>
-              <div className="flex-row" style={{ gap: 6 }}>
-                <select
-                  className="select mono"
-                  style={{ width: 195, padding: '3px 8px', fontSize: 11.5 }}
+          {/* Native Bindings */}
+          <div className="grid gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="h-lh flex items-center text-kumo-info">
+                  <DatabaseIcon size={15} />
+                </span>
+                <Text size="sm" bold>
+                  Native Cloudflare bindings
+                </Text>
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  aria-label="Select native binding type"
+                  size="sm"
+                  className="w-60"
                   value={nativeBindingType}
-                  onChange={(e) => setNativeBindingType(e.target.value)}
-                >
-                  {selectableNativeTypes.map((m) => (
-                    <option key={m.type} value={m.type}>
-                      {m.label} ({m.type})
-                    </option>
-                  ))}
-                </select>
-                <button
+                  onValueChange={(v) => setNativeBindingType(v ?? 'kv_namespace')}
+                  items={nativeSelectItems}
+                />
+                <Button
                   type="button"
-                  className="btn btn-xs"
+                  size="sm"
+                  variant="secondary"
+                  icon={<PlusIcon size={13} />}
                   onClick={() => addNativeBinding(nativeBindingType)}
                 >
-                  <Plus size={12} /> Add
-                </button>
+                  Add
+                </Button>
               </div>
             </div>
 
             {nativeDrafts.length === 0 ? (
-              <div className="text-xs text-muted">No native bindings added yet.</div>
+              <Text variant="secondary" size="xs">
+                No native bindings added yet.
+              </Text>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="grid gap-2">
                 {nativeDrafts.map((row) => {
                   const needsSecondary = ['durable_object_namespace', 'd1', 'service', 'ratelimit', 'r2_bucket', 'crypto_key'].includes(row.type);
                   const needsExtra = ['service', 'hyperdrive', 'durable_object_namespace', 'crypto_key'].includes(row.type);
                   return (
                     <div
                       key={row.id}
-                      style={{
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: 8,
-                        padding: 9,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      }}
+                      className="grid gap-2 rounded-lg border border-kumo-line bg-kumo-elevated px-3 py-2.5"
                     >
-                      <div className="flex-row">
-                        <span className="badge badge-blue mono" style={{ flexShrink: 0 }}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="blue" className="shrink-0 font-mono text-[11px]">
                           {row.type}
-                        </span>
-                        <input
-                          className="input mono"
-                          style={{ flex: 0.7 }}
+                        </Badge>
+                        <Input
+                          aria-label="Binding env name"
+                          size="sm"
+                          className="w-36 font-mono text-[0.9em]"
                           placeholder="ENV_NAME"
                           value={row.name}
                           onChange={(e) =>
@@ -507,31 +518,37 @@ export function DeployWorkerDrawer({
                             )
                           }
                         />
-                        <input
-                          className="input mono"
-                          style={{ flex: 1.2 }}
-                          placeholder={primaryPlaceholder(row.type)}
-                          value={row.primary}
-                          onChange={(e) =>
-                            setNativeDrafts((prev) =>
-                              prev.map((r) => (r.id === row.id ? { ...r, primary: e.target.value } : r))
-                            )
-                          }
-                        />
-                        <button
+                        <div className="min-w-[160px] flex-1">
+                          <Input
+                            aria-label="Binding value"
+                            size="sm"
+                            className="font-mono text-[0.9em]"
+                            placeholder={primaryPlaceholder(row.type)}
+                            value={row.primary}
+                            onChange={(e) =>
+                              setNativeDrafts((prev) =>
+                                prev.map((r) => (r.id === row.id ? { ...r, primary: e.target.value } : r))
+                              )
+                            }
+                          />
+                        </div>
+                        <Button
                           type="button"
-                          className="btn btn-xs btn-ghost"
+                          size="xs"
+                          variant="ghost"
+                          shape="square"
+                          aria-label="Remove binding"
+                          icon={<TrashIcon size={13} />}
                           onClick={() => setNativeDrafts((prev) => prev.filter((r) => r.id !== row.id))}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        />
                       </div>
                       {(needsSecondary || needsExtra) && (
-                        <div className="form-row" style={{ gap: 6 }}>
+                        <div className="grid gap-2 sm:grid-cols-2">
                           {needsSecondary && (
-                            <input
-                              className="input mono"
-                              style={{ fontSize: 11.5, padding: '5px 9px' }}
+                            <Input
+                              aria-label="Secondary option"
+                              size="xs"
+                              className="font-mono text-[0.9em]"
                               placeholder={
                                 row.type === 'service'
                                   ? 'Entrypoint (optional)'
@@ -554,9 +571,10 @@ export function DeployWorkerDrawer({
                             />
                           )}
                           {needsExtra && (
-                            <input
-                              className="input mono"
-                              style={{ fontSize: 11.5, padding: '5px 9px' }}
+                            <Input
+                              aria-label="Extra JSON config"
+                              size="xs"
+                              className="font-mono text-[0.9em]"
                               placeholder={
                                 row.type === 'service'
                                   ? 'Props JSON (e.g. {"tier":"pro"})'
@@ -582,76 +600,75 @@ export function DeployWorkerDrawer({
           </div>
 
           {/* Cron Triggers */}
-          <div className="field">
-            <label className="field-label">
-              <span className="flex-row">
-                <Clock size={13} color="#f59e0b" />
-                Cron Triggers (optional, comma-separated 5-field expressions)
+          <div className="grid gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <span className="h-lh flex items-center text-kumo-warning">
+                <ClockIcon size={15} />
               </span>
-            </label>
-            <input
-              className="input mono"
+              <Text size="sm" bold>
+                Cron triggers (optional, comma-separated 5-field expressions)
+              </Text>
+            </div>
+            <Input
+              aria-label="Cron triggers"
+              size="sm"
+              className="font-mono text-[0.9em]"
               value={cronsText}
               onChange={(e) => setCronsText(e.target.value)}
               placeholder="*/5 * * * *, 0 * * * *"
             />
           </div>
 
-          {/* Attach Custom Bindings */}
-          <div className="field">
-            <div className="field-label">
-              <span className="flex-row">
-                <Layers size={13} color="#a78bfa" />
-                Attach Registered Custom Bindings (Erlang RPC)
-              </span>
-              <button type="button" className="btn btn-xs" onClick={() => addCustomBinding()}>
-                <Plus size={12} /> Attach Binding
-              </button>
+          {/* Custom Bindings */}
+          <div className="grid gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="h-lh flex items-center text-kumo-subtle">
+                  <StackIcon size={15} />
+                </span>
+                <Text size="sm" bold>
+                  Attach Erlang custom bindings
+                </Text>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                icon={<PlusIcon size={12} />}
+                onClick={() => addCustomBinding()}
+              >
+                Attach binding
+              </Button>
             </div>
 
             {availableBindings.length > 0 && (
-              <div className="flex-wrap" style={{ marginBottom: 6 }}>
-                <span className="text-xs text-muted" style={{ alignSelf: 'center' }}>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Text variant="secondary" size="xs">
                   Quick add:
-                </span>
+                </Text>
                 {availableBindings.map((b) => (
-                  <button
-                    key={b.name}
-                    type="button"
-                    className="method-chip"
-                    onClick={() => addCustomBinding(b)}
-                  >
-                    + {b.binding_type} ({b.provider_kind})
-                  </button>
+                  <Button key={b.name} type="button" size="xs" variant="outline" onClick={() => addCustomBinding(b)}>
+                    <span className="font-mono text-[11px]">
+                      + {b.binding_type} ({b.provider_kind})
+                    </span>
+                  </Button>
                 ))}
               </div>
             )}
 
-            {customBindings.length === 0 ? (
-              <div className="text-xs text-muted">
-                No Custom Bindings attached yet. Click any binding chip above to expose it on{' '}
-                <code className="mono">env.&lt;NAME&gt;</code>.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {customBindings.length > 0 && (
+              <div className="grid gap-2">
                 {customBindings.map((cb) => (
                   <div
                     key={cb.id}
-                    style={{
-                      background: 'var(--bg-input)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 8,
-                      padding: 10,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                    }}
+                    className="grid gap-2 rounded-lg border border-kumo-line bg-kumo-elevated px-3 py-2.5"
                   >
-                    <div className="flex-row">
-                      <input
-                        className="input mono"
-                        style={{ flex: 0.9 }}
-                        placeholder="env var (e.g. ECHO)"
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        aria-label="Custom binding env var"
+                        size="sm"
+                        className="w-36 font-mono text-[0.9em]"
+                        placeholder="ECHO"
                         value={cb.varName}
                         onChange={(e) =>
                           setCustomBindings((prev) =>
@@ -659,46 +676,42 @@ export function DeployWorkerDrawer({
                           )
                         }
                       />
-                      <select
-                        className="select mono"
-                        style={{ flex: 1.1 }}
+                      <Select
+                        aria-label="Custom binding type"
+                        size="sm"
+                        className="flex-1"
                         value={cb.bindingType}
-                        onChange={(e) =>
+                        onValueChange={(v) =>
                           setCustomBindings((prev) =>
-                            prev.map((x) =>
-                              x.id === cb.id ? { ...x, bindingType: e.target.value } : x
-                            )
+                            prev.map((x) => (x.id === cb.id ? { ...x, bindingType: v ?? cb.bindingType } : x))
                           )
                         }
-                      >
-                        {availableBindings.map((ab) => (
-                          <option key={ab.name} value={ab.binding_type}>
-                            {ab.binding_type} ({ab.provider_kind})
-                          </option>
-                        ))}
-                        {!availableBindings.some((ab) => ab.binding_type === cb.bindingType) && (
-                          <option value={cb.bindingType}>{cb.bindingType}</option>
-                        )}
-                      </select>
-                      <button
+                        items={Object.fromEntries([
+                          ...availableBindings.map((ab) => [ab.binding_type, `${ab.binding_type} (${ab.provider_kind})`]),
+                          ...(availableBindings.some((ab) => ab.binding_type === cb.bindingType)
+                            ? []
+                            : [[cb.bindingType, cb.bindingType]]),
+                        ])}
+                      />
+                      <Button
                         type="button"
-                        className="btn btn-xs btn-ghost"
-                        onClick={() =>
-                          setCustomBindings((prev) => prev.filter((x) => x.id !== cb.id))
-                        }
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                        size="xs"
+                        variant="ghost"
+                        shape="square"
+                        aria-label="Remove custom binding"
+                        icon={<TrashIcon size={13} />}
+                        onClick={() => setCustomBindings((prev) => prev.filter((x) => x.id !== cb.id))}
+                      />
                     </div>
-                    <input
-                      className="input mono"
-                      placeholder='Config JSON, e.g. {"prefix": "demo:"}'
+                    <Input
+                      aria-label="Custom binding config JSON"
+                      size="xs"
+                      className="font-mono text-[0.9em]"
+                      placeholder='{"prefix": "demo:"}'
                       value={cb.configText}
                       onChange={(e) =>
                         setCustomBindings((prev) =>
-                          prev.map((x) =>
-                            x.id === cb.id ? { ...x, configText: e.target.value } : x
-                          )
+                          prev.map((x) => (x.id === cb.id ? { ...x, configText: e.target.value } : x))
                         )
                       }
                     />
@@ -707,18 +720,17 @@ export function DeployWorkerDrawer({
               </div>
             )}
           </div>
-        </div>
 
-        <div className="drawer-footer">
-          <button type="button" className="btn" disabled={submitting} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
-            <Rocket size={14} />
-            {submitting ? 'Deploying...' : 'Deploy Worker'}
-          </button>
-        </div>
-      </form>
-    </div>
+          <div className="flex justify-end gap-2 border-t border-kumo-line pt-4">
+            <Button type="button" variant="secondary" disabled={submitting} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={submitting} icon={<RocketLaunchIcon size={14} />}>
+              Deploy Worker
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </Dialog.Root>
   );
 }

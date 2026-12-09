@@ -1,19 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  Code2,
-  ExternalLink,
-  KeyRound,
-  Layers,
-  Pause,
-  Play,
-  Plus,
-  Radio,
-  RefreshCw,
-  Rocket,
-  Send,
-  Trash2,
-} from 'lucide-react';
+  Badge,
+  Button,
+  Empty,
+  Input,
+  InputArea,
+  LayerCard,
+  Select,
+  Surface,
+  Table,
+  Tabs,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  ArrowsClockwiseIcon,
+  BroadcastIcon,
+  CodeIcon,
+  KeyIcon,
+  PaperPlaneRightIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RocketLaunchIcon,
+  StackIcon,
+  TrashIcon,
+} from '@phosphor-icons/react';
 import { api, isDemoMode } from '../api/client';
 import { mockApi } from '../api/mock';
 import type {
@@ -25,7 +38,7 @@ import {
   buildCurlCommand,
   formatRelativeTime,
   formatTimeHms,
-  getBindingBadgeClass,
+  getBindingBadgeVariant,
   isStandardBindingType,
   shortVersion,
   summarizeBindingConfig,
@@ -50,6 +63,13 @@ interface HeaderRow {
   value: string;
 }
 
+const REGION_OPTIONS: Record<string, string> = {
+  auto: 'Auto (Anycast nearest)',
+  'us-east': 'us-east (East Coast Primary)',
+  'us-west': 'us-west (West Coast Edge)',
+  'eu-west': 'eu-west (EU West Edge)',
+};
+
 export function WorkerDetailPage({
   workerName,
   initialTab = 'invoke',
@@ -67,6 +87,7 @@ export function WorkerDetailPage({
   // Invoke Playground state
   const [method, setMethod] = useState('GET');
   const [path, setPath] = useState('/');
+  const [clientRegion, setClientRegion] = useState('auto');
   const [reqSubTab, setReqSubTab] = useState<'headers' | 'body' | 'curl'>('headers');
   const [headers, setHeaders] = useState<HeaderRow[]>([
     { id: 'h1', key: 'Accept', value: 'application/json' },
@@ -129,7 +150,6 @@ export function WorkerDetailPage({
     void fetchDetail();
   }, [fetchDetail]);
 
-  // Live SSE logs subscription when Logs tab is active
   useEffect(() => {
     if (tab !== 'logs') return;
     let active = true;
@@ -140,9 +160,7 @@ export function WorkerDetailPage({
       .then((history) => {
         if (active) setLogs(history);
       })
-      .catch(() => {
-        // ignore initial history error if stream connects
-      });
+      .catch(() => {});
 
     const unsub = api.subscribeLogs(
       workerName,
@@ -166,8 +184,11 @@ export function WorkerDetailPage({
     for (const h of headers) {
       if (h.key.trim()) map[h.key.trim()] = h.value;
     }
+    if (clientRegion !== 'auto') {
+      map['X-Client-Region'] = clientRegion;
+    }
     return map;
-  }, [headers]);
+  }, [headers, clientRegion]);
 
   const curlCmd = useMemo(() => {
     const base =
@@ -275,824 +296,778 @@ export function WorkerDetailPage({
         }
       }
       if (!q) return true;
-      const serialized = JSON.stringify(item).toLowerCase();
-      return serialized.includes(q);
+      return JSON.stringify(item).toLowerCase().includes(q);
     });
   }, [logs, logLevelFilter, logSearch]);
 
   if (loading && !worker) {
     return (
-      <div className="card">
-        <div className="empty-state">Loading Worker `{workerName}`...</div>
-      </div>
+      <Surface className="rounded-xl px-5 py-10 text-center ring ring-kumo-line">
+        <Text variant="secondary">Loading Worker {workerName}...</Text>
+      </Surface>
     );
   }
 
   if (loadError || !worker) {
     return (
-      <div className="card">
-        <div className="empty-state">
-          <div style={{ fontWeight: 600, color: '#fda4af' }}>
-            {loadError || `Worker "${workerName}" not found`}
-          </div>
-          <button type="button" className="btn" onClick={onBack}>
-            <ArrowLeft size={14} /> Back to Workers
-          </button>
-        </div>
-      </div>
+      <Surface className="rounded-xl px-5 py-8 ring ring-kumo-line">
+        <Empty
+          title={loadError || `Worker "${workerName}" not found`}
+          contents={
+            <Button variant="secondary" icon={<ArrowLeftIcon size={14} />} onClick={onBack}>
+              Back to Workers
+            </Button>
+          }
+        />
+      </Surface>
     );
   }
 
   const publicUrl = worker.public_url || `/w/${worker.name}`;
   const formattedBody = invokeRes ? tryFormatJson(invokeRes.body) : null;
-  const statusColorClass =
+  const statusVariant =
     invokeRes && invokeRes.status >= 200 && invokeRes.status < 300
-      ? 'badge-green'
+      ? 'success'
       : invokeRes && invokeRes.status >= 300 && invokeRes.status < 400
-        ? 'badge-amber'
-        : 'badge-red';
+        ? 'warning'
+        : 'error';
+
+  const resHeadersLower = Object.fromEntries(
+    Object.entries(invokeRes?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])
+  );
+  const servedPop = resHeadersLower['x-served-by-pop'] || resHeadersLower['x-workerd-pop'];
+  const servedRegion = resHeadersLower['x-pop-region'];
+  const anycastIp = resHeadersLower['x-anycast-ip'];
 
   const standardBindings = (worker.bindings ?? []).filter((b) => isStandardBindingType(b.type));
   const customBindings = (worker.bindings ?? []).filter((b) => !isStandardBindingType(b.type));
 
   return (
-    <>
-      {/* Worker Detail Header */}
-      <div className="card">
-        <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="flex-between" style={{ flexWrap: 'wrap' }}>
-            <div className="flex-row" style={{ gap: 12, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-sm" onClick={onBack}>
-                <ArrowLeft size={14} /> Workers
-              </button>
-              <div>
-                <div className="flex-row" style={{ gap: 8 }}>
-                  <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{worker.name}</h2>
-                  <span
-                    className={`badge ${
-                      worker.phase === 'Ready'
-                        ? 'badge-green'
-                        : worker.phase === 'Failed'
-                          ? 'badge-red'
-                          : 'badge-amber'
-                    }`}
-                  >
-                    <span
-                      className={`dot ${
-                        worker.phase === 'Ready'
-                          ? 'dot-green'
-                          : worker.phase === 'Failed'
-                            ? 'dot-red'
-                            : 'dot-amber dot-pulse'
-                      }`}
-                    />
-                    {worker.phase} ({worker.ready_replicas}/{worker.replicas})
-                  </span>
-                  <span className="badge badge-slate mono">{(worker.format || 'esm').toUpperCase()}</span>
-                  {worker.origin_pop && (
-                    <span className="badge badge-blue mono">origin: {worker.origin_pop}</span>
-                  )}
-                </div>
-                <div className="flex-row text-xs text-muted mono" style={{ marginTop: 4, gap: 12, flexWrap: 'wrap' }}>
-                  <span>ns: {worker.namespace || 'default'}</span>
-                  <span>version: {shortVersion(worker.active_version_id)}</span>
-                  <span>compat: {worker.compatibility_date}</span>
-                  {worker.crons && worker.crons.length > 0 && (
-                    <span>crons: {worker.crons.join(', ')}</span>
-                  )}
-                  <span>updated {formatRelativeTime(worker.updated_at)}</span>
-                </div>
+    <div className="grid gap-6">
+      {/* Worker Header & Tabs */}
+      <LayerCard>
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button size="sm" variant="secondary" icon={<ArrowLeftIcon size={14} />} onClick={onBack}>
+              Workers
+            </Button>
+            <div className="grid gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Text as="h2" variant="heading" size="lg">
+                  {worker.name}
+                </Text>
+                <Badge
+                  variant={
+                    worker.phase === 'Ready'
+                      ? 'success'
+                      : worker.phase === 'Failed'
+                        ? 'error'
+                        : 'warning'
+                  }
+                >
+                  {worker.phase} ({worker.ready_replicas}/{worker.replicas})
+                </Badge>
+                <Badge variant="secondary" className="font-mono text-xs">
+                  {(worker.format || 'esm').toUpperCase()}
+                </Badge>
+                {worker.origin_pop && (
+                  <Badge variant="blue" className="font-mono text-xs">
+                    origin: {worker.origin_pop}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-kumo-subtle">
+                <span>ns: {worker.namespace || 'default'}</span>
+                <span>version: {shortVersion(worker.active_version_id)}</span>
+                <span>compat: {worker.compatibility_date}</span>
+                {worker.crons && worker.crons.length > 0 && <span>crons: {worker.crons.join(', ')}</span>}
+                <span>updated {formatRelativeTime(worker.updated_at)}</span>
               </div>
             </div>
-
-            <div className="flex-row" style={{ flexWrap: 'wrap' }}>
-              <a
-                href={publicUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="btn btn-sm mono"
-              >
-                {publicUrl.replace(/^https?:\/\/[^/]+/, '') || `/w/${worker.name}`}
-                <ExternalLink size={13} />
-              </a>
-              <CopyButton text={publicUrl} label="Copy URL" size="sm" />
-              <button type="button" className="btn btn-sm" onClick={() => void fetchDetail()}>
-                <RefreshCw size={13} />
-              </button>
-            </div>
           </div>
 
-          <div className="tabs-bar">
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'invoke' ? 'active' : ''}`}
-              onClick={() => setTab('invoke')}
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={publicUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-kumo-line bg-kumo-base px-3 font-mono text-xs text-kumo-default hover:bg-kumo-tint"
             >
-              <Play size={14} /> Invoke Playground
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'bindings' ? 'active' : ''}`}
-              onClick={() => setTab('bindings')}
-            >
-              <KeyRound size={14} /> Bindings &amp; Secrets
-              <span className="badge badge-slate">
-                {(worker.bindings?.length ?? 0) + secrets.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}
-              onClick={() => setTab('logs')}
-            >
-              <Radio size={14} /> Live Logs
-              {tab === 'logs' && sseState === 'open' && !logsPaused && (
-                <span className="dot dot-green dot-pulse" />
-              )}
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${tab === 'code' ? 'active' : ''}`}
-              onClick={() => setTab('code')}
-            >
-              <Code2 size={14} /> Code
-              {codeDirty && <span className="dot dot-amber" />}
-            </button>
+              {publicUrl.replace(/^https?:\/\/[^/]+/, '') || `/w/${worker.name}`}
+              <ArrowUpRightIcon size={13} />
+            </a>
+            <CopyButton text={publicUrl} label="Copy URL" size="sm" />
+            <Button
+              size="sm"
+              variant="secondary"
+              shape="square"
+              aria-label="Refresh worker"
+              icon={<ArrowsClockwiseIcon size={14} />}
+              onClick={() => void fetchDetail()}
+            />
           </div>
-        </div>
-      </div>
+        </LayerCard.Secondary>
+
+        <LayerCard.Primary className="px-5 py-2.5">
+          <Tabs
+            variant="underline"
+            value={tab}
+            onValueChange={(v) => setTab(v as 'invoke' | 'bindings' | 'logs' | 'code')}
+            tabs={[
+              { value: 'invoke', label: 'Invoke playground' },
+              { value: 'bindings', label: `Bindings & secrets (${(worker.bindings?.length ?? 0) + secrets.length})` },
+              { value: 'logs', label: `Live logs${tab === 'logs' && sseState === 'open' && !logsPaused ? ' (live)' : ''}` },
+              { value: 'code', label: `Code${codeDirty ? ' *' : ''}` },
+            ]}
+          />
+        </LayerCard.Primary>
+      </LayerCard>
 
       {/* TAB 1: INVOKE PLAYGROUND */}
       {tab === 'invoke' && (
-        <div className="grid-2">
-          {/* Request Builder */}
-          <form className="card" onSubmit={handleInvoke}>
-            <div className="card-header">
-              <h3 className="card-title">HTTP Request Builder</h3>
-              <span className="text-xs text-muted mono">POST /api/v1/workers/{worker.name}/invoke</span>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className="flex-row">
-                <select
-                  className="select mono"
-                  style={{ width: 112, flexShrink: 0, fontWeight: 600 }}
-                  value={method}
-                  onChange={(e) => setMethod(e.target.value)}
-                >
-                  {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  className="input mono"
-                  value={path}
-                  onChange={(e) => setPath(e.target.value)}
-                  placeholder="/path?query=1"
-                />
-                <button type="submit" className="btn btn-primary" disabled={invoking}>
-                  <Send size={14} />
-                  {invoking ? 'Sending...' : 'Send Request'}
-                </button>
-              </div>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <LayerCard>
+            <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+              <Text as="h3" variant="heading">
+                HTTP request builder
+              </Text>
+              <span className="font-mono text-xs text-kumo-subtle">
+                POST /api/v1/workers/{worker.name}/invoke
+              </span>
+            </LayerCard.Secondary>
 
-              <div className="flex-row" style={{ gap: 6 }}>
-                <span className="text-xs text-muted">Quick paths:</span>
-                {['/', '/health', '/echo'].map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className="method-chip"
-                    onClick={() => setPath(p)}
+            <LayerCard.Primary className="px-5 py-4">
+              <form onSubmit={handleInvoke} className="grid gap-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    aria-label="HTTP method"
+                    size="sm"
+                    className="w-28 font-mono"
+                    value={method}
+                    onValueChange={(v) => setMethod(v ?? 'GET')}
+                    items={{
+                      GET: 'GET',
+                      POST: 'POST',
+                      PUT: 'PUT',
+                      PATCH: 'PATCH',
+                      DELETE: 'DELETE',
+                    }}
+                  />
+                  <div className="min-w-[160px] flex-1">
+                    <Input
+                      aria-label="Request path"
+                      size="sm"
+                      className="font-mono text-[0.9em]"
+                      value={path}
+                      onChange={(e) => setPath(e.target.value)}
+                      placeholder="/path?query=1"
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="primary"
+                    loading={invoking}
+                    icon={<PaperPlaneRightIcon size={14} />}
                   >
-                    {p}
-                  </button>
-                ))}
-              </div>
-
-              <div className="pill-tabs" style={{ alignSelf: 'flex-start' }}>
-                <button
-                  type="button"
-                  className={`pill-tab ${reqSubTab === 'headers' ? 'active' : ''}`}
-                  onClick={() => setReqSubTab('headers')}
-                >
-                  Headers ({headers.filter((h) => h.key.trim()).length})
-                </button>
-                <button
-                  type="button"
-                  className={`pill-tab ${reqSubTab === 'body' ? 'active' : ''}`}
-                  onClick={() => setReqSubTab('body')}
-                >
-                  Body
-                </button>
-                <button
-                  type="button"
-                  className={`pill-tab ${reqSubTab === 'curl' ? 'active' : ''}`}
-                  onClick={() => setReqSubTab('curl')}
-                >
-                  cURL
-                </button>
-              </div>
-
-              {reqSubTab === 'headers' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {headers.map((h) => (
-                    <div key={h.id} className="flex-row">
-                      <input
-                        className="input mono"
-                        placeholder="Header-Name"
-                        value={h.key}
-                        onChange={(e) =>
-                          setHeaders((prev) =>
-                            prev.map((x) => (x.id === h.id ? { ...x, key: e.target.value } : x))
-                          )
-                        }
-                      />
-                      <input
-                        className="input mono"
-                        placeholder="value"
-                        value={h.value}
-                        onChange={(e) =>
-                          setHeaders((prev) =>
-                            prev.map((x) => (x.id === h.id ? { ...x, value: e.target.value } : x))
-                          )
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-ghost"
-                        onClick={() => setHeaders((prev) => prev.filter((x) => x.id !== h.id))}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  ))}
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={() =>
-                        setHeaders((prev) => [
-                          ...prev,
-                          { id: `h-${Date.now()}`, key: '', value: '' },
-                        ])
-                      }
-                    >
-                      <Plus size={12} /> Add Header
-                    </button>
-                  </div>
+                    Send request
+                  </Button>
                 </div>
-              )}
 
-              {reqSubTab === 'body' && (
-                <div className="field">
-                  <div className="field-label">
-                    <span>Request Payload ({method === 'GET' ? 'ignored on GET' : 'UTF-8 / JSON'})</span>
-                    <button
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={() => {
-                        const fmt = tryFormatJson(reqBody);
-                        if (fmt.isJson) setReqBody(fmt.formatted);
-                      }}
-                    >
-                      Format JSON
-                    </button>
+                {/* Anycast East vs West Client Region Selector */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="h-lh flex shrink-0 items-center text-kumo-brand">
+                      <BroadcastIcon size={15} weight="fill" />
+                    </span>
+                    <div className="grid gap-0.5">
+                      <Text size="xs" bold>
+                        Anycast region (<span className="font-mono text-[0.9em]">X-Client-Region</span>)
+                      </Text>
+                      <Text variant="secondary" size="xs">
+                        Test East vs West Coast POP routing
+                      </Text>
+                    </div>
                   </div>
-                  <textarea
-                    className="textarea mono"
-                    rows={8}
-                    value={reqBody}
-                    onChange={(e) => setReqBody(e.target.value)}
-                    placeholder='{"key": "value"}'
+                  <Select
+                    aria-label="Client region"
+                    size="sm"
+                    className="w-56 shrink-0"
+                    value={clientRegion}
+                    onValueChange={(v) => setClientRegion(v ?? 'auto')}
+                    items={REGION_OPTIONS}
                   />
                 </div>
-              )}
 
-              {reqSubTab === 'curl' && (
-                <div className="code-block">
-                  <div className="code-block-header">
-                    <span>curl command</span>
-                    <CopyButton text={curlCmd} />
-                  </div>
-                  <pre>{curlCmd}</pre>
+                {/* Quick paths */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Text variant="secondary" size="xs">
+                    Quick paths:
+                  </Text>
+                  {['/', '/health', '/bindings/all', '/echo'].map((p) => (
+                    <Button key={p} type="button" size="xs" variant="outline" onClick={() => setPath(p)}>
+                      <span className="font-mono text-[11px]">{p}</span>
+                    </Button>
+                  ))}
                 </div>
-              )}
-            </div>
-          </form>
+
+                <Tabs
+                  variant="segmented"
+                  size="sm"
+                  value={reqSubTab}
+                  onValueChange={(v) => setReqSubTab(v as 'headers' | 'body' | 'curl')}
+                  tabs={[
+                    { value: 'headers', label: `Headers (${Object.keys(headersRecord).length})` },
+                    { value: 'body', label: 'Body' },
+                    { value: 'curl', label: 'cURL' },
+                  ]}
+                />
+
+                {reqSubTab === 'headers' && (
+                  <div className="grid gap-2">
+                    {clientRegion !== 'auto' && (
+                      <div className="flex items-center justify-between rounded-md border border-kumo-hairline bg-kumo-elevated px-3 py-1.5 font-mono text-xs text-kumo-subtle">
+                        <span>X-Client-Region</span>
+                        <Badge variant="orange" className="font-mono text-[11px]">
+                          {clientRegion}
+                        </Badge>
+                      </div>
+                    )}
+                    {headers.map((h) => (
+                      <div key={h.id} className="flex items-center gap-2">
+                        <Input
+                          aria-label="Header name"
+                          size="sm"
+                          className="flex-1 font-mono text-[0.9em]"
+                          placeholder="Header-Name"
+                          value={h.key}
+                          onChange={(e) =>
+                            setHeaders((prev) =>
+                              prev.map((x) => (x.id === h.id ? { ...x, key: e.target.value } : x))
+                            )
+                          }
+                        />
+                        <Input
+                          aria-label="Header value"
+                          size="sm"
+                          className="flex-1 font-mono text-[0.9em]"
+                          placeholder="value"
+                          value={h.value}
+                          onChange={(e) =>
+                            setHeaders((prev) =>
+                              prev.map((x) => (x.id === h.id ? { ...x, value: e.target.value } : x))
+                            )
+                          }
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          shape="square"
+                          aria-label="Remove header"
+                          icon={<TrashIcon size={13} />}
+                          onClick={() => setHeaders((prev) => prev.filter((x) => x.id !== h.id))}
+                        />
+                      </div>
+                    ))}
+                    <div>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        icon={<PlusIcon size={12} />}
+                        onClick={() =>
+                          setHeaders((prev) => [...prev, { id: `h-${Date.now()}`, key: '', value: '' }])
+                        }
+                      >
+                        Add header
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {reqSubTab === 'body' && (
+                  <div className="grid gap-2">
+                    <div className="flex items-center justify-between">
+                      <Text variant="secondary" size="xs">
+                        Request payload ({method === 'GET' ? 'ignored on GET' : 'UTF-8 / JSON'})
+                      </Text>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => {
+                          const fmt = tryFormatJson(reqBody);
+                          if (fmt.isJson) setReqBody(fmt.formatted);
+                        }}
+                      >
+                        Format JSON
+                      </Button>
+                    </div>
+                    <InputArea
+                      aria-label="Request body"
+                      className="font-mono text-[0.9em]"
+                      rows={7}
+                      value={reqBody}
+                      onChange={(e) => setReqBody(e.target.value)}
+                      placeholder='{"key": "value"}'
+                    />
+                  </div>
+                )}
+
+                {reqSubTab === 'curl' && (
+                  <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
+                    <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
+                      <span className="font-mono text-xs text-kumo-subtle">curl command</span>
+                      <CopyButton text={curlCmd} />
+                    </div>
+                    <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-xs leading-relaxed text-kumo-default">
+                      {curlCmd}
+                    </pre>
+                  </div>
+                )}
+              </form>
+            </LayerCard.Primary>
+          </LayerCard>
 
           {/* Response Inspector */}
-          <div className="card">
-            <div className="card-header">
-              <h3 className="card-title">Response</h3>
+          <LayerCard>
+            <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+              <Text as="h3" variant="heading">
+                Response
+              </Text>
               {invokeRes && (
-                <div className="flex-row">
-                  <span className={`badge mono ${statusColorClass}`}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={statusVariant} className="font-mono text-xs">
                     HTTP {invokeRes.status}
-                  </span>
-                  <span className="badge badge-blue mono">{invokeRes.duration_ms} ms</span>
-                  <span className="badge badge-slate mono">
-                    {new Blob([invokeRes.body ?? '']).size} B
-                  </span>
+                  </Badge>
+                  <Badge variant="blue" className="font-mono text-xs">
+                    {invokeRes.duration_ms} ms
+                  </Badge>
+                  {servedPop && (
+                    <Badge variant="orange" className="font-mono text-xs">
+                      POP: {servedPop}
+                      {servedRegion ? ` (${servedRegion})` : ''}
+                    </Badge>
+                  )}
+                  {anycastIp && (
+                    <Badge variant="secondary" className="font-mono text-xs">
+                      VIP {anycastIp}
+                    </Badge>
+                  )}
                 </div>
               )}
-            </div>
+            </LayerCard.Secondary>
 
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <LayerCard.Primary className="grid gap-3 px-5 py-4">
               {!invokeRes ? (
-                <div className="empty-state" style={{ padding: '48px 16px' }}>
-                  <Play size={24} color="#f6821f" />
-                  <div className="text-sm">
-                    Hit <strong>Send Request</strong> to invoke <code className="mono">{worker.name}</code> through the Edge Gateway.
-                  </div>
-                </div>
+                <Empty
+                  size="sm"
+                  icon={<PlayIcon size={32} className="text-kumo-brand" />}
+                  title="Ready to invoke"
+                  description={`Send an HTTP request to ${worker.name} via the Edge Gateway or Anycast router.`}
+                />
               ) : (
                 <>
-                  <div className="flex-between">
-                    <div className="pill-tabs">
-                      <button
-                        type="button"
-                        className={`pill-tab ${responseView === 'pretty' ? 'active' : ''}`}
-                        onClick={() => setResponseView('pretty')}
-                      >
-                        {formattedBody?.isJson ? 'Pretty JSON' : 'Formatted'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`pill-tab ${responseView === 'raw' ? 'active' : ''}`}
-                        onClick={() => setResponseView('raw')}
-                      >
-                        Raw
-                      </button>
-                    </div>
-                    <div className="flex-row">
-                      <button
-                        type="button"
-                        className="btn btn-xs"
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Tabs
+                      variant="segmented"
+                      size="sm"
+                      value={responseView}
+                      onValueChange={(v) => setResponseView(v as 'pretty' | 'raw')}
+                      tabs={[
+                        { value: 'pretty', label: formattedBody?.isJson ? 'Pretty JSON' : 'Formatted' },
+                        { value: 'raw', label: 'Raw' },
+                      ]}
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="secondary"
                         onClick={() => setShowResHeaders((s) => !s)}
                       >
                         Headers ({Object.keys(invokeRes.headers ?? {}).length})
-                      </button>
-                      <CopyButton text={invokeRes.body ?? ''} label="Copy Body" />
+                      </Button>
+                      <CopyButton text={invokeRes.body ?? ''} label="Copy body" />
                     </div>
                   </div>
 
                   {showResHeaders && (
-                    <div
-                      className="table-wrap"
-                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 8 }}
-                    >
-                      <table className="data-table">
-                        <tbody>
+                    <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                      <Table>
+                        <Table.Body>
                           {Object.entries(invokeRes.headers ?? {}).map(([k, v]) => (
-                            <tr key={k}>
-                              <td className="mono text-xs" style={{ color: '#7dd3fc', padding: '6px 12px' }}>
+                            <Table.Row key={k}>
+                              <Table.Cell className="font-mono text-xs font-medium text-kumo-info">
                                 {k}
-                              </td>
-                              <td className="mono text-xs text-secondary" style={{ padding: '6px 12px' }}>
-                                {v}
-                              </td>
-                            </tr>
+                              </Table.Cell>
+                              <Table.Cell className="font-mono text-xs text-kumo-subtle">{v}</Table.Cell>
+                            </Table.Row>
                           ))}
-                        </tbody>
-                      </table>
+                        </Table.Body>
+                      </Table>
                     </div>
                   )}
 
                   {responseView === 'pretty' && formattedBody?.isJson ? (
                     <JsonView value={invokeRes.body} maxHeight={380} />
                   ) : (
-                    <div className="code-block">
-                      <pre style={{ maxHeight: 380, overflow: 'auto' }}>
+                    <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
+                      <pre className="m-0 max-h-[380px] overflow-auto px-3.5 py-3 font-mono text-xs text-kumo-default">
                         {invokeRes.body || '(empty response body)'}
                       </pre>
                     </div>
                   )}
                 </>
               )}
-            </div>
-          </div>
+            </LayerCard.Primary>
+          </LayerCard>
         </div>
       )}
 
       {/* TAB 2: BINDINGS & SECRETS */}
       {tab === 'bindings' && (
-        <div className="grid-2">
-          {/* Bindings Inspector */}
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <h3 className="card-title">
-                  <Layers size={15} color="#a78bfa" />
-                  Attached Bindings ({worker.bindings?.length ?? 0})
-                </h3>
-                <p className="card-subtitle">
-                  Standard Cloudflare bindings &amp; Erlang RPC wrapped custom bindings
-                </p>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <LayerCard>
+            <LayerCard.Secondary className="flex items-center justify-between px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <span className="h-lh flex items-center text-kumo-subtle">
+                  <StackIcon size={16} />
+                </span>
+                <Text as="h3" variant="heading">
+                  Attached bindings ({worker.bindings?.length ?? 0})
+                </Text>
               </div>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div>
-                <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>
-                  Custom Bindings ({customBindings.length})
-                </div>
+            </LayerCard.Secondary>
+
+            <LayerCard.Primary className="grid gap-5 px-5 py-4">
+              <div className="grid gap-2">
+                <Text size="xs" bold>
+                  Custom bindings ({customBindings.length})
+                </Text>
                 {customBindings.length === 0 ? (
-                  <div className="text-xs text-muted">No custom bindings attached to this Worker.</div>
+                  <Text variant="secondary" size="xs">
+                    No custom bindings attached to this Worker.
+                  </Text>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="grid gap-2">
                     {customBindings.map((b) => (
-                      <div key={`${b.name}-${b.type}`} className="binding-card">
-                        <div className="flex-between">
-                          <div className="flex-row">
-                            <span className="mono" style={{ fontWeight: 600 }}>
+                      <div
+                        key={`${b.name}-${b.type}`}
+                        className="grid gap-1.5 rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-sm font-medium text-kumo-strong">
                               env.{b.name}
                             </span>
-                            <span className="badge badge-purple mono">{b.type}</span>
+                            <Badge variant="purple" className="font-mono text-xs">
+                              {b.type}
+                            </Badge>
                           </div>
-                          <button
-                            type="button"
-                            className="btn btn-xs"
+                          <Button
+                            size="xs"
+                            variant="secondary"
                             onClick={() => onTestBindingType(b.type)}
                           >
                             Test RPC
-                          </button>
+                          </Button>
                         </div>
-                        <div className="mono text-xs text-secondary">
+                        <span className="font-mono text-xs text-kumo-subtle">
                           {summarizeBindingConfig(b)}
-                        </div>
+                        </span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
 
-              <div>
-                <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 8 }}>
-                  Native Cloudflare Bindings ({standardBindings.length})
-                </div>
+              <div className="grid gap-2">
+                <Text size="xs" bold>
+                  Native Cloudflare bindings ({standardBindings.length})
+                </Text>
                 {standardBindings.length === 0 ? (
-                  <div className="text-xs text-muted">No native bindings configured.</div>
+                  <Text variant="secondary" size="xs">
+                    No native bindings configured.
+                  </Text>
                 ) : (
-                  <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 8 }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Name</th>
-                          <th>Type</th>
-                          <th>Target / Config</th>
-                        </tr>
-                      </thead>
-                      <tbody>
+                  <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                    <Table>
+                      <Table.Header>
+                        <Table.Row>
+                          <Table.Head>Name</Table.Head>
+                          <Table.Head>Type</Table.Head>
+                          <Table.Head>Target / config</Table.Head>
+                        </Table.Row>
+                      </Table.Header>
+                      <Table.Body>
                         {standardBindings.map((b) => (
-                          <tr key={`${b.name}-${b.type}`}>
-                            <td className="mono" style={{ fontWeight: 600 }}>{b.name}</td>
-                            <td>
-                              <span className={`badge mono ${getBindingBadgeClass(b.type)}`}>
+                          <Table.Row key={`${b.name}-${b.type}`}>
+                            <Table.Cell className="font-mono text-xs font-medium text-kumo-strong">
+                              {b.name}
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Badge
+                                variant={getBindingBadgeVariant(b.type)}
+                                className="font-mono text-[11px]"
+                              >
                                 {b.type}
-                              </span>
-                            </td>
-                            <td className="mono text-xs text-secondary">{summarizeBindingConfig(b)}</td>
-                          </tr>
+                              </Badge>
+                            </Table.Cell>
+                            <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                              {summarizeBindingConfig(b)}
+                            </Table.Cell>
+                          </Table.Row>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {worker.crons && worker.crons.length > 0 && (
-                  <div style={{ marginTop: 14 }}>
-                    <div className="text-xs text-muted" style={{ fontWeight: 600, textTransform: 'uppercase', marginBottom: 6 }}>
-                      Cron Triggers ({worker.crons.length})
-                    </div>
-                    <div className="flex-wrap">
-                      {worker.crons.map((c) => (
-                        <span key={c} className="badge badge-amber mono">
-                          {c}
-                        </span>
-                      ))}
-                    </div>
+                      </Table.Body>
+                    </Table>
                   </div>
                 )}
               </div>
-            </div>
-          </div>
+            </LayerCard.Primary>
+          </LayerCard>
 
-          {/* Secrets Manager + Versions */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-            <div className="card">
-              <div className="card-header">
-                <div>
-                  <h3 className="card-title">
-                    <KeyRound size={15} color="#f59e0b" />
-                    Worker Secrets ({secrets.length})
-                  </h3>
-                  <p className="card-subtitle">
-                    Stored encrypted in Kubernetes Secret <code className="mono">worker-secrets-{worker.name}</code>
-                  </p>
+          <div className="grid gap-6 self-start">
+            <LayerCard>
+              <LayerCard.Secondary className="flex items-center justify-between px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <span className="h-lh flex items-center text-kumo-warning">
+                    <KeyIcon size={16} />
+                  </span>
+                  <Text as="h3" variant="heading">
+                    Worker secrets ({secrets.length})
+                  </Text>
                 </div>
-              </div>
-              <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <form onSubmit={handleAddSecret} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div className="form-row">
-                    <div className="field">
-                      <label className="field-label">Secret Key</label>
-                      <input
-                        className="input mono"
-                        placeholder="API_SECRET"
-                        value={secretKey}
-                        onChange={(e) => setSecretKey(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Secret Value</label>
-                      <input
-                        type="password"
-                        className="input mono"
-                        placeholder="••••••••••••"
-                        value={secretVal}
-                        onChange={(e) => setSecretVal(e.target.value)}
-                        required
-                      />
-                    </div>
+              </LayerCard.Secondary>
+
+              <LayerCard.Primary className="grid gap-4 px-5 py-4">
+                <form onSubmit={handleAddSecret} className="grid gap-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Input
+                      label="Secret key"
+                      size="sm"
+                      className="font-mono text-[0.9em]"
+                      value={secretKey}
+                      onChange={(e) => setSecretKey(e.target.value)}
+                      placeholder="API_SECRET"
+                      required
+                    />
+                    <Input
+                      label="Secret value"
+                      type="password"
+                      size="sm"
+                      className="font-mono text-[0.9em]"
+                      value={secretVal}
+                      onChange={(e) => setSecretVal(e.target.value)}
+                      placeholder="sk_live_..."
+                      required
+                    />
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <button type="submit" className="btn btn-primary btn-sm" disabled={savingSecret}>
-                      <Plus size={13} />
-                      {savingSecret ? 'Saving...' : 'Add / Update Secret'}
-                    </button>
+                  <div className="flex justify-end">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="primary"
+                      loading={savingSecret}
+                      icon={<PlusIcon size={14} />}
+                    >
+                      Put secret
+                    </Button>
                   </div>
                 </form>
 
                 {secrets.length === 0 ? (
-                  <div className="text-xs text-muted">No secrets stored for this Worker yet.</div>
+                  <Text variant="secondary" size="xs">
+                    No encrypted secrets configured for this Worker.
+                  </Text>
                 ) : (
-                  <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 8 }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Value</th>
-                          <th style={{ textAlign: 'right' }}>Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {secrets.map((key) => (
-                          <tr key={key}>
-                            <td className="mono" style={{ fontWeight: 600 }}>{key}</td>
-                            <td className="mono text-xs text-muted">••••••••••••</td>
-                            <td style={{ textAlign: 'right' }}>
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-danger"
-                                onClick={() => void handleDeleteSecret(key)}
-                              >
-                                <Trash2 size={12} /> Delete
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="grid gap-2">
+                    {secrets.map((key) => (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between rounded-lg border border-kumo-line bg-kumo-elevated px-3.5 py-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-medium text-kumo-strong">{key}</span>
+                          <Badge variant="warning" className="font-mono text-[11px]">
+                            encrypted
+                          </Badge>
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="secondary-destructive"
+                          shape="square"
+                          aria-label={`Delete secret ${key}`}
+                          icon={<TrashIcon size={12} />}
+                          onClick={() => void handleDeleteSecret(key)}
+                        />
+                      </div>
+                    ))}
                   </div>
                 )}
-              </div>
-            </div>
-
-            {worker.deployments && worker.deployments.length > 0 && (
-              <div className="card">
-                <div className="card-header">
-                  <h3 className="card-title">Recent Deployments</h3>
-                </div>
-                <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Deployment ID</th>
-                        <th>Source</th>
-                        <th>Version</th>
-                        <th>Deployed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {worker.deployments.slice(0, 6).map((d) => (
-                        <tr key={d.id}>
-                          <td className="mono text-xs">{shortVersion(d.id)}</td>
-                          <td>
-                            <span className="badge badge-slate mono">{d.source || 'wrangler'}</span>
-                          </td>
-                          <td className="mono text-xs text-secondary">
-                            {shortVersion(d.versions?.[0]?.version_id)}
-                          </td>
-                          <td className="text-xs text-muted">{formatRelativeTime(d.created_on)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
+              </LayerCard.Primary>
+            </LayerCard>
           </div>
         </div>
       )}
 
-      {/* TAB 3: LIVE LOGS (SSE) */}
+      {/* TAB 3: LIVE SSE LOGS */}
       {tab === 'logs' && (
-        <div className="card">
-          <div className="card-header" style={{ flexWrap: 'wrap' }}>
-            <div className="flex-row">
-              <h3 className="card-title">
-                <Radio size={15} color="#10b981" />
-                Live Tail Logs
-              </h3>
-              <span
-                className={`badge ${
+        <LayerCard>
+          <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Text as="h3" variant="heading">
+                Live tail logs ({filteredLogs.length})
+              </Text>
+              <Badge
+                variant={
                   logsPaused
-                    ? 'badge-amber'
+                    ? 'warning'
                     : sseState === 'open'
-                      ? 'badge-green'
-                      : 'badge-red'
-                }`}
+                      ? 'success'
+                      : sseState === 'error'
+                        ? 'error'
+                        : 'secondary'
+                }
               >
-                <span
-                  className={`dot ${
-                    logsPaused
-                      ? 'dot-amber'
-                      : sseState === 'open'
-                        ? 'dot-green dot-pulse'
-                        : 'dot-red'
-                  }`}
-                />
-                {logsPaused ? 'Paused' : sseState === 'open' ? 'Streaming SSE' : 'Reconnecting...'}
-              </span>
-              <span className="text-xs text-muted mono">{filteredLogs.length} events</span>
+                {logsPaused ? 'Paused' : sseState === 'open' ? 'Streaming SSE' : sseState}
+              </Badge>
             </div>
-
-            <div className="flex-row" style={{ flexWrap: 'wrap' }}>
-              <input
-                className="input"
-                style={{ width: 180 }}
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                aria-label="Search logs"
+                size="sm"
+                className="w-48"
                 placeholder="Search logs..."
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
               />
-              <div className="pill-tabs">
-                {(['all', 'log', 'info', 'warn', 'error'] as const).map((lvl) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    className={`pill-tab ${logLevelFilter === lvl ? 'active' : ''}`}
-                    onClick={() => setLogLevelFilter(lvl)}
-                  >
-                    {lvl.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Tabs
+                variant="segmented"
+                size="sm"
+                value={logLevelFilter}
+                onValueChange={(v) => setLogLevelFilter(v as typeof logLevelFilter)}
+                tabs={[
+                  { value: 'all', label: 'All' },
+                  { value: 'log', label: 'Log' },
+                  { value: 'info', label: 'Info' },
+                  { value: 'warn', label: 'Warn' },
+                  { value: 'error', label: 'Error' },
+                ]}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={logsPaused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
                 onClick={() => setLogsPaused((p) => !p)}
               >
-                {logsPaused ? <Play size={13} /> : <Pause size={13} />}
                 {logsPaused ? 'Resume' : 'Pause'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setLogs([])}
-              >
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setLogs([])}>
                 Clear
-              </button>
+              </Button>
             </div>
-          </div>
+          </LayerCard.Secondary>
 
-          <div className="card-body">
-            <div className="logs-terminal">
-              {filteredLogs.length === 0 ? (
-                <div className="empty-state" style={{ padding: '44px 16px' }}>
-                  <Radio size={22} color="#64748b" />
-                  <span className="text-sm">
-                    Listening on <code className="mono">/api/v1/workers/{worker.name}/logs/stream</code>...
-                  </span>
-                  <span className="text-xs text-muted">
-                    Send a request in the Invoke Playground or via curl to see real-time trace events appear.
-                  </span>
-                </div>
-              ) : (
-                filteredLogs.map((item, idx) => {
-                  const req = item.event?.request;
-                  const resStatus = item.event?.response?.status;
-                  const isErr = item.outcome === 'exception' || (item.exceptions?.length ?? 0) > 0;
-                  return (
-                    <div key={`${item.eventTimestamp ?? idx}-${idx}`} className="log-row">
-                      <div className="log-row-head">
-                        <span className="log-time">{formatTimeHms(item.eventTimestamp)}</span>
-                        <span className={`badge ${isErr ? 'badge-red' : 'badge-green'}`}>
+          <LayerCard.Primary className="px-5 py-4">
+            {filteredLogs.length === 0 ? (
+              <Empty
+                size="sm"
+                title="Waiting for Worker trace events"
+                description="Invoke the Worker or wait for live traffic to stream console logs via Erlang tail."
+              />
+            ) : (
+              <div className="grid max-h-[460px] gap-2 overflow-y-auto font-mono text-xs">
+                {filteredLogs.map((item, idx) => (
+                  <div
+                    key={`${item.eventTimestamp ?? idx}-${idx}`}
+                    className="grid gap-1 rounded-lg border border-kumo-hairline bg-kumo-elevated px-3.5 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-kumo-subtle">{formatTimeHms(item.eventTimestamp)}</span>
+                        <Badge variant={item.outcome === 'ok' ? 'success' : 'error'}>
                           {item.outcome || 'ok'}
-                        </span>
-                        {req?.method && (
-                          <span className="badge badge-blue mono">{req.method}</span>
-                        )}
-                        {resStatus && (
-                          <span className={`badge mono ${resStatus < 400 ? 'badge-green' : 'badge-red'}`}>
-                            {resStatus}
-                          </span>
-                        )}
-                        {req?.url && (
-                          <span className="text-xs text-secondary" style={{ wordBreak: 'break-all' }}>
-                            {req.url}
+                        </Badge>
+                        {item.event?.request && (
+                          <span className="text-kumo-strong">
+                            {item.event.request.method} {item.event.request.url}
                           </span>
                         )}
                       </div>
-
-                      {(item.logs ?? []).map((entry, lIdx) => {
-                        const lvlClass =
-                          entry.level === 'error'
-                            ? 'badge-red'
-                            : entry.level === 'warn'
-                              ? 'badge-amber'
-                              : entry.level === 'info'
-                                ? 'badge-blue'
-                                : 'badge-slate';
-                        const rendered = (entry.message ?? [])
-                          .map((m) => (typeof m === 'string' ? m : JSON.stringify(m)))
-                          .join(' ');
-                        return (
-                          <div key={lIdx} className="flex-row log-msg" style={{ alignItems: 'flex-start' }}>
-                            <span className={`badge ${lvlClass}`} style={{ fontSize: 10, padding: '1px 6px' }}>
-                              {(entry.level || 'log').toUpperCase()}
-                            </span>
-                            <span>{rendered}</span>
-                          </div>
-                        );
-                      })}
-
-                      {(item.exceptions ?? []).map((ex, eIdx) => (
-                        <div key={eIdx} className="flex-row log-msg" style={{ color: '#fda4af' }}>
-                          <span className="badge badge-red" style={{ fontSize: 10, padding: '1px 6px' }}>
-                            EXCEPTION
-                          </span>
-                          <span>
-                            {ex.name}: {ex.message}
-                          </span>
-                        </div>
-                      ))}
+                      {item.event?.response?.status && (
+                        <Badge variant="blue">HTTP {item.event.response.status}</Badge>
+                      )}
                     </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: CODE EDITOR & REDEPLOY */}
-      {tab === 'code' && (
-        <div className="card">
-          <div className="card-header" style={{ flexWrap: 'wrap' }}>
-            <div className="flex-row">
-              <h3 className="card-title">
-                <Code2 size={15} color="#f6821f" />
-                Worker Modules
-              </h3>
-              <div className="pill-tabs">
-                {(worker.modules && worker.modules.length > 0
-                  ? worker.modules
-                  : [{ name: worker.main_module || 'index.js', type: 'esm', content: editedCode }]
-                ).map((m, idx) => (
-                  <button
-                    key={m.name}
-                    type="button"
-                    className={`pill-tab mono ${selectedModuleIdx === idx ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedModuleIdx(idx);
-                      setEditedCode(m.content ?? '');
-                      setCodeDirty(false);
-                    }}
-                  >
-                    {m.name}
-                  </button>
+                    {(item.logs ?? []).map((entry, lidx) => (
+                      <div key={lidx} className="flex items-start gap-2 pl-2 text-kumo-default">
+                        <Badge
+                          variant={
+                            entry.level === 'error'
+                              ? 'error'
+                              : entry.level === 'warn'
+                                ? 'warning'
+                                : 'secondary'
+                          }
+                        >
+                          {entry.level}
+                        </Badge>
+                        <span className="break-all">
+                          {(entry.message ?? [])
+                            .map((m) => (typeof m === 'string' ? m : JSON.stringify(m)))
+                            .join(' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 ))}
               </div>
-              {codeDirty && <span className="badge badge-amber">Unsaved changes</span>}
-            </div>
+            )}
+          </LayerCard.Primary>
+        </LayerCard>
+      )}
 
-            <div className="flex-row">
-              <CopyButton text={editedCode} label="Copy Code" size="sm" />
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={redeploying || !codeDirty}
+      {/* TAB 4: CODE EDITOR */}
+      {tab === 'code' && (
+        <LayerCard>
+          <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="h-lh flex items-center text-kumo-info">
+                <CodeIcon size={16} />
+              </span>
+              <Text as="h3" variant="heading">
+                Worker source modules
+              </Text>
+              {(worker.modules ?? []).map((m, idx) => (
+                <Button
+                  key={m.name}
+                  size="xs"
+                  variant={idx === selectedModuleIdx ? 'primary' : 'secondary'}
+                  onClick={() => {
+                    setSelectedModuleIdx(idx);
+                    setEditedCode(m.content ?? '');
+                    setCodeDirty(false);
+                  }}
+                >
+                  <span className="font-mono">{m.name}</span>
+                </Button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              {codeDirty && <Badge variant="warning">Unsaved changes</Badge>}
+              <Button
+                size="sm"
+                variant="primary"
+                loading={redeploying}
+                disabled={!codeDirty}
+                icon={<RocketLaunchIcon size={14} />}
                 onClick={() => void handleRedeployCode()}
               >
-                <Rocket size={13} />
-                {redeploying ? 'Redeploying...' : 'Save & Redeploy'}
-              </button>
+                Save &amp; redeploy
+              </Button>
             </div>
-          </div>
-
-          <div className="card-body">
+          </LayerCard.Secondary>
+          <LayerCard.Primary className="px-5 py-4">
             <CodeEditor
               value={editedCode}
               onChange={(next) => {
@@ -1101,14 +1076,10 @@ export function WorkerDetailPage({
               }}
               minRows={18}
               allowFileUpload
-              onFileLoaded={(_filename, content) => {
-                setEditedCode(content);
-                setCodeDirty(true);
-              }}
             />
-          </div>
-        </div>
+          </LayerCard.Primary>
+        </LayerCard>
       )}
-    </>
+    </div>
   );
 }

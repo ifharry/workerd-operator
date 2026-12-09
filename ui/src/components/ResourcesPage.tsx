@@ -1,21 +1,35 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle,
-  BarChart3,
-  Box,
-  Database,
-  Eye,
-  HardDrive,
-  Link2,
-  ListChecks,
-  Play,
-  Plus,
-  RefreshCw,
-  Send,
-  Table2,
-  Trash2,
-  X,
-} from 'lucide-react';
+  Badge,
+  Banner,
+  Button,
+  Dialog,
+  Empty,
+  Input,
+  InputArea,
+  LayerCard,
+  Select,
+  Table,
+  Tabs,
+  Text,
+} from '@cloudflare/kumo';
+import {
+  ArrowsClockwiseIcon,
+  ChartBarIcon,
+  CubeIcon,
+  DatabaseIcon,
+  EyeIcon,
+  HardDrivesIcon,
+  LinkSimpleIcon,
+  PaperPlaneRightIcon,
+  PlayIcon,
+  PlusIcon,
+  QueueIcon,
+  TableIcon,
+  TrashIcon,
+  WarningIcon,
+  XIcon,
+} from '@phosphor-icons/react';
 import { api, isDemoMode } from '../api/client';
 import { mockApi } from '../api/mock';
 import type {
@@ -55,7 +69,7 @@ function parseInitialTab(): ResourceTab {
 }
 
 function formatBackingSummary(backing: R2BackingConfig | null | undefined): string {
-  if (!backing || !backing.provider) return 'Unconfigured — Attach Backing Bucket';
+  if (!backing || !backing.provider) return 'Unconfigured — attach backing bucket';
   if (backing.provider === 's3') {
     const b = backing.backing_bucket || 'bucket';
     const p = backing.prefix ? `/${backing.prefix.replace(/^\/+/, '')}` : '';
@@ -64,7 +78,7 @@ function formatBackingSummary(backing: R2BackingConfig | null | undefined): stri
   if (backing.provider === 'filesystem') {
     return `PVC: ${backing.path || '/data/r2'}`;
   }
-  return 'Memory (Dev Only)';
+  return 'Memory (dev only)';
 }
 
 export function ResourcesPage({ storageBackends: propBackends, onNotify }: ResourcesPageProps) {
@@ -224,17 +238,9 @@ export function ResourcesPage({ storageBackends: propBackends, onNotify }: Resou
         prev.map((b) => (b.name === selectedBucket ? { ...b, backing: saved } : b))
       );
       setBackingModalOpen(false);
-      onNotify(
-        'success',
-        `Backing bucket attached to "${selectedBucket}"`,
-        formatBackingSummary(saved)
-      );
+      onNotify('success', `Backing bucket attached to "${selectedBucket}"`, formatBackingSummary(saved));
     } catch (err) {
-      onNotify(
-        'error',
-        'Failed to attach backing bucket',
-        err instanceof Error ? err.message : String(err)
-      );
+      onNotify('error', 'Failed to attach backing bucket', err instanceof Error ? err.message : String(err));
     } finally {
       setSavingBacking(false);
     }
@@ -321,9 +327,7 @@ export function ResourcesPage({ storageBackends: propBackends, onNotify }: Resou
     try {
       const res = await api.queryD1(selectedD1, sql.trim());
       setD1Result(res);
-      if (!res.success && res.error) {
-        onNotify('error', 'SQL error', res.error);
-      }
+      if (!res.success && res.error) onNotify('error', 'SQL error', res.error);
     } catch (err) {
       onNotify('error', 'D1 query failed', err instanceof Error ? err.message : String(err));
     } finally {
@@ -339,7 +343,7 @@ export function ResourcesPage({ storageBackends: propBackends, onNotify }: Resou
       try {
         parsed = JSON.parse(queueBody);
       } catch {
-        // send as string
+        // raw string
       }
       await api.enqueueMessage(queueTarget, parsed);
       setQueues(await api.listQueues());
@@ -349,816 +353,885 @@ export function ResourcesPage({ storageBackends: propBackends, onNotify }: Resou
     }
   };
 
+  const d1Columns =
+    d1Result?.columns?.length
+      ? d1Result.columns
+      : d1Result?.results?.[0]
+        ? Object.keys(d1Result.results[0])
+        : [];
+
   return (
-    <>
-      {/* Sub-navigation bar */}
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title">
-              <Database size={16} color="#f6821f" />
-              Native Cloudflare Resources Explorer
-            </h2>
-            <p className="card-subtitle">
-              Inspect and interact with Erlang/OTP-backed KV (HLC CRDT), R2, D1 SQL, Durable Objects, Queues, and Analytics Engine
-            </p>
+    <div className="grid gap-6">
+      {/* Header + Tabs */}
+      <LayerCard>
+        <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+          <div className="grid gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="h-lh flex items-center text-kumo-brand">
+                <DatabaseIcon size={18} />
+              </span>
+              <Text as="h2" variant="heading">
+                Native Cloudflare resources explorer
+              </Text>
+            </div>
+            <Text variant="secondary" size="sm">
+              Inspect Erlang/OTP-backed KV (HLC CRDT), R2 Storage, D1 SQL, Durable Objects, Queues, and Analytics Engine.
+            </Text>
           </div>
-          <div className="flex-row" style={{ flexWrap: 'wrap' }}>
+
+          <div className="flex flex-wrap items-center gap-2">
             {backends && (
-              <div className="flex-wrap">
-                <span className="badge badge-green mono">KV: {backends.kv}</span>
-                <span className="badge badge-blue mono">R2: {backends.r2}</span>
-                <span className="badge badge-purple mono">D1: {backends.d1}</span>
-                <span className="badge badge-orange mono">DO: {backends.do}</span>
-                <span className="badge badge-slate mono">Queues: {backends.queues}</span>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant="green" className="font-mono text-xs">KV: {backends.kv}</Badge>
+                <Badge variant="blue" className="font-mono text-xs">R2: {backends.r2}</Badge>
+                <Badge variant="purple" className="font-mono text-xs">D1: {backends.d1}</Badge>
+                <Badge variant="orange" className="font-mono text-xs">DO: {backends.do}</Badge>
+                <Badge variant="secondary" className="font-mono text-xs">Queues: {backends.queues}</Badge>
               </div>
             )}
-            <button type="button" className="btn btn-sm" onClick={() => void loadTab(tab)}>
-              <RefreshCw size={13} /> Refresh
-            </button>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<ArrowsClockwiseIcon size={14} />}
+              onClick={() => void loadTab(tab)}
+            >
+              Refresh
+            </Button>
           </div>
-        </div>
+        </LayerCard.Secondary>
 
-        <div style={{ padding: '0 20px' }}>
-          <div className="tabs-bar" style={{ borderBottom: 'none' }}>
-            <button type="button" className={`tab-btn ${tab === 'kv' ? 'active' : ''}`} onClick={() => setTab('kv')}>
-              <Database size={14} /> KV Namespaces
-            </button>
-            <button type="button" className={`tab-btn ${tab === 'r2' ? 'active' : ''}`} onClick={() => setTab('r2')}>
-              <HardDrive size={14} /> R2 Storage
-            </button>
-            <button type="button" className={`tab-btn ${tab === 'd1' ? 'active' : ''}`} onClick={() => setTab('d1')}>
-              <Table2 size={14} /> D1 SQL Console
-            </button>
-            <button type="button" className={`tab-btn ${tab === 'do' ? 'active' : ''}`} onClick={() => setTab('do')}>
-              <Box size={14} /> Durable Objects
-            </button>
-            <button type="button" className={`tab-btn ${tab === 'queues' ? 'active' : ''}`} onClick={() => setTab('queues')}>
-              <ListChecks size={14} /> Queues
-            </button>
-            <button type="button" className={`tab-btn ${tab === 'analytics' ? 'active' : ''}`} onClick={() => setTab('analytics')}>
-              <BarChart3 size={14} /> Analytics Engine
-            </button>
-          </div>
-        </div>
-      </div>
+        <LayerCard.Primary className="px-5 py-2.5">
+          <Tabs
+            variant="underline"
+            value={tab}
+            onValueChange={(v) => setTab(v as ResourceTab)}
+            tabs={[
+              { value: 'kv', label: 'KV namespaces' },
+              { value: 'r2', label: 'R2 storage' },
+              { value: 'd1', label: 'D1 SQL console' },
+              { value: 'do', label: 'Durable Objects' },
+              { value: 'queues', label: 'Queues' },
+              { value: 'analytics', label: 'Analytics Engine' },
+            ]}
+          />
+        </LayerCard.Primary>
+      </LayerCard>
 
-      {/* TAB 1: KV NAMESPACES (WITH HLC CRDT VERSION & ORIGIN POP) */}
+      {/* TAB 1: KV NAMESPACES */}
       {tab === 'kv' && (
-        <div
-          className="grid-sidebar-split"
-          style={{ gridTemplateColumns: 'minmax(0, 1.6fr) minmax(330px, 1fr)' }}
-        >
-          <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
-              <div className="flex-row">
-                <span className="card-title">KV Keys</span>
-                <select
-                  className="select mono"
-                  style={{ width: 230, padding: '5px 10px' }}
-                  value={selectedKvNs}
-                  onChange={(e) => void handleSelectKvNs(e.target.value)}
-                >
-                  {kvNamespaces.map((ns) => (
-                    <option key={ns.id} value={ns.id}>
-                      {ns.title || ns.id} ({ns.key_count ?? 0})
-                    </option>
-                  ))}
-                  {kvNamespaces.length === 0 && <option value="">No KV namespaces</option>}
-                </select>
-              </div>
-              <span className="badge badge-green">HLC + LWW CRDT</span>
-            </div>
+        <div className="grid gap-6 xl:grid-cols-12">
+          <div className="xl:col-span-8">
+            <LayerCard>
+              <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Text as="h3" variant="heading">
+                    KV keys
+                  </Text>
+                  <Select
+                    aria-label="Select KV namespace"
+                    size="sm"
+                    className="w-60"
+                    value={selectedKvNs}
+                    onValueChange={(v) => v && void handleSelectKvNs(v)}
+                    items={
+                      kvNamespaces.length > 0
+                        ? Object.fromEntries(kvNamespaces.map((ns) => [ns.id, `${ns.title || ns.id} (${ns.key_count ?? 0})`]))
+                        : { '': 'No KV namespaces' }
+                    }
+                  />
+                </div>
+                <Badge variant="success">HLC + LWW CRDT</Badge>
+              </LayerCard.Secondary>
 
-            {loading && kvKeys.length === 0 ? (
-              <div className="empty-state">Loading KV entries...</div>
-            ) : kvKeys.length === 0 ? (
-              <div className="empty-state">No keys in this namespace yet. Put a key on the right.</div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Key</th>
-                      <th>Value</th>
-                      <th>Origin POP</th>
-                      <th>HLC Version</th>
-                      <th style={{ textAlign: 'right' }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {kvKeys.map((entry) => {
-                      const originPop = entry.origin_pop || entry.hlc?.pop_id || 'local';
-                      const hlcLabel = entry.hlc
-                        ? `${formatTimeHms(entry.hlc.wall_ms)} · L${entry.hlc.logical}`
-                        : 'local';
-                      return (
-                        <tr key={entry.name}>
-                          <td className="mono" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
-                            {entry.name}
-                          </td>
-                          <td
-                            className="mono text-xs text-secondary"
-                            style={{ maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                            title={entry.value}
-                          >
-                            {entry.value ?? '—'}
-                          </td>
-                          <td>
-                            <span className="badge badge-blue mono">{originPop}</span>
-                          </td>
-                          <td className="mono text-xs text-muted" style={{ whiteSpace: 'nowrap' }}>
-                            {hlcLabel}
-                          </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div className="flex-row" style={{ justifyContent: 'flex-end', gap: 4 }}>
-                              <CopyButton text={entry.value ?? ''} label="" />
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-danger"
-                                onClick={() => void handleDeleteKv(entry.name)}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
+              <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+                {loading && kvKeys.length === 0 ? (
+                  <div className="px-5 py-8 text-center">
+                    <Text variant="secondary">Loading KV entries...</Text>
+                  </div>
+                ) : kvKeys.length === 0 ? (
+                  <div className="px-5 py-8">
+                    <Empty size="sm" title="No keys in this namespace" description="Add a key on the right to replicate it across POPs." />
+                  </div>
+                ) : (
+                  <Table>
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.Head>Key</Table.Head>
+                        <Table.Head>Value</Table.Head>
+                        <Table.Head>Origin POP</Table.Head>
+                        <Table.Head>HLC version</Table.Head>
+                        <Table.Head className="text-right">Actions</Table.Head>
+                      </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                      {kvKeys.map((entry) => {
+                        const originPop = entry.origin_pop || entry.hlc?.pop_id || 'local';
+                        const hlcLabel = entry.hlc
+                          ? `${formatTimeHms(entry.hlc.wall_ms)} · L${entry.hlc.logical}`
+                          : 'local';
+                        return (
+                          <Table.Row key={entry.name}>
+                            <Table.Cell className="whitespace-nowrap font-mono text-xs font-medium text-kumo-strong">
+                              {entry.name}
+                            </Table.Cell>
+                            <Table.Cell
+                              className="max-w-[200px] truncate font-mono text-xs text-kumo-subtle"
+                              title={entry.value}
+                            >
+                              {entry.value ?? '—'}
+                            </Table.Cell>
+                            <Table.Cell>
+                              <Badge variant="blue" className="font-mono text-xs">
+                                {originPop}
+                              </Badge>
+                            </Table.Cell>
+                            <Table.Cell className="whitespace-nowrap font-mono text-xs text-kumo-subtle">
+                              {hlcLabel}
+                            </Table.Cell>
+                            <Table.Cell className="text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                <CopyButton text={entry.value ?? ''} label="" variant="ghost" />
+                                <Button
+                                  size="xs"
+                                  variant="secondary-destructive"
+                                  shape="square"
+                                  aria-label={`Delete ${entry.name}`}
+                                  icon={<TrashIcon size={12} />}
+                                  onClick={() => void handleDeleteKv(entry.name)}
+                                />
+                              </div>
+                            </Table.Cell>
+                          </Table.Row>
+                        );
+                      })}
+                    </Table.Body>
+                  </Table>
+                )}
+              </LayerCard.Primary>
+            </LayerCard>
           </div>
 
-          <form className="card" onSubmit={handlePutKv}>
-            <div className="card-header">
-              <h3 className="card-title">Put KV Entry</h3>
-              <span className="text-xs text-muted mono">{selectedKvNs || 'default'}</span>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="field">
-                <label className="field-label">Key</label>
-                <input
-                  className="input mono"
-                  value={newKvKey}
-                  onChange={(e) => setNewKvKey(e.target.value)}
-                  placeholder="feature:dark-mode"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Value (String or JSON)</label>
-                <textarea
-                  className="textarea mono"
-                  rows={5}
-                  value={newKvVal}
-                  onChange={(e) => setNewKvVal(e.target.value)}
-                  placeholder='{"enabled": true}'
-                  required
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Expiration TTL in seconds (optional)</label>
-                <input
-                  type="number"
-                  min={1}
-                  className="input mono"
-                  value={newKvTtl}
-                  onChange={(e) => setNewKvTtl(e.target.value)}
-                  placeholder="3600"
-                />
-              </div>
-              <button type="submit" className="btn btn-primary" disabled={!selectedKvNs}>
-                <Plus size={14} /> Put Value &amp; Replicate
-              </button>
-            </div>
-          </form>
+          <div className="xl:col-span-4">
+            <LayerCard>
+              <LayerCard.Secondary className="flex items-center justify-between px-5 py-3.5">
+                <Text as="h3" variant="heading">
+                  Put KV entry
+                </Text>
+                <span className="font-mono text-xs text-kumo-subtle">{selectedKvNs || 'default'}</span>
+              </LayerCard.Secondary>
+              <LayerCard.Primary className="px-5 py-4">
+                <form onSubmit={handlePutKv} className="grid gap-3.5">
+                  <Input
+                    label="Key"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={newKvKey}
+                    onChange={(e) => setNewKvKey(e.target.value)}
+                    placeholder="feature:dark-mode"
+                    required
+                  />
+                  <InputArea
+                    label="Value (string or JSON)"
+                    rows={5}
+                    className="font-mono text-[0.9em]"
+                    value={newKvVal}
+                    onChange={(e) => setNewKvVal(e.target.value)}
+                    placeholder='{"enabled": true}'
+                    required
+                  />
+                  <Input
+                    label="Expiration TTL in seconds (optional)"
+                    type="number"
+                    min={1}
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={newKvTtl}
+                    onChange={(e) => setNewKvTtl(e.target.value)}
+                    placeholder="3600"
+                  />
+                  <Button type="submit" variant="primary" disabled={!selectedKvNs} icon={<PlusIcon size={14} />}>
+                    Put value &amp; replicate
+                  </Button>
+                </form>
+              </LayerCard.Primary>
+            </LayerCard>
+          </div>
         </div>
       )}
 
       {/* TAB 2: R2 STORAGE */}
       {tab === 'r2' && (
-        <div
-          className="grid-sidebar-split"
-          style={{ gridTemplateColumns: 'minmax(0, 1.55fr) minmax(340px, 1fr)' }}
-        >
-          <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
-              <div className="flex-row" style={{ flexWrap: 'wrap' }}>
-                <span className="card-title">R2 Bucket</span>
-                <select
-                  className="select mono"
-                  style={{ width: 210, padding: '5px 10px' }}
-                  value={selectedBucket}
-                  onChange={(e) => void handleSelectBucket(e.target.value)}
-                >
-                  {r2Buckets.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name} ({b.backing ? b.backing.provider.toUpperCase() : 'UNCONFIGURED'})
-                    </option>
-                  ))}
-                  {r2Buckets.length === 0 && <option value="">No R2 buckets</option>}
-                </select>
-                {activeBucketInfo && (
-                  <span
-                    className={`badge mono ${
-                      activeBucketInfo.backing ? 'badge-blue' : 'badge-amber'
-                    }`}
-                  >
-                    {!activeBucketInfo.backing && <AlertTriangle size={11} />}
-                    {formatBackingSummary(activeBucketInfo.backing)}
+        <div className="grid gap-6 xl:grid-cols-12">
+          <div className="xl:col-span-8">
+            <LayerCard>
+              <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="h-lh flex items-center text-kumo-info">
+                    <HardDrivesIcon size={16} />
                   </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className={`btn btn-sm ${activeBucketInfo && !activeBucketInfo.backing ? 'btn-primary' : ''}`}
-                disabled={!selectedBucket}
-                onClick={openAttachBackingModal}
-              >
-                <Link2 size={13} />
-                {activeBucketInfo?.backing ? 'Configure Backing' : 'Attach Backing Bucket'}
-              </button>
-            </div>
-
-            {/* Per-bucket backing overview pills */}
-            {r2Buckets.length > 0 && (
-              <div
-                style={{
-                  padding: '10px 18px',
-                  borderBottom: '1px solid var(--border-subtle)',
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  background: 'rgba(11,17,29,0.45)',
-                }}
-              >
-                {r2Buckets.map((b) => {
-                  const active = b.name === selectedBucket;
-                  const configured = Boolean(b.backing?.provider);
-                  return (
-                    <button
-                      key={b.name}
-                      type="button"
-                      className={`method-chip ${active ? 'active' : ''}`}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px' }}
-                      onClick={() => void handleSelectBucket(b.name)}
+                  <Text as="h3" variant="heading">
+                    R2 bucket
+                  </Text>
+                  <Select
+                    aria-label="Select R2 bucket"
+                    size="sm"
+                    className="w-56"
+                    value={selectedBucket}
+                    onValueChange={(v) => v && void handleSelectBucket(v)}
+                    items={
+                      r2Buckets.length > 0
+                        ? Object.fromEntries(
+                            r2Buckets.map((b) => [
+                              b.name,
+                              `${b.name} (${b.backing ? b.backing.provider.toUpperCase() : 'UNCONFIGURED'})`,
+                            ])
+                          )
+                        : { '': 'No R2 buckets' }
+                    }
+                  />
+                  {activeBucketInfo && (
+                    <Badge
+                      variant={activeBucketInfo.backing ? 'blue' : 'warning'}
+                      className="font-mono text-xs"
                     >
-                      <span className={`dot ${configured ? 'dot-green' : 'dot-amber'}`} />
-                      <strong>{b.name}</strong>
-                      <span className="text-muted">
-                        {configured ? formatBackingSummary(b.backing) : 'Unconfigured'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeBucketInfo && !activeBucketInfo.backing && (
-              <div style={{ padding: '14px 18px 0' }}>
-                <div className="banner-warn">
-                  <div className="flex-row">
-                    <AlertTriangle size={16} />
-                    <span>
-                      R2 bucket <code className="mono">{activeBucketInfo.name}</code> has no backing bucket configured. Attach an S3/MinIO bucket or Kubernetes PVC filesystem path to enable reads &amp; writes.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={openAttachBackingModal}
-                  >
-                    <Link2 size={13} /> Attach Backing Bucket
-                  </button>
+                      {formatBackingSummary(activeBucketInfo.backing)}
+                    </Badge>
+                  )}
                 </div>
-              </div>
-            )}
 
-            {r2Objects.length === 0 ? (
-              <div className="empty-state">No objects in this bucket yet.</div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Object Key</th>
-                      <th>Content-Type</th>
-                      <th>Size</th>
-                      <th>Uploaded</th>
-                      <th style={{ textAlign: 'right' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {r2Objects.map((o) => (
-                      <tr key={o.key}>
-                        <td className="mono" style={{ fontWeight: 600 }}>{o.key}</td>
-                        <td className="mono text-xs text-secondary">{o.content_type || 'application/octet-stream'}</td>
-                        <td className="mono text-xs text-muted">{formatBytes(o.size)}</td>
-                        <td className="text-xs text-muted">{formatRelativeTime(o.uploaded)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="flex-row" style={{ justifyContent: 'flex-end', gap: 5 }}>
-                            <button type="button" className="btn btn-xs" onClick={() => void handleInspectR2(o)}>
-                              <Eye size={12} /> View
-                            </button>
-                            <button type="button" className="btn btn-xs btn-danger" onClick={() => void handleDeleteR2(o.key)}>
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
+                <Button
+                  size="sm"
+                  variant={activeBucketInfo && !activeBucketInfo.backing ? 'primary' : 'secondary'}
+                  disabled={!selectedBucket}
+                  icon={<LinkSimpleIcon size={14} />}
+                  onClick={openAttachBackingModal}
+                >
+                  {activeBucketInfo?.backing ? 'Configure backing' : 'Attach backing bucket'}
+                </Button>
+              </LayerCard.Secondary>
+
+              <LayerCard.Primary className="grid gap-4 px-5 py-4">
+                {r2Buckets.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {r2Buckets.map((b) => (
+                      <Button
+                        key={b.name}
+                        size="xs"
+                        variant={b.name === selectedBucket ? 'primary' : 'outline'}
+                        onClick={() => void handleSelectBucket(b.name)}
+                      >
+                        <span className="font-mono text-xs">{b.name}</span>
+                      </Button>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {inspectedObj && (
-              <div className="card-body" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                <div className="code-block">
-                  <div className="code-block-header">
-                    <span>
-                      {selectedBucket}/{inspectedObj.key} ({formatBytes(inspectedObj.size)})
-                    </span>
-                    <CopyButton text={inspectedObj.body ?? ''} />
                   </div>
-                  <pre style={{ maxHeight: 220 }}>{inspectedObj.body || '(binary / empty)'}</pre>
-                </div>
-              </div>
-            )}
+                )}
+
+                {activeBucketInfo && !activeBucketInfo.backing && (
+                  <Banner
+                    variant="alert"
+                    size="sm"
+                    icon={<WarningIcon size={16} weight="fill" />}
+                    title={`R2 bucket "${activeBucketInfo.name}" has no backing bucket`}
+                    description="Attach an S3/MinIO bucket or Kubernetes PVC filesystem path to enable persistent reads and writes."
+                    action={
+                      <Banner.Action onClick={openAttachBackingModal}>
+                        Attach backing bucket
+                      </Banner.Action>
+                    }
+                  />
+                )}
+
+                {r2Objects.length === 0 ? (
+                  <Empty size="sm" title="No objects in this bucket" description="Upload an object using the form on the right." />
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                    <Table>
+                      <Table.Header>
+                        <Table.Row>
+                          <Table.Head>Object key</Table.Head>
+                          <Table.Head>Content-Type</Table.Head>
+                          <Table.Head>Size</Table.Head>
+                          <Table.Head>Uploaded</Table.Head>
+                          <Table.Head className="text-right">Actions</Table.Head>
+                        </Table.Row>
+                      </Table.Header>
+                      <Table.Body>
+                        {r2Objects.map((o) => (
+                          <Table.Row key={o.key}>
+                            <Table.Cell className="font-mono text-xs font-medium text-kumo-strong">
+                              {o.key}
+                            </Table.Cell>
+                            <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                              {o.content_type || 'application/octet-stream'}
+                            </Table.Cell>
+                            <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                              {formatBytes(o.size)}
+                            </Table.Cell>
+                            <Table.Cell className="text-xs text-kumo-subtle">
+                              {formatRelativeTime(o.uploaded)}
+                            </Table.Cell>
+                            <Table.Cell className="text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  icon={<EyeIcon size={12} />}
+                                  onClick={() => void handleInspectR2(o)}
+                                >
+                                  View
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="secondary-destructive"
+                                  shape="square"
+                                  aria-label={`Delete ${o.key}`}
+                                  icon={<TrashIcon size={12} />}
+                                  onClick={() => void handleDeleteR2(o.key)}
+                                />
+                              </div>
+                            </Table.Cell>
+                          </Table.Row>
+                        ))}
+                      </Table.Body>
+                    </Table>
+                  </div>
+                )}
+
+                {inspectedObj && (
+                  <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-recessed">
+                    <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
+                      <span className="font-mono text-xs text-kumo-subtle">
+                        {selectedBucket}/{inspectedObj.key} ({formatBytes(inspectedObj.size)})
+                      </span>
+                      <CopyButton text={inspectedObj.body ?? ''} />
+                    </div>
+                    <pre className="m-0 max-h-56 overflow-auto px-3.5 py-3 font-mono text-xs text-kumo-default">
+                      {inspectedObj.body || '(binary / empty)'}
+                    </pre>
+                  </div>
+                )}
+              </LayerCard.Primary>
+            </LayerCard>
           </div>
 
-          <form className="card" onSubmit={handlePutR2}>
-            <div className="card-header">
-              <h3 className="card-title">Put R2 Object</h3>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="field">
-                <label className="field-label">Object Key</label>
-                <input
-                  className="input mono"
-                  value={newObjKey}
-                  onChange={(e) => setNewObjKey(e.target.value)}
-                  placeholder="config/settings.json"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Content-Type</label>
-                <input
-                  className="input mono"
-                  value={newObjType}
-                  onChange={(e) => setNewObjType(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Body</label>
-                <textarea
-                  className="textarea mono"
-                  rows={6}
-                  value={newObjBody}
-                  onChange={(e) => setNewObjBody(e.target.value)}
-                  placeholder='{"hello": "r2"}'
-                  required
-                />
-              </div>
-              <button type="submit" className="btn btn-primary" disabled={!selectedBucket}>
-                <Plus size={14} /> Upload Object
-              </button>
-            </div>
-          </form>
+          <div className="xl:col-span-4">
+            <LayerCard>
+              <LayerCard.Secondary className="px-5 py-3.5">
+                <Text as="h3" variant="heading">
+                  Put R2 object
+                </Text>
+              </LayerCard.Secondary>
+              <LayerCard.Primary className="px-5 py-4">
+                <form onSubmit={handlePutR2} className="grid gap-3.5">
+                  <Input
+                    label="Object key"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={newObjKey}
+                    onChange={(e) => setNewObjKey(e.target.value)}
+                    placeholder="config/settings.json"
+                    required
+                  />
+                  <Input
+                    label="Content-Type"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={newObjType}
+                    onChange={(e) => setNewObjType(e.target.value)}
+                  />
+                  <InputArea
+                    label="Body"
+                    rows={6}
+                    className="font-mono text-[0.9em]"
+                    value={newObjBody}
+                    onChange={(e) => setNewObjBody(e.target.value)}
+                    placeholder='{"hello": "r2"}'
+                    required
+                  />
+                  <Button type="submit" variant="primary" disabled={!selectedBucket} icon={<PlusIcon size={14} />}>
+                    Upload object
+                  </Button>
+                </form>
+              </LayerCard.Primary>
+            </LayerCard>
+          </div>
         </div>
       )}
 
       {/* TAB 3: D1 SQL CONSOLE */}
       {tab === 'd1' && (
-        <div className="card">
-          <div className="card-header" style={{ flexWrap: 'wrap' }}>
-            <div className="flex-row">
-              <h3 className="card-title">D1 SQL Console</h3>
-              <select
-                className="select mono"
-                style={{ width: 240, padding: '5px 10px' }}
+        <LayerCard>
+          <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="h-lh flex items-center text-kumo-info">
+                <TableIcon size={16} />
+              </span>
+              <Text as="h3" variant="heading">
+                D1 SQL console
+              </Text>
+              <Select
+                aria-label="Select D1 database"
+                size="sm"
+                className="w-60"
                 value={selectedD1}
-                onChange={(e) => setSelectedD1(e.target.value)}
-              >
-                {d1Dbs.map((db) => (
-                  <option key={db.uuid} value={db.uuid}>
-                    {db.name} ({db.uuid})
-                  </option>
-                ))}
-                {d1Dbs.length === 0 && <option value="">No D1 databases</option>}
-              </select>
+                onValueChange={(v) => v && setSelectedD1(v)}
+                items={
+                  d1Dbs.length > 0
+                    ? Object.fromEntries(d1Dbs.map((db) => [db.uuid, `${db.name} (${db.uuid})`]))
+                    : { '': 'No D1 databases' }
+                }
+              />
             </div>
-            <div className="flex-wrap">
+            <div className="flex flex-wrap gap-1.5">
               {[
-                { label: 'List Tables', q: "SELECT type, name FROM sqlite_master WHERE type='table';" },
-                { label: 'Select Orders', q: 'SELECT id, customer, region, status, total_cents FROM orders ORDER BY id DESC LIMIT 10;' },
-                { label: 'Insert Sample Row', q: "INSERT INTO orders (customer, region, status, total_cents) VALUES ('edge-client', 'us-east', 'paid', 9900);" },
+                { label: 'List tables', q: "SELECT type, name FROM sqlite_master WHERE type='table';" },
+                { label: 'Select orders', q: 'SELECT id, customer, region, status, total_cents FROM orders ORDER BY id DESC LIMIT 10;' },
+                { label: 'Insert sample row', q: "INSERT INTO orders (customer, region, status, total_cents) VALUES ('edge-client', 'us-east', 'paid', 9900);" },
               ].map((p) => (
-                <button key={p.label} type="button" className="method-chip" onClick={() => setSql(p.q)}>
+                <Button key={p.label} type="button" size="xs" variant="outline" onClick={() => setSql(p.q)}>
                   {p.label}
-                </button>
+                </Button>
               ))}
             </div>
-          </div>
+          </LayerCard.Secondary>
 
-          <form className="card-body" onSubmit={handleRunSql} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <textarea
-              className="textarea mono"
-              rows={4}
-              value={sql}
-              onChange={(e) => setSql(e.target.value)}
-              placeholder="SELECT * FROM orders LIMIT 20;"
-            />
-            <div className="flex-between">
-              <span className="text-xs text-muted">
-                Executes live against <code className="mono">POST /api/v1/resources/d1/{selectedD1 || ':db'}/query</code>
-              </span>
-              <button type="submit" className="btn btn-primary" disabled={runningSql || !selectedD1}>
-                <Play size={14} /> {runningSql ? 'Running...' : 'Execute SQL'}
-              </button>
-            </div>
+          <LayerCard.Primary className="grid gap-4 px-5 py-4">
+            <form onSubmit={handleRunSql} className="grid gap-3">
+              <InputArea
+                aria-label="SQL query"
+                rows={4}
+                className="font-mono text-[0.9em]"
+                value={sql}
+                onChange={(e) => setSql(e.target.value)}
+                placeholder="SELECT * FROM orders LIMIT 20;"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Text variant="secondary" size="xs">
+                  Executes against{' '}
+                  <span className="font-mono text-[0.9em]">
+                    POST /api/v1/resources/d1/{selectedD1 || ':db'}/query
+                  </span>
+                </Text>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={runningSql}
+                  disabled={!selectedD1}
+                  icon={<PlayIcon size={14} />}
+                >
+                  Execute SQL
+                </Button>
+              </div>
+            </form>
 
             {d1Result && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="flex-row">
-                  <span className={`badge ${d1Result.success ? 'badge-green' : 'badge-red'}`}>
+              <div className="grid gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={d1Result.success ? 'success' : 'error'}>
                     {d1Result.success ? 'Query OK' : 'Error'}
-                  </span>
+                  </Badge>
                   {d1Result.meta?.duration_ms != null && (
-                    <span className="badge badge-blue mono">{d1Result.meta.duration_ms} ms</span>
+                    <Badge variant="blue" className="font-mono text-xs">
+                      {d1Result.meta.duration_ms} ms
+                    </Badge>
                   )}
-                  <span className="badge badge-slate mono">
+                  <Badge variant="secondary" className="font-mono text-xs">
                     {d1Result.results?.length ?? 0} rows
-                  </span>
+                  </Badge>
                   {d1Result.meta?.changes ? (
-                    <span className="badge badge-amber mono">{d1Result.meta.changes} changes</span>
+                    <Badge variant="warning" className="font-mono text-xs">
+                      {d1Result.meta.changes} changes
+                    </Badge>
                   ) : null}
                 </div>
 
                 {d1Result.error ? (
-                  <div className="banner-warn" style={{ background: 'var(--rose-soft)', color: '#fda4af' }}>
-                    {d1Result.error}
-                  </div>
-                ) : d1Result.results.length > 0 ? (
-                  <div className="table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 10 }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          {(d1Result.columns?.length ? d1Result.columns : Object.keys(d1Result.results[0])).map((col) => (
-                            <th key={col}>{col}</th>
+                  <Banner variant="error" size="sm" title="SQL error" description={d1Result.error} />
+                ) : d1Columns.length > 0 ? (
+                  <div className="overflow-x-auto rounded-lg border border-kumo-line">
+                    <Table>
+                      <Table.Header>
+                        <Table.Row>
+                          {d1Columns.map((col) => (
+                            <Table.Head key={col} className="font-mono text-xs">
+                              {col}
+                            </Table.Head>
                           ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {d1Result.results.map((row, idx) => (
-                          <tr key={idx}>
-                            {(d1Result.columns?.length ? d1Result.columns : Object.keys(d1Result.results[0])).map((col) => (
-                              <td key={col} className="mono text-xs">
-                                {row[col] === null ? 'NULL' : String(row[col])}
-                              </td>
+                        </Table.Row>
+                      </Table.Header>
+                      <Table.Body>
+                        {d1Result.results.map((row, rIdx) => (
+                          <Table.Row key={rIdx}>
+                            {d1Columns.map((col) => (
+                              <Table.Cell key={col} className="font-mono text-xs text-kumo-default">
+                                {row[col] == null ? 'NULL' : String(row[col])}
+                              </Table.Cell>
                             ))}
-                          </tr>
+                          </Table.Row>
                         ))}
-                      </tbody>
-                    </table>
+                      </Table.Body>
+                    </Table>
                   </div>
                 ) : (
-                  <div className="text-xs text-muted">Statement executed cleanly with 0 rows returned.</div>
+                  <Text variant="secondary" size="sm">
+                    Statement executed successfully (0 rows returned).
+                  </Text>
                 )}
               </div>
             )}
-          </form>
-        </div>
+          </LayerCard.Primary>
+        </LayerCard>
       )}
 
       {/* TAB 4: DURABLE OBJECTS */}
       {tab === 'do' && (
-        <div className="card">
-          <div className="card-header">
-            <h3 className="card-title">Durable Object Namespaces ({doList.length})</h3>
-          </div>
-          {doList.length === 0 ? (
-            <div className="empty-state">No Durable Object namespaces registered yet.</div>
-          ) : (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Namespace</th>
-                    <th>Class Name</th>
-                    <th>Script</th>
-                    <th>Storage Backend</th>
-                    <th>Active Objects</th>
-                    <th>Sample IDs</th>
-                  </tr>
-                </thead>
-                <tbody>
+        <LayerCard>
+          <LayerCard.Secondary className="flex items-center justify-between px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <span className="h-lh flex items-center text-kumo-brand">
+                <CubeIcon size={16} />
+              </span>
+              <Text as="h3" variant="heading">
+                Durable Object namespaces ({doList.length})
+              </Text>
+            </div>
+          </LayerCard.Secondary>
+          <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+            {doList.length === 0 ? (
+              <div className="px-5 py-8">
+                <Empty size="sm" title="No Durable Object namespaces" description="Attach a durable_object_namespace binding to any Worker." />
+              </div>
+            ) : (
+              <Table>
+                <Table.Header>
+                  <Table.Row>
+                    <Table.Head>Namespace</Table.Head>
+                    <Table.Head>Class</Table.Head>
+                    <Table.Head>Script</Table.Head>
+                    <Table.Head>Storage backend</Table.Head>
+                    <Table.Head>Active instances</Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
                   {doList.map((ns) => (
-                    <tr key={ns.id}>
-                      <td className="mono" style={{ fontWeight: 600 }}>{ns.name}</td>
-                      <td className="mono text-xs">{ns.class_name}</td>
-                      <td className="mono text-xs text-secondary">{ns.script_name}</td>
-                      <td>
-                        <span className="badge badge-orange mono">{ns.backend || 'in-memory'}</span>
-                      </td>
-                      <td className="mono">{ns.active_objects ?? 0}</td>
-                      <td>
-                        <div className="flex-wrap">
-                          {(ns.object_ids ?? []).map((id) => (
-                            <span key={id} className="badge badge-slate mono">
-                              {id}
-                            </span>
+                    <Table.Row key={ns.id}>
+                      <Table.Cell className="font-mono text-xs font-medium text-kumo-strong">
+                        {ns.name}
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-kumo-default">{ns.class_name}</Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-kumo-subtle">{ns.script_name}</Table.Cell>
+                      <Table.Cell>
+                        <Badge variant="orange" className="font-mono text-xs">
+                          {ns.backend || 'ets'}
+                        </Badge>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="blue" className="font-mono text-xs">
+                            {ns.active_objects ?? 0} active
+                          </Badge>
+                          {(ns.object_ids ?? []).slice(0, 3).map((oid) => (
+                            <Badge key={oid} variant="outline" className="font-mono text-[11px]">
+                              {oid}
+                            </Badge>
                           ))}
                         </div>
-                      </td>
-                    </tr>
+                      </Table.Cell>
+                    </Table.Row>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                </Table.Body>
+              </Table>
+            )}
+          </LayerCard.Primary>
+        </LayerCard>
       )}
 
       {/* TAB 5: QUEUES */}
       {tab === 'queues' && (
-        <div className="grid-sidebar-split">
-          <div className="card">
-            <div className="card-header">
-              <h3 className="card-title">Queues ({queues.length})</h3>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {queues.length === 0 ? (
-                <div className="empty-state">No Queues registered yet.</div>
-              ) : (
-                queues.map((q) => (
-                  <div key={q.name} className="binding-card">
-                    <div className="flex-between">
-                      <span className="mono" style={{ fontWeight: 700 }}>{q.name}</span>
-                      <div className="flex-row">
-                        <span className="badge badge-blue mono">depth: {q.depth}</span>
-                        {q.delivered != null && <span className="badge badge-green mono">delivered: {q.delivered}</span>}
-                      </div>
-                    </div>
-                    <div className="flex-between text-xs text-muted mono">
-                      <span>producers: {(q.producers ?? []).join(', ') || '—'}</span>
-                      <span>consumers: {(q.consumers ?? []).join(', ') || '—'}</span>
-                    </div>
+        <div className="grid gap-6 xl:grid-cols-12">
+          <div className="xl:col-span-7">
+            <LayerCard>
+              <LayerCard.Secondary className="flex items-center justify-between px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <span className="h-lh flex items-center text-kumo-subtle">
+                    <QueueIcon size={16} />
+                  </span>
+                  <Text as="h3" variant="heading">
+                    Queues ({queues.length})
+                  </Text>
+                </div>
+              </LayerCard.Secondary>
+              <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+                {queues.length === 0 ? (
+                  <div className="px-5 py-8">
+                    <Empty size="sm" title="No queues configured" />
                   </div>
-                ))
-              )}
-            </div>
+                ) : (
+                  <Table>
+                    <Table.Header>
+                      <Table.Row>
+                        <Table.Head>Queue</Table.Head>
+                        <Table.Head>Pending depth</Table.Head>
+                        <Table.Head>Delivered</Table.Head>
+                        <Table.Head>DLQ</Table.Head>
+                        <Table.Head>Consumers</Table.Head>
+                      </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                      {queues.map((q) => (
+                        <Table.Row
+                          key={q.name}
+                          className="cursor-pointer hover:bg-kumo-tint"
+                          onClick={() => setQueueTarget(q.name)}
+                        >
+                          <Table.Cell className="font-mono text-xs font-medium text-kumo-strong">
+                            {q.name}
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Badge variant={q.depth > 0 ? 'warning' : 'success'} className="font-mono text-xs">
+                              {q.depth}
+                            </Badge>
+                          </Table.Cell>
+                          <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                            {q.delivered ?? 0}
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Badge variant={(q.dead_letter ?? 0) > 0 ? 'error' : 'secondary'} className="font-mono text-xs">
+                              {q.dead_letter ?? 0}
+                            </Badge>
+                          </Table.Cell>
+                          <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                            {(q.consumers ?? []).join(', ') || '—'}
+                          </Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </Table.Body>
+                  </Table>
+                )}
+              </LayerCard.Primary>
+            </LayerCard>
           </div>
 
-          <form className="card" onSubmit={handleEnqueue}>
-            <div className="card-header">
-              <h3 className="card-title">Send Test Queue Message</h3>
-            </div>
-            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="field">
-                <label className="field-label">Target Queue</label>
-                <select
-                  className="select mono"
-                  value={queueTarget}
-                  onChange={(e) => setQueueTarget(e.target.value)}
-                >
-                  {queues.map((q) => (
-                    <option key={q.name} value={q.name}>{q.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label className="field-label">Message Payload (JSON)</label>
-                <textarea
-                  className="textarea mono"
-                  rows={5}
-                  value={queueBody}
-                  onChange={(e) => setQueueBody(e.target.value)}
-                />
-              </div>
-              <button type="submit" className="btn btn-primary" disabled={!queueTarget}>
-                <Send size={14} /> Enqueue Message
-              </button>
-            </div>
-          </form>
+          <div className="xl:col-span-5">
+            <LayerCard>
+              <LayerCard.Secondary className="px-5 py-3.5">
+                <Text as="h3" variant="heading">
+                  Send test queue message
+                </Text>
+              </LayerCard.Secondary>
+              <LayerCard.Primary className="px-5 py-4">
+                <form onSubmit={handleEnqueue} className="grid gap-3.5">
+                  <Input
+                    label="Target queue"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={queueTarget}
+                    onChange={(e) => setQueueTarget(e.target.value)}
+                    placeholder="email-jobs"
+                    required
+                  />
+                  <InputArea
+                    label="Message payload (JSON)"
+                    rows={5}
+                    className="font-mono text-[0.9em]"
+                    value={queueBody}
+                    onChange={(e) => setQueueBody(e.target.value)}
+                    required
+                  />
+                  <Button type="submit" variant="primary" icon={<PaperPlaneRightIcon size={14} />}>
+                    Enqueue message
+                  </Button>
+                </form>
+              </LayerCard.Primary>
+            </LayerCard>
+          </div>
         </div>
       )}
 
       {/* TAB 6: ANALYTICS ENGINE */}
       {tab === 'analytics' && (
-        <div className="card">
-          <div className="card-header">
-            <div className="flex-row">
-              <h3 className="card-title">Analytics Engine Datapoints</h3>
-              <select
-                className="select mono"
-                style={{ width: 200, padding: '5px 10px' }}
+        <LayerCard>
+          <LayerCard.Secondary className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="h-lh flex items-center text-kumo-success">
+                <ChartBarIcon size={16} />
+              </span>
+              <Text as="h3" variant="heading">
+                Analytics Engine datapoints ({datapoints.length})
+              </Text>
+              <Select
+                aria-label="Select dataset"
+                size="sm"
+                className="w-48"
                 value={selectedDataset}
-                onChange={async (e) => {
-                  const ds = e.target.value;
-                  setSelectedDataset(ds);
-                  setDatapoints(await api.queryAnalytics(ds).catch(() => []));
+                onValueChange={(v) => {
+                  if (!v) return;
+                  setSelectedDataset(v);
+                  api.queryAnalytics(v).then(setDatapoints).catch(() => {});
                 }}
-              >
-                {datasets.map((ds) => (
-                  <option key={ds} value={ds}>{ds}</option>
-                ))}
-              </select>
+                items={Object.fromEntries(datasets.map((ds) => [ds, ds]))}
+              />
             </div>
-            <span className="badge badge-green">{datapoints.length} recent points</span>
-          </div>
-
-          {datapoints.length === 0 ? (
-            <div className="empty-state">No datapoints recorded in this dataset yet.</div>
-          ) : (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Indexes</th>
-                    <th>Blobs</th>
-                    <th>Doubles</th>
-                  </tr>
-                </thead>
-                <tbody>
+          </LayerCard.Secondary>
+          <LayerCard.Primary className="overflow-x-auto px-0 py-0">
+            {datapoints.length === 0 ? (
+              <div className="px-5 py-8">
+                <Empty size="sm" title="No datapoints recorded" description="Invoke a Worker calling env.METRICS.writeDataPoint()." />
+              </div>
+            ) : (
+              <Table>
+                <Table.Header>
+                  <Table.Row>
+                    <Table.Head>Timestamp</Table.Head>
+                    <Table.Head>Indexes</Table.Head>
+                    <Table.Head>Blobs</Table.Head>
+                    <Table.Head>Doubles</Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
                   {datapoints.map((dp, idx) => (
-                    <tr key={idx}>
-                      <td className="mono text-xs text-muted">{formatTimeHms(dp.timestamp_ms)}</td>
-                      <td>
-                        <div className="flex-wrap">
-                          {(dp.indexes ?? []).map((i, k) => (
-                            <span key={k} className="badge badge-orange mono">{i}</span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="mono text-xs text-secondary">{(dp.blobs ?? []).join(' • ')}</td>
-                      <td className="mono text-xs" style={{ color: '#7dd3fc' }}>
-                        {(dp.doubles ?? []).join(', ')}
-                      </td>
-                    </tr>
+                    <Table.Row key={idx}>
+                      <Table.Cell className="font-mono text-xs text-kumo-subtle">
+                        {formatTimeHms(dp.timestamp_ms)}
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs font-medium text-kumo-strong">
+                        {(dp.indexes ?? []).join(', ') || '—'}
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-kumo-default">
+                        {(dp.blobs ?? []).join(' · ') || '—'}
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-kumo-info">
+                        {(dp.doubles ?? []).join(', ') || '—'}
+                      </Table.Cell>
+                    </Table.Row>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                </Table.Body>
+              </Table>
+            )}
+          </LayerCard.Primary>
+        </LayerCard>
       )}
-      {/* R2 Attach Backing Bucket Modal */}
-      {backingModalOpen && selectedBucket && (
-        <div className="modal-center" onClick={() => !savingBacking && setBackingModalOpen(false)}>
-          <div
-            className="modal-box"
-            style={{ width: 'min(580px, 96vw)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-header">
-              <div>
-                <h3 className="card-title">
-                  <Link2 size={15} color="#f6821f" />
-                  Attach Backing Bucket — <code className="mono">{selectedBucket}</code>
-                </h3>
-                <p className="card-subtitle">
-                  Connect an S3-compatible bucket (AWS S3, MinIO, GCS, R2), Kubernetes PVC path, or dev memory backend
-                </p>
+
+      {/* Always-mounted Attach R2 Backing Bucket Dialog */}
+      <Dialog.Root
+        open={backingModalOpen}
+        onOpenChange={(next) => !savingBacking && setBackingModalOpen(next)}
+      >
+        <Dialog size="lg" className="px-6 py-5">
+          <form onSubmit={handleSaveBacking} className="grid gap-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="grid gap-1">
+                <Dialog.Title className="text-lg font-semibold text-kumo-strong">
+                  Attach backing bucket to {selectedBucket}
+                </Dialog.Title>
+                <Dialog.Description className="text-sm text-kumo-subtle">
+                  Bind this R2 bucket to an S3/MinIO bucket (SigV4), Kubernetes PVC filesystem path, or dev memory.
+                </Dialog.Description>
               </div>
-              <button
-                type="button"
-                className="btn btn-xs btn-ghost"
-                onClick={() => setBackingModalOpen(false)}
-              >
-                <X size={14} />
-              </button>
+              <Dialog.Close
+                aria-label="Close"
+                render={(props) => (
+                  <Button {...props} variant="ghost" size="sm" shape="square" aria-label="Close" icon={<XIcon size={16} />} />
+                )}
+              />
             </div>
 
-            <form
-              className="card-body"
-              onSubmit={handleSaveBacking}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
-              <div className="field">
-                <label className="field-label">Backing Storage Provider</label>
-                <select
-                  className="select mono"
-                  value={backingProvider}
-                  onChange={(e) => setBackingProvider(e.target.value as 's3' | 'filesystem' | 'memory')}
-                >
-                  <option value="s3">s3 — AWS S3 / MinIO / GCS / R2 (SigV4)</option>
-                  <option value="filesystem">filesystem — Kubernetes PVC Directory</option>
-                  <option value="memory">memory — In-Memory ETS (Dev / Test Only)</option>
-                </select>
-              </div>
+            <Select
+              label="Backing provider"
+              value={backingProvider}
+              onValueChange={(v) => setBackingProvider((v ?? 's3') as 's3' | 'filesystem' | 'memory')}
+              items={{
+                s3: 'S3 / MinIO / GCS (AWS SigV4)',
+                filesystem: 'Kubernetes PVC / local filesystem',
+                memory: 'In-memory ETS (dev only)',
+              }}
+            />
 
-              {backingProvider === 's3' && (
-                <>
-                  <div className="form-row">
-                    <div className="field">
-                      <label className="field-label">S3 Endpoint URL</label>
-                      <input
-                        className="input mono"
-                        value={backingEndpoint}
-                        onChange={(e) => setBackingEndpoint(e.target.value)}
-                        placeholder="https://s3.us-east-1.amazonaws.com"
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Region</label>
-                      <input
-                        className="input mono"
-                        value={backingRegion}
-                        onChange={(e) => setBackingRegion(e.target.value)}
-                        placeholder="us-east-1"
-                        required
-                      />
-                    </div>
-                  </div>
-                  <div className="form-row">
-                    <div className="field">
-                      <label className="field-label">Backing Bucket Name</label>
-                      <input
-                        className="input mono"
-                        value={backingBucketName}
-                        onChange={(e) => setBackingBucketName(e.target.value)}
-                        placeholder="my-corp-bucket"
-                        required
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Key Prefix (optional)</label>
-                      <input
-                        className="input mono"
-                        value={backingPrefix}
-                        onChange={(e) => setBackingPrefix(e.target.value)}
-                        placeholder="r2/media-assets/"
-                      />
-                    </div>
-                  </div>
-                  <div className="form-row">
-                    <div className="field">
-                      <label className="field-label">Access Key ID</label>
-                      <input
-                        className="input mono"
-                        value={backingAccessKey}
-                        onChange={(e) => setBackingAccessKey(e.target.value)}
-                        placeholder="AKIA..."
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">Secret Access Key</label>
-                      <input
-                        type="password"
-                        className="input mono"
-                        value={backingSecretKey}
-                        onChange={(e) => setBackingSecretKey(e.target.value)}
-                        placeholder="••••••••••••"
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {backingProvider === 'filesystem' && (
-                <div className="field">
-                  <label className="field-label">PVC Mount Directory Path</label>
-                  <input
-                    className="input mono"
-                    value={backingPath}
-                    onChange={(e) => setBackingPath(e.target.value)}
-                    placeholder="/data/r2/user-uploads"
+            {backingProvider === 's3' && (
+              <div className="grid gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Input
+                    label="S3 endpoint URL"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingEndpoint}
+                    onChange={(e) => setBackingEndpoint(e.target.value)}
                     required
                   />
+                  <Input
+                    label="Region"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingRegion}
+                    onChange={(e) => setBackingRegion(e.target.value)}
+                  />
                 </div>
-              )}
-
-              {backingProvider === 'memory' && (
-                <div className="text-xs text-secondary">
-                  Objects will be stored in ephemeral Erlang ETS memory. Use S3 or Filesystem PVC for persistent production buckets.
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Input
+                    label="Backing bucket name"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingBucketName}
+                    onChange={(e) => setBackingBucketName(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Key prefix (optional)"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingPrefix}
+                    onChange={(e) => setBackingPrefix(e.target.value)}
+                  />
                 </div>
-              )}
-
-              <div className="flex-row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={savingBacking}
-                  onClick={() => setBackingModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={savingBacking}>
-                  <Link2 size={14} />
-                  {savingBacking ? 'Attaching...' : 'Attach Backing Bucket'}
-                </button>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Input
+                    label="Access Key ID (optional)"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingAccessKey}
+                    onChange={(e) => setBackingAccessKey(e.target.value)}
+                  />
+                  <Input
+                    label="Secret Access Key (optional)"
+                    type="password"
+                    size="sm"
+                    className="font-mono text-[0.9em]"
+                    value={backingSecretKey}
+                    onChange={(e) => setBackingSecretKey(e.target.value)}
+                  />
+                </div>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </>
+            )}
+
+            {backingProvider === 'filesystem' && (
+              <Input
+                label="Mounted filesystem path"
+                size="sm"
+                className="font-mono text-[0.9em]"
+                value={backingPath}
+                onChange={(e) => setBackingPath(e.target.value)}
+                placeholder="/data/r2/user-uploads"
+                required
+              />
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-kumo-line pt-4">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={savingBacking}
+                onClick={() => setBackingModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={savingBacking} icon={<LinkSimpleIcon size={14} />}>
+                Save backing config
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      </Dialog.Root>
+    </div>
   );
 }
