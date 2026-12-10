@@ -65,8 +65,9 @@
 }
 
 .vp-doc table {
-  display: table;
-  width: 100%;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
   font-size: 0.92rem;
 }
 
