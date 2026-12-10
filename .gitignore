@@ -19,10 +19,13 @@ rebar3.crashdump
 rpc/ebin/
 rpc/test_ebin/
 
-# Node / UI
+# Node / UI / Docs
 node_modules/
 ui/dist/
 ui/.vite/
+website/node_modules/
+website/.vitepress/cache/
+website/.vitepress/dist/
 .npm/
 
 # Wrangler / workerd local test artifacts

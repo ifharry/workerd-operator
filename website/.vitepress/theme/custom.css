@@ -1,0 +1,75 @@
+/* Cloudflare Orange (#F6821F) theme tokens for VitePress light & dark modes */
+
+:root {
+  --vp-c-brand-1: #d96408;
+  --vp-c-brand-2: #f6821f;
+  --vp-c-brand-3: #c2410c;
+  --vp-c-brand-soft: rgba(246, 130, 31, 0.14);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #09090b;
+  --vp-button-brand-bg: #f6821f;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #09090b;
+  --vp-button-brand-hover-bg: #ff9438;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #09090b;
+  --vp-button-brand-active-bg: #e06f10;
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #f6821f 20%, #ea580c 85%);
+  --vp-home-hero-image-background-image: radial-gradient(circle at center, rgba(246, 130, 31, 0.28) 0%, rgba(246, 130, 31, 0) 70%);
+  --vp-home-hero-image-filter: blur(44px);
+
+  --vp-custom-block-tip-border: rgba(246, 130, 31, 0.45);
+  --vp-custom-block-tip-text: #9a3412;
+  --vp-custom-block-tip-bg: rgba(246, 130, 31, 0.08);
+}
+
+.dark {
+  --vp-c-brand-1: #fb923c;
+  --vp-c-brand-2: #f6821f;
+  --vp-c-brand-3: #ea580c;
+  --vp-c-brand-soft: rgba(246, 130, 31, 0.16);
+
+  --vp-c-bg: #0b0b0e;
+  --vp-c-bg-alt: #111115;
+  --vp-c-bg-elv: #16161c;
+  --vp-c-bg-soft: #18181f;
+
+  --vp-button-brand-text: #09090b;
+  --vp-button-brand-bg: #f6821f;
+  --vp-button-brand-hover-text: #09090b;
+  --vp-button-brand-hover-bg: #fb923c;
+
+  --vp-home-hero-name-background: linear-gradient(120deg, #fb923c 15%, #f6821f 85%);
+
+  --vp-custom-block-tip-border: rgba(251, 146, 60, 0.45);
+  --vp-custom-block-tip-text: #fdba74;
+  --vp-custom-block-tip-bg: rgba(246, 130, 31, 0.12);
+}
+
+.VPNavBarTitle .logo {
+  height: 26px;
+  border-radius: 6px;
+}
+
+.VPFeature {
+  border-color: var(--vp-c-divider);
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.VPFeature:hover {
+  border-color: var(--vp-c-brand-2);
+  transform: translateY(-1px);
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  font-size: 0.92rem;
+}
+
+.vp-doc th {
+  white-space: nowrap;
+}

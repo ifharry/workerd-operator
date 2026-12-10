@@ -9,7 +9,8 @@ IMAGE_TAG      ?= latest
         docker-build deploy-crds deploy undeploy \
         multi-pop-up multi-pop-down multi-pop-status \
         east-west-up east-west-status east-west-verify east-west-down \
-        azure-east-west-up azure-east-west-down
+        azure-east-west-up azure-east-west-down \
+        docs-dev docs-build
 
 all: build
 
@@ -96,6 +97,12 @@ azure-east-west-up:
 
 azure-east-west-down:
 	./scripts/azure-east-west-down.sh
+
+docs-dev:
+	npm --prefix website run docs:dev
+
+docs-build:
+	npm --prefix website run docs:build
 
 clean:
 	rm -rf bin/ rpc/ebin/*.beam ui/dist/
